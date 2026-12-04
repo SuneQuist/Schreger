@@ -1,0 +1,497 @@
+<script lang="ts">
+  import { PPQ, barTicks, clamp, songTicks, type ArrangementSection, type Project, type Track } from '../core/project';
+  import {
+    SECTION_SNAP, TRACK_DRAG_TYPE, addSection, editSection, sectionEntries, removeSections,
+    placeInstrumentSection, renameSection, sectionBounds, sectionEnd, sectionsForTrack, splitSection,
+    type SectionEdit
+  } from '../core/arrangement';
+  import { arrangementShortcut, arrangementWidth, MIN_ARRANGEMENT_ZOOM } from '../core/timeline';
+  import { timelineViewport } from '../ui/timeline-viewport';
+  import TimelineRuler from './TimelineRuler.svelte';
+  import TimelinePosition from './TimelinePosition.svelte';
+  import ZoomControls from './ZoomControls.svelte';
+
+  let { project, selectedId, zoom, resetVersion, position, loop, loopStart, loopEnd,
+    disabled, seekDisabled, colors, onZoom, onSeek, onLoop, onSelectTrack, onOpenTrack,
+    onChangeTrack, onChangeTracks, draggedTrackId, onDropComplete, onTempo, onError }: {
+    project: Project;
+    selectedId: string;
+    zoom: number;
+    resetVersion: number;
+    position: number;
+    loop: boolean;
+    loopStart: number;
+    loopEnd: number;
+    disabled: boolean;
+    seekDisabled: boolean;
+    colors: string[];
+    onZoom: (zoom: number) => void;
+    onSeek: (tick: number) => void;
+    onLoop: (start: number, end: number) => void;
+    onSelectTrack: (id: string) => void;
+    onOpenTrack: (id: string) => void;
+    onChangeTrack: (track: Track) => boolean;
+    onChangeTracks: (tracks: Track[]) => boolean;
+    draggedTrackId: string;
+    onDropComplete: () => void;
+    onTempo: (tick: number, bpm: number | null) => void;
+    onError: (message: string) => void;
+  } = $props();
+
+  let viewportWidth = $state(0);
+  let content: HTMLDivElement;
+  interface SectionSelection {
+    trackId: string;
+    sectionId: string;
+  }
+
+  let selection = $state.raw<SectionSelection[]>([]);
+  let selectedTempo = $state<number | null>(null);
+  let tempoValue = $state(120);
+
+  let measureTicks = $derived(barTicks(project));
+  let totalTicks = $derived(songTicks(project));
+  let beatTicks = $derived(PPQ * 4 / project.timeSignature[1]);
+  let width = $derived(arrangementWidth(project.bars, viewportWidth, zoom));
+  let lanes = $derived(project.tracks.map(track => {
+    const sections = sectionsForTrack(track, measureTicks, totalTicks);
+
+    return { track, sections, entries: sectionEntries(track, sections) };
+  }));
+  let selectedLane = $derived(lanes.find(lane => lane.track.id === selectedId));
+  let selectedEntries = $derived.by(() => {
+    return lanes.flatMap(lane => {
+      const ids = new Set(selection.filter(item => item.trackId === lane.track.id).map(item => item.sectionId));
+
+      return lane.sections.filter(section => ids.has(section.id)).map(section => ({ lane, section }));
+    });
+  });
+  let selectedSection = $derived(selectedEntries.length === 1 && selectedEntries[0].lane.track.id === selectedId
+    ? selectedEntries[0].section
+    : undefined);
+
+  interface Gesture {
+    pointer: number;
+    clientX: number;
+    scale: number;
+    track: Track;
+    sections: ArrangementSection[];
+    section: ArrangementSection;
+    edit: SectionEdit;
+    delta: number;
+  }
+
+  let gesture = $state.raw<Gesture | null>(null);
+  let draft = $derived(gesture ? sectionBounds(
+    gesture.sections, gesture.section.id, gesture.edit, gesture.delta, totalTicks
+  ) : null);
+
+  function percent(tick: number): number {
+    return clamp(tick / totalTicks * 100, 0, 100);
+  }
+
+  function snap(tick: number): number {
+    return Math.round(tick / SECTION_SNAP) * SECTION_SNAP;
+  }
+
+  function tickAt(clientX: number): number {
+    const bounds = content.getBoundingClientRect();
+    const fraction = (clientX - bounds.left) / Math.max(1, bounds.width);
+
+    return clamp(snap(fraction * totalTicks), 0, totalTicks);
+  }
+
+  function isSelected(trackId: string, sectionId: string): boolean {
+    return selection.some(item => item.trackId === trackId && item.sectionId === sectionId);
+  }
+
+  function selectSection(track: Track, section: ArrangementSection, additive = false) {
+    onSelectTrack(track.id);
+
+    const item = { trackId: track.id, sectionId: section.id };
+
+    if (!additive) {
+      selection = [item];
+    } else if (isSelected(track.id, section.id)) {
+      selection = selection.filter(selected => selected.trackId !== track.id || selected.sectionId !== section.id);
+    } else {
+      selection = [...selection, item];
+    }
+  }
+
+  function openSection(trackId: string, section: ArrangementSection) {
+    if (!seekDisabled && !disabled)
+      onSeek(section.start);
+
+    onOpenTrack(trackId);
+  }
+
+  function begin(event: PointerEvent, track: Track, sections: ArrangementSection[], section: ArrangementSection) {
+    if (event.button !== 0)
+      return;
+
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+
+      if (!seekDisabled)
+        onSeek(tickAt(event.clientX));
+
+      return;
+    }
+
+    selectSection(track, section, event.shiftKey);
+
+    if (event.shiftKey || disabled)
+      return;
+
+    const button = event.currentTarget as HTMLButtonElement;
+    const bounds = button.getBoundingClientRect();
+    const edgeWidth = Math.min(9, bounds.width / 4);
+    const offset = event.clientX - bounds.left;
+    const edit: SectionEdit = offset < edgeWidth ? 'start' : offset > bounds.width - edgeWidth ? 'end' : 'move';
+
+    gesture = {
+      pointer: event.pointerId,
+      clientX: event.clientX,
+      scale: width / totalTicks,
+      track,
+      sections,
+      section,
+      edit,
+      delta: 0
+    };
+
+    button.setPointerCapture(event.pointerId);
+  }
+
+  function move(event: PointerEvent) {
+    if (!gesture || gesture.pointer !== event.pointerId)
+      return;
+
+    const distance = event.clientX - gesture.clientX;
+    const delta = Math.abs(distance) < 3 ? 0 : snap(distance / gesture.scale);
+
+    gesture = { ...gesture, delta };
+  }
+
+  function finish(event: PointerEvent) {
+    if (!gesture || gesture.pointer !== event.pointerId)
+      return;
+
+    const active = gesture;
+    const distance = event.clientX - active.clientX;
+    const delta = Math.abs(distance) < 3 ? 0 : snap(distance / active.scale);
+
+    gesture = null;
+
+    if (disabled || !delta || project.tracks.find(track => track.id === active.track.id) !== active.track)
+      return;
+
+    perform(() => editSection(active.track, active.sections, active.section.id, active.edit, delta, totalTicks));
+  }
+
+  function perform(operation: () => Track): boolean {
+    if (disabled)
+      return false;
+
+    try {
+      const next = operation();
+      const previous = project.tracks.find(track => track.id === next.id);
+
+      if (next === previous)
+        return false;
+
+      return onChangeTrack(next);
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+
+      return false;
+    }
+  }
+
+  function addAt(track: Track, sections: ArrangementSection[], tick: number) {
+    onSelectTrack(track.id);
+
+    let added: ArrangementSection | undefined;
+
+    const success = perform(() => {
+      const next = addSection(track, sections, tick, measureTicks, totalTicks);
+      added = next.sections!.find(section => section.start === tick);
+
+      return next;
+    });
+
+    if (success && added)
+      selectSection(track, added);
+  }
+
+  function laneClick(event: MouseEvent, track: Track) {
+    if (event.ctrlKey || event.metaKey) {
+      if (!seekDisabled)
+        onSeek(tickAt(event.clientX));
+
+      return;
+    }
+
+    onSelectTrack(track.id);
+
+    if (!event.shiftKey)
+      selection = [];
+  }
+
+  function editSelected(edit: SectionEdit, delta: number) {
+    const lane = selectedLane;
+    const section = selectedSection;
+
+    if (!lane || !section || !Number.isFinite(delta))
+      return;
+
+    perform(() => editSection(lane.track, lane.sections, section.id, edit, delta, totalTicks));
+  }
+
+  function rename(name: string) {
+    const lane = selectedLane;
+    const section = selectedSection;
+
+    if (lane && section)
+      perform(() => renameSection(lane.track, lane.sections, section.id, name));
+  }
+
+  function split() {
+    if (disabled || !selectedEntries.length)
+      return;
+
+    const tick = snap(position);
+    const changed: Track[] = [];
+
+    try {
+      for (const lane of lanes) {
+        const section = lane.sections.find(candidate =>
+          isSelected(lane.track.id, candidate.id) && tick > candidate.start && tick < sectionEnd(candidate));
+
+        if (section)
+          changed.push(splitSection(lane.track, lane.sections, section.id, tick));
+      }
+
+      if (!changed.length)
+        throw Error('Place the marker inside a selected section.');
+
+      onChangeTracks(changed);
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function remove() {
+    if (disabled || !selectedEntries.length)
+      return;
+
+    const changed = lanes.flatMap(lane => {
+      const ids = new Set(lane.sections.filter(section => isSelected(lane.track.id, section.id)).map(section => section.id));
+
+      return ids.size ? [removeSections(lane.track, lane.sections, ids)] : [];
+    });
+
+    if (onChangeTracks(changed))
+      selection = [];
+  }
+
+  function keyboard(event: KeyboardEvent) {
+    if (event.defaultPrevented || disabled)
+      return;
+
+    const target = event.target instanceof Element ? event.target : null;
+    const editingControl = target?.closest(
+      'input, textarea, select, [contenteditable=true], dialog[open], details[name="toolbar-menu"]'
+    );
+    const shortcut = arrangementShortcut(
+      event.key, event.ctrlKey || event.metaKey || event.altKey, Boolean(editingControl)
+    );
+
+    if (shortcut === 'clear') {
+      selection = [];
+
+      return;
+    }
+
+    if (!shortcut || !selectedEntries.length)
+      return;
+
+    event.preventDefault();
+
+    if (event.repeat)
+      return;
+
+    if (shortcut === 'split')
+      split();
+    else
+      remove();
+  }
+
+  function dragOver(event: DragEvent, trackId: string) {
+    if (disabled || draggedTrackId !== trackId || !event.dataTransfer?.types.includes(TRACK_DRAG_TYPE))
+      return;
+
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  }
+
+  function dropInstrument(event: DragEvent, track: Track, sections: ArrangementSection[]) {
+    if (disabled || draggedTrackId !== track.id || event.dataTransfer?.getData(TRACK_DRAG_TYPE) !== track.id)
+      return;
+
+    event.preventDefault();
+
+    const tick = tickAt(event.clientX);
+    const sourceId = selection.find(item => item.trackId === track.id)?.sectionId;
+    let added: ArrangementSection | undefined;
+
+    try {
+      const success = perform(() => {
+        const next = placeInstrumentSection(track, sections, sourceId, tick, measureTicks, totalTicks);
+        added = next.sections!.find(section => section.start === tick);
+
+        return next;
+      });
+
+      if (success && added)
+        selectSection(track, added);
+    } finally {
+      onDropComplete();
+    }
+  }
+
+  function chooseTempo(tick: number, bpm: number) {
+    selectedTempo = tick;
+    tempoValue = bpm;
+  }
+
+  function tempoAtMarker() {
+    const tick = clamp(snap(position), 0, totalTicks - 1);
+    const previous = (project.tempoChanges ?? []).filter(change => change.tick <= tick).at(-1);
+
+    chooseTempo(tick, previous?.bpm ?? project.bpm);
+  }
+
+  function saveTempo() {
+    if (selectedTempo === null || !Number.isFinite(tempoValue))
+      return;
+
+    onTempo(selectedTempo, clamp(Math.round(tempoValue), 30, 300));
+    selectedTempo = null;
+  }
+</script>
+
+<svelte:window onkeydown={keyboard} />
+
+<div class="panel-heading arrangement-heading">
+  <h2>Arrangement</h2>
+  <small>{project.tracks.length} tracks · {project.tracks.reduce((count, track) => count + track.notes.length, 0)} notes</small>
+  <ZoomControls label="arrangement" {zoom} minimum={MIN_ARRANGEMENT_ZOOM} {onZoom} />
+</div>
+
+<div class="arrangement arrangement-workspace">
+  <div class="arrangement-viewport"
+    bind:clientWidth={viewportWidth}
+    use:timelineViewport={{
+      zoom, minimum: MIN_ARRANGEMENT_ZOOM, onZoom,
+      scale: width / totalTicks, markerTick: position, resetVersion
+    }}>
+    <div class="arrangement-content" bind:this={content} style:width={`${width}px`}>
+      <TimelineRuler bars={project.bars} {totalTicks} pixelWidth={width} {beatTicks}
+        {position} {loop} {loopStart} {loopEnd} disabled={seekDisabled} {onSeek} {onLoop} />
+
+      <div class="tempo-lane" aria-label="Tempo markers">
+        <button class="tempo-marker" style:left="0%" disabled={disabled}
+          onclick={() => chooseTempo(0, project.bpm)}>{project.bpm} BPM</button>
+        {#each project.tempoChanges ?? [] as change (change.tick)}
+          <button class="tempo-marker" style:left={`${percent(change.tick)}%`} disabled={disabled}
+            title={`Edit tempo at tick ${change.tick}`}
+            onclick={() => chooseTempo(change.tick, change.bpm)}>{change.bpm} BPM</button>
+        {/each}
+      </div>
+
+      {#each lanes as lane, index (lane.track.id)}
+        <div class="arrangement-track-name">{lane.track.name}</div>
+        <div class="section-lane" class:active={lane.track.id === selectedId}
+          class:drop-ready={!disabled && draggedTrackId === lane.track.id}
+          role="group" aria-label={`${lane.track.name} arrangement lane`}
+          ondragover={(event) => dragOver(event, lane.track.id)}
+          ondrop={(event) => dropInstrument(event, lane.track, lane.sections)}
+          style:--bar-width={`${100 / project.bars}%`}>
+          <button class="lane-background" aria-label={`Select ${lane.track.name}; double-click to add section`}
+            onclick={(event) => laneClick(event, lane.track)}
+            ondblclick={(event) => { if (!event.ctrlKey && !event.metaKey) addAt(lane.track, lane.sections, tickAt(event.clientX)); }}></button>
+
+          {#each lane.entries as { section, members } (section.id)}
+            {@const active = gesture?.track.id === lane.track.id && gesture.section.id === section.id && draft ? draft : section}
+            <button class="arrangement-section" class:chosen={isSelected(lane.track.id, section.id)}
+              style:left={`${percent(active.start)}%`} style:width={`${percent(active.duration)}%`}
+              style:--section-color={colors[index % colors.length]}
+              title={`${section.name}: drag to move, drag either edge to resize, double-click to edit notes`}
+              aria-label={`${section.name}, ${members.length} notes`}
+              aria-pressed={isSelected(lane.track.id, section.id)}
+              onpointerdown={(event) => begin(event, lane.track, lane.sections, section)}
+              onpointermove={move} onpointerup={finish}
+              onpointercancel={() => gesture = null} onlostpointercapture={() => gesture = null}
+              onclick={(event) => { if (event.detail === 0 && !event.ctrlKey && !event.metaKey) selectSection(lane.track, section, event.shiftKey); }}
+              ondblclick={(event) => { if (!event.shiftKey && !event.ctrlKey && !event.metaKey) openSection(lane.track.id, section); }}>
+              <span class="section-name">{section.name}</span>
+              <span class="section-preview">
+                {#each members as note (note.id)}
+                  {@const moving = gesture?.edit === 'move' && active !== section}
+                  {@const offset = moving ? note.start - section.start : note.start - active.start}
+                  {@const start = Math.max(0, offset)}
+                  {@const end = Math.min(active.duration, offset + note.duration)}
+                  {#if end > start}
+                    <span class="section-note" style:left={`${start / active.duration * 100}%`}
+                      style:width={`${(end - start) / active.duration * 100}%`}
+                      style:top={`${3 + (127 - note.key) / 127 * 20}px`}></span>
+                  {/if}
+                {/each}
+              </span>
+              <span class="section-handle start"></span><span class="section-handle end"></span>
+            </button>
+          {/each}
+
+          <span class="playhead" style:left={`min(${percent(position)}%, calc(100% - 2px))`}></span>
+        </div>
+      {/each}
+    </div>
+  </div>
+
+  <TimelinePosition {totalTicks} {measureTicks} {beatTicks} {position} {loop} {loopStart} {loopEnd}
+    disabled={seekDisabled} {onSeek} {onLoop} />
+</div>
+
+<div class="section-tools editor-tools">
+  <button disabled={disabled || !selectedLane} onclick={() => selectedLane && addAt(selectedLane.track, selectedLane.sections, snap(position))}>+ Section</button>
+  <button disabled={disabled || !selectedEntries.length} onclick={split} title="Split selected sections at marker (C)">Split at marker</button>
+  <button disabled={disabled || !selectedEntries.length} onclick={remove} title="Remove selected sections and their notes (Delete or Backspace)">Remove {selectedEntries.length > 1 ? `${selectedEntries.length} sections` : 'section'}</button>
+  <button disabled={disabled} onclick={tempoAtMarker}>Tempo at marker</button>
+</div>
+
+{#if selectedSection}
+  <div class="editor-tools section-properties">
+    <label>Name <input maxlength="200" value={selectedSection.name} disabled={disabled}
+      onchange={(event) => rename(event.currentTarget.value)} /></label>
+    <label>Start (beats) <input type="number" min="0" step="0.25" value={selectedSection.start / PPQ} disabled={disabled}
+      onchange={(event) => editSelected('move', event.currentTarget.valueAsNumber * PPQ - selectedSection!.start)} /></label>
+    <label>Length (beats) <input type="number" min="0.125" step="0.25" value={selectedSection.duration / PPQ} disabled={disabled}
+      onchange={(event) => editSelected('end', event.currentTarget.valueAsNumber * PPQ - selectedSection!.duration)} /></label>
+    <button onclick={() => selectedSection && openSection(selectedId, selectedSection)}>Edit notes</button>
+  </div>
+{/if}
+
+{#if selectedTempo !== null}
+  <div class="editor-tools">
+    <label>Tempo at beat {(selectedTempo / PPQ + 1).toFixed(2)}
+      <input type="number" min="30" max="300" bind:value={tempoValue} disabled={disabled} />
+    </label>
+    <button disabled={disabled} onclick={saveTempo}>Set</button>
+    <button disabled={disabled || selectedTempo === 0} onclick={() => { if (selectedTempo !== null) onTempo(selectedTempo, null); selectedTempo = null; }}>Remove</button>
+    <button onclick={() => selectedTempo = null}>Cancel</button>
+  </div>
+{/if}
+
+<div class="editor-help">Drag an instrument into its lane to place a section · Shift-click to select multiple · Delete / Backspace to remove · C to split at marker · Drag edges to resize · Ctrl-click to seek.</div>

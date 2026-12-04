@@ -1,0 +1,457 @@
+import { clamp, PPQ, uid, type Note, type Pattern, type Patch } from './project';
+import { layoutFor, rowForNote, rowsFor, tuning } from './instruments';
+
+// A pattern is a reusable snapshot, not another playback track. Its notes
+// start at zero and receive fresh identities whenever they are inserted.
+export function capturePattern(
+  notes: readonly Note[],
+  name: string,
+  instrument: Patch
+): Pattern {
+  if (!notes.length)
+    throw Error('Select at least one note first.');
+
+  const start = Math.min(...notes.map(note => note.start));
+  const end = Math.max(...notes.map(note => note.start + note.duration));
+
+  return {
+    id: uid(),
+    name: name.trim().slice(0, 200) || 'Pattern',
+    duration: end - start,
+    percussion: instrument.isDrum,
+    notes: notes.map(note => ({
+      ...structuredClone(note),
+      id: uid(),
+      start: note.start - start
+    }))
+  };
+}
+
+export function insertPattern(
+  pattern: Pattern,
+  start: number,
+  totalTicks: number,
+  instrument: Patch,
+  clipAtEnd = false
+): Note[] {
+  if (pattern.percussion !== instrument.isDrum)
+    throw Error('Use a matching melodic or percussion track.');
+
+  if (!Number.isInteger(start) || start < 0 || start >= totalTicks ||
+      (!clipAtEnd && start + pattern.duration > totalTicks))
+    throw Error('The pattern would extend beyond the arrangement. Add more bars first.');
+
+  const layout = layoutFor(instrument);
+  const strings = layout === 'tablature' || layout === 'strings' ? tuning(instrument) : [];
+
+  return pattern.notes.filter(note => start + note.start < totalTicks).map(note => {
+    const inserted = structuredClone(note);
+
+    inserted.id = uid();
+    inserted.start += start;
+    inserted.duration = Math.min(inserted.duration, totalTicks - inserted.start);
+
+    // Preserve a string assignment when it remains valid on the destination.
+    if (inserted.fingering) {
+      const openKey = strings[inserted.fingering.string];
+      const fret = inserted.key - openKey;
+
+      if (openKey === undefined || fret < 0 || fret > 24)
+        delete inserted.fingering;
+    }
+
+    return inserted;
+  });
+}
+
+export function duplicateNotes(
+  notes: readonly Note[],
+  totalTicks: number,
+  clipAtEnd = false
+): Note[] {
+  if (!notes.length)
+    return [];
+
+  const start = Math.min(...notes.map(note => note.start));
+  const end = Math.max(...notes.map(note => note.start + note.duration));
+  const duration = end - start;
+
+  if (!clipAtEnd && end + duration > totalTicks)
+    throw Error('The duplicate would extend beyond the arrangement. Add more bars first.');
+
+  return notes.filter(note => note.start + duration < totalTicks).map(note => {
+    const start = note.start + duration;
+
+    return {
+      ...structuredClone(note),
+      id: uid(),
+      start,
+      duration: Math.min(note.duration, totalTicks - start)
+    };
+  });
+}
+
+export function toggleNote(selection: readonly string[], id: string): string[] {
+  return selection.includes(id)
+    ? selection.filter(selectedId => selectedId !== id)
+    : [...selection, id];
+}
+
+// Half of the standard sixteenth-note snap. Keep intentional editing separate.
+export const MIN_COPY_TICKS = PPQ / 8;
+
+// A collision must not leave a newly trimmed, almost unselectable fragment.
+export const MIN_TRIMMED_NOTE_TICKS = PPQ / 8;
+
+export interface CopyPlacement {
+  notes: Note[];
+  inserted: Note[];
+  trimmedCopies: number;
+  skippedCopies: number;
+}
+
+interface Interval {
+  start: number;
+  end: number;
+}
+
+// A string is one playing lane, even when two notes have different pitches.
+// Unassigned string notes fall back to their pitch, rather than blocking all
+// other unassigned pitches. Other editors use one lane per MIDI key.
+function laneResolver(instrument: Patch) {
+  const layout = layoutFor(instrument);
+  const stringLayout = layout === 'tablature' || layout === 'strings';
+  const rows = stringLayout ? rowsFor(instrument, []) : [];
+
+  return (note: Note): string => {
+    if (stringLayout) {
+      const row = rows[rowForNote(rows, note)];
+
+      if (row?.string !== undefined)
+        return `string:${row.string}`;
+    }
+
+    return `key:${note.key}`;
+  };
+}
+
+function occupiedIntervals(
+  notes: readonly Note[],
+  laneFor: (note: Note) => string
+): Map<string, Interval[]> {
+  const lanes = new Map<string, Interval[]>();
+  const sorted = [...notes].sort((left, right) => left.start - right.start);
+
+  for (const note of sorted) {
+    const lane = laneFor(note);
+    const intervals = lanes.get(lane) ?? [];
+    const end = note.start + note.duration;
+    const previous = intervals[intervals.length - 1];
+
+    if (previous && note.start <= previous.end)
+      previous.end = Math.max(previous.end, end);
+    else
+      intervals.push({ start: note.start, end });
+
+    lanes.set(lane, intervals);
+  }
+
+  return lanes;
+}
+
+// Keep the first contiguous free portion. Never split one played note into
+// two attacks. Touching endpoints are legal: [start, end) intervals.
+function trimAgainst(note: Note, intervals: readonly Interval[]): Note | null {
+  const originalEnd = note.start + note.duration;
+  let start = note.start;
+  let end = originalEnd;
+
+  // Find the first occupied interval that ends after this note starts.
+  let lower = 0;
+  let upper = intervals.length;
+
+  while (lower < upper) {
+    const middle = Math.floor((lower + upper) / 2);
+
+    if (intervals[middle].end <= start)
+      lower = middle + 1;
+    else
+      upper = middle;
+  }
+
+  let index = lower;
+  const first = intervals[index];
+
+  if (first && first.start <= start) {
+    start = first.end;
+    index++;
+  }
+
+  const next = intervals[index];
+
+  if (next)
+    end = Math.min(end, next.start);
+
+  if (end <= start)
+    return null;
+
+  if (start === note.start && end === originalEnd)
+    return note;
+
+  return { ...note, start, duration: end - start };
+}
+
+// Existing notes always have priority. Only incoming notes may be shortened
+// or skipped; unrelated overlaps in older projects are left untouched.
+export function placeCopies(
+  existing: readonly Note[],
+  copies: readonly Note[],
+  instrument: Patch,
+  minimumDuration = MIN_COPY_TICKS
+): CopyPlacement {
+  const laneFor = laneResolver(instrument);
+  const blocked = occupiedIntervals(existing, laneFor);
+
+  const sorted = [...copies].sort((left, right) => left.start - right.start);
+  const laneEnds = new Map<string, number>();
+  const inserted: Note[] = [];
+
+  let trimmedCopies = 0;
+  let skippedCopies = 0;
+
+  for (const copy of sorted) {
+    const lane = laneFor(copy);
+    const end = copy.start + copy.duration;
+    const start = Math.max(copy.start, laneEnds.get(lane) ?? 0);
+
+    // Earlier accepted copies have priority over later copies.
+    const candidate = start < end
+      ? trimAgainst({ ...copy, start, duration: end - start }, blocked.get(lane) ?? [])
+      : null;
+
+    if (!candidate || candidate.duration < minimumDuration) {
+      skippedCopies++;
+
+      continue;
+    }
+
+    if (candidate.start !== copy.start || candidate.duration !== copy.duration)
+      trimmedCopies++;
+
+    inserted.push(candidate);
+    laneEnds.set(lane, candidate.start + candidate.duration);
+  }
+
+  return {
+    notes: [...existing, ...inserted],
+    inserted,
+    trimmedCopies,
+    skippedCopies
+  };
+}
+
+// Both clipboard paste and saved-pattern insertion use the transport marker.
+// A paused audio clock can produce fractional ticks, so normalize once here.
+export function pasteAtMarker(
+  existing: readonly Note[],
+  pattern: Pattern,
+  positionTick: number,
+  totalTicks: number,
+  instrument: Patch
+): CopyPlacement {
+  const start = Math.round(positionTick);
+
+  if (start >= totalTicks)
+    throw Error('Move the playback marker before the end of the arrangement to paste.');
+
+  const copies = insertPattern(pattern, start, totalTicks, instrument, true);
+
+  return placeCopies(existing, copies, instrument);
+}
+
+// Treat timing/pitch edits like placement, but leave unrelated and velocity-only
+// changes untouched. A fully blocked move restores the previous notes.
+export function resolveNoteEdits(
+  previous: readonly Note[],
+  proposed: readonly Note[],
+  instrument: Patch
+): Note[] {
+  const originals = new Map(previous.map(note => [note.id, note]));
+  const moved: Note[] = [];
+  const unchanged: Note[] = [];
+
+  for (const note of proposed) {
+    const original = originals.get(note.id);
+    const changed = !original || geometryChanged(original, note);
+
+    if (changed)
+      moved.push(note);
+    else
+      unchanged.push(note);
+  }
+
+  if (!moved.length)
+    return [...proposed];
+
+  const placement = placeCopies(unchanged, moved, instrument, 1);
+  const insertedIds = new Set(placement.inserted.map(note => note.id));
+
+  // Reject a blocked move as a group rather than silently deleting a user's note.
+  const blockedMove = moved.some(note => originals.has(note.id) && !insertedIds.has(note.id));
+
+  if (blockedMove)
+    return [...previous];
+
+  return placement.notes;
+}
+
+function geometryChanged(original: Note, note: Note): boolean {
+  return original.key !== note.key ||
+    original.start !== note.start ||
+    original.duration !== note.duration ||
+    original.fingering?.string !== note.fingering?.string;
+}
+
+// Explicit edits to existing selected notes take priority over their neighbours.
+// This is separate from paste/creation, where existing notes remain protected.
+// Resolve against the original snapshot, both during preview and on commit.
+export function resolveSelectedNoteEdits(
+  previous: readonly Note[],
+  edited: readonly Note[],
+  instrument: Patch
+): Note[] {
+  const originals = new Map(previous.map(note => [note.id, note]));
+  const replacements = new Map<string, Note>();
+  const changed: Note[] = [];
+
+  for (const note of edited) {
+    const original = originals.get(note.id);
+
+    if (!original)
+      continue;
+
+    replacements.set(note.id, note);
+
+    if (geometryChanged(original, note))
+      changed.push(note);
+  }
+
+  if (!changed.length)
+    return previous.map(note => replacements.get(note.id) ?? note);
+
+  const laneFor = laneResolver(instrument);
+  const occupied = occupiedIntervals(changed, laneFor);
+  const result: Note[] = [];
+
+  for (const note of previous) {
+    const replacement = replacements.get(note.id);
+
+    if (replacement) {
+      result.push(replacement);
+
+      continue;
+    }
+
+    const intervals = occupied.get(laneFor(note));
+    const remaining = intervals ? trimAgainst(note, intervals) : note;
+
+    // Keep an untouched short note, but discard tiny leftovers from a collision.
+    if (remaining && (remaining === note || remaining.duration >= MIN_TRIMMED_NOTE_TICKS))
+      result.push(remaining);
+  }
+
+  return result;
+}
+
+export type NoteResizeEdge = 'start' | 'end';
+
+// Resize all selected notes by the same snapped delta. The opposite edge stays
+// anchored. Do not let the group overwrite itself or cross the editor bounds.
+export function resizeSelectedNotes(
+  notes: readonly Note[],
+  edge: NoteResizeEdge,
+  delta: number,
+  snapTicks: number,
+  totalTicks: number,
+  instrument: Patch
+): Note[] {
+  if (!notes.length || !delta)
+    return [...notes];
+
+  let minimum = -Infinity;
+  let maximum = Infinity;
+
+  for (const note of notes) {
+    // Imported notes shorter than the snap must not jump in length on a click.
+    const minimumDuration = Math.min(note.duration, snapTicks);
+    const shrink = note.duration - minimumDuration;
+
+    if (edge === 'start') {
+      minimum = Math.max(minimum, -note.start);
+      maximum = Math.min(maximum, shrink);
+    } else {
+      minimum = Math.max(minimum, -shrink);
+      maximum = Math.min(maximum, totalTicks - note.start - note.duration);
+    }
+  }
+
+  const laneFor = laneResolver(instrument);
+  const laneEnds = new Map<string, number>();
+  const sorted = [...notes].sort((left, right) => left.start - right.start);
+
+  for (const note of sorted) {
+    const lane = laneFor(note);
+    const previousEnd = laneEnds.get(lane);
+
+    if (previousEnd !== undefined) {
+      // Do not increase a pre-existing overlap, but allow it to be shortened.
+      const gap = Math.max(0, note.start - previousEnd);
+
+      if (edge === 'start')
+        minimum = Math.max(minimum, -gap);
+      else
+        maximum = Math.min(maximum, gap);
+    }
+
+    laneEnds.set(lane, Math.max(previousEnd ?? 0, note.start + note.duration));
+  }
+
+  const offset = clamp(Math.round(delta), minimum, maximum);
+
+  if (!offset)
+    return [...notes];
+
+  return notes.map(note => edge === 'start'
+    ? { ...note, start: note.start + offset, duration: note.duration - offset }
+    : { ...note, duration: note.duration + offset }
+  );
+}
+
+export interface GridPoint {
+  tick: number;
+  row: number;
+}
+
+// A note is selected when its time interval and displayed row intersect the
+// rectangle. The same row mapping is used to draw the note and test collisions.
+export function notesInRectangle(
+  notes: readonly Note[],
+  instrument: Patch,
+  first: GridPoint,
+  last: GridPoint
+): string[] {
+  const left = Math.min(first.tick, last.tick);
+  const right = Math.max(first.tick, last.tick);
+  const top = Math.floor(Math.min(first.row, last.row));
+  const bottom = Math.floor(Math.max(first.row, last.row));
+
+  const rows = rowsFor(instrument, [...notes]);
+
+  return notes.filter(note => {
+    const rowIndex = rowForNote(rows, note);
+    const inRows = rowIndex >= top && rowIndex <= bottom;
+    const inTime = note.start < right && note.start + note.duration > left;
+
+    return inRows && inTime;
+  }).map(note => note.id);
+}

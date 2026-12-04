@@ -1,0 +1,686 @@
+import { WorkletSynthesizer } from 'spessasynth_lib';
+import { ChannelPool } from './channels';
+import { acquireBankChannels, releaseBankChannels, type BankLease } from './leases';
+import {
+  buildClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
+  WindowCursor, type Click, type PlaybackWindow, type TransportOptions
+} from './transport';
+import { buildPlan, voiceSettings, type Event, type PlaybackPlan } from './plan';
+import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type SoundSettings } from '../core/project';
+import { pcmWav } from '../export/wav';
+import type { CatalogBank } from '../core/catalog';
+import { MAX_BANK_BYTES, MAX_IMPORTED_BANKS, MAX_LIBRARY_BYTES, validateSoundFont, soundFontId, type SoundFontFile } from '../core/soundfont';
+
+export type Preset = Patch;
+
+export type LoadedBank = CatalogBank;
+
+interface Bank extends LoadedBank {
+  synth: WorkletSynthesizer;
+  pool: ChannelPool;
+}
+
+type ChannelLease = BankLease<Bank>;
+
+const toControllerValue = (value: number) => Math.round(clamp(value, 0, 100) * 127 / 100);
+const LOOKAHEAD_SECONDS = .12;
+const SCHEDULER_INTERVAL_MS = 25;
+
+interface Session {
+  channels: ChannelLease[];
+  plan: PlaybackPlan;
+  start: number;
+  cursor: WindowCursor<Event>;
+  clicks: WindowCursor<Click>;
+  window: PlaybackWindow;
+  tailSeconds: number;
+  lastSent: number;
+  timer: number;
+  onEnd: () => void;
+}
+
+export class AudioEngine {
+  private banks = new Map<string, Bank>();
+  private previewBank: Bank | undefined;
+  private importing = false;
+  private session: Session | undefined;
+  private generation = 0;
+  private preparing = false;
+  private previewTimer: number | undefined;
+  private closed = false;
+  private masterVolume = 70;
+  private recorderLoaded = false;
+  private recording = false;
+  private recordingError: ((error: Error) => void) | undefined;
+  private clickOscillators = new Set<OscillatorNode>();
+
+  private constructor(
+    private context: AudioContext,
+    private limiter: DynamicsCompressorNode
+  ) { }
+
+  get presets(): Preset[] {
+    return [...this.banks.values()].flatMap(bank => bank.presets);
+  }
+
+  get library(): LoadedBank[] {
+    return [...this.banks.values()].map(({ id, name, size, presets }) => ({
+      id,
+      name,
+      size,
+      presets
+    }));
+  }
+
+  static async create(): Promise<AudioEngine> {
+    const context = new AudioContext();
+    const limiter = context.createDynamicsCompressor();
+    const engine = new AudioEngine(context, limiter);
+
+    try {
+      await context.resume();
+
+      const base = import.meta.env.BASE_URL;
+
+      await context.audioWorklet.addModule(`${base}audio/spessasynth_processor.min.js`);
+
+      const response = await fetch(`${base}soundfonts/generaluser.sf2`);
+
+      if (!response.ok)
+        throw Error(`SoundFont HTTP ${response.status}`);
+
+      limiter.threshold.value = -6;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 12;
+      limiter.attack.value = .003;
+      limiter.release.value = .15;
+
+      limiter.connect(context.destination);
+
+      const buffer = await response.arrayBuffer();
+
+      await engine.loadBank('generaluser', 'GeneralUser GS', buffer);
+
+      return engine;
+    } catch (error) {
+      engine.dispose();
+
+      throw error;
+    }
+  }
+
+  private async loadBank(id: string, name: string, buffer: ArrayBuffer): Promise<void> {
+    const synth = new WorkletSynthesizer(this.context);
+    const size = buffer.byteLength;
+
+    try {
+      await synth.soundBankManager.addSoundBank(buffer, id);
+      await synth.isReady;
+
+      const reportedPresets = synth.presetList.length
+        ? [...synth.presetList]
+        : await new Promise<WorkletSynthesizer['presetList']>((resolve, reject) => {
+          const listenerId = 'initial-presets';
+
+          function cleanup() {
+            clearTimeout(timer);
+            synth.eventHandler.removeEvent('presetListChange', listenerId);
+          }
+
+          const timer = window.setTimeout(() => {
+            cleanup();
+            reject(Error('Preset loading timed out'));
+          }, 10000);
+
+          synth.eventHandler.addEvent('presetListChange', listenerId, list => {
+            if (!list.length)
+              return;
+
+            cleanup();
+            resolve([...list]);
+          });
+        });
+
+      if (this.closed)
+        throw Error('Audio engine has been closed.');
+
+      const presets = reportedPresets.map(preset => copyPatch({
+        ...preset,
+        bankId: id === 'generaluser' ? undefined : id
+      }));
+
+      synth.connect(this.limiter);
+      synth.setSystemParameter('gain', this.masterVolume / 100 * .8);
+
+      this.banks.set(id, {
+        id,
+        name,
+        size,
+        presets,
+        synth,
+        pool: new ChannelPool(synth)
+      });
+    } catch (error) {
+      synth.destroy();
+
+      throw error;
+    }
+  }
+
+  async importSoundFont(file: SoundFontFile): Promise<void> {
+    if (this.closed || this.preparing || this.session || this.importing || this.recording)
+      throw Error('Stop playback before importing an instrument library.');
+
+    if (this.banks.has(file.id))
+      return;
+
+    const importedBanks = this.library.filter(bank => bank.id !== 'generaluser');
+    const totalBytes = importedBanks.reduce((sum, bank) => sum + bank.size, 0);
+
+    if (importedBanks.length >= MAX_IMPORTED_BANKS)
+      throw Error('The current library supports four additional SoundFonts.');
+
+    if (file.data.size > MAX_BANK_BYTES || totalBytes + file.data.size > MAX_LIBRARY_BYTES)
+      throw Error('SoundFont library memory limit exceeded.');
+
+    this.importing = true;
+    this.stopPreview();
+
+    try {
+      const buffer = await file.data.arrayBuffer();
+
+      validateSoundFont(buffer);
+
+      if (await soundFontId(buffer) !== file.id)
+        throw Error('SoundFont contents do not match the saved library identity.');
+
+      await this.loadBank(file.id, file.name, buffer);
+    } finally {
+      this.importing = false;
+    }
+  }
+
+  unloadSoundFont(id: string): void {
+    if (id === 'generaluser' || this.session || this.preparing || this.importing || this.recording)
+      throw Error('Cannot remove this SoundFont right now.');
+
+    this.stopPreview();
+
+    const bank = this.banks.get(id);
+
+    bank?.synth.destroy();
+    this.banks.delete(id);
+  }
+
+  private bankFor(patch: Patch): Bank {
+    const bank = this.banks.get(patch.bankId ?? 'generaluser');
+
+    if (!bank || !bank.presets.some(preset => patchId(preset) === patchId(patch)))
+      throw Error(`Instrument unavailable: ${patch.name}. Import its original SoundFont first.`);
+
+    return bank;
+  }
+
+  get elapsed(): number {
+    if (!this.session)
+      return 0;
+
+    const elapsed = Math.max(0, this.context.currentTime - this.session.start);
+
+    return positionAtElapsed(this.session.window, elapsed);
+  }
+
+  setMaster(volume: number) {
+    this.masterVolume = clamp(volume, 0, 100);
+
+    for (const bank of this.banks.values())
+      bank.synth.setSystemParameter('gain', this.masterVolume / 100 * .8);
+  }
+
+  private configure(bank: Bank, channel: number, track: Track, voice: number, preview = false) {
+    const synthesizer = bank.synth;
+    const patch = track.instrument;
+
+    synthesizer.controllerChange(channel, 120, 0); // all sound off on this channel only
+    synthesizer.controllerChange(channel, 121, 0); // reset controllers before reusing it
+    synthesizer.midiChannels[channel].setDrums(patch.isDrum);
+    synthesizer.controllerChange(channel, 0, patch.bankMSB);
+    synthesizer.controllerChange(channel, 32, patch.bankLSB);
+    synthesizer.programChange(channel, patch.program);
+
+    this.applySound(bank, channel, track, voice, preview);
+    synthesizer.midiChannels[channel].setSystemParameter('isMuted', false);
+  }
+
+  private applySound(bank: Bank, channel: number, track: Track, voice: number, preview = false) {
+    const synthesizer = bank.synth;
+    const settings = track.sound;
+    const voiceMix = preview
+      ? { volume: settings.volume, pan: settings.pan, pitch: settings.pitch }
+      : voiceSettings(track, voice);
+
+    const part = synthesizer.midiChannels[channel];
+
+    // Updating a control must never reset a channel or cut off its current notes.
+    part.setSystemParameter('gain', voiceMix.volume / 100);
+    synthesizer.controllerChange(channel, 7, 100);
+    synthesizer.controllerChange(channel, 10, Math.round((voiceMix.pan + 100) * 127 / 200));
+    synthesizer.controllerChange(channel, 91, toControllerValue(settings.reverb));
+    synthesizer.controllerChange(channel, 94, toControllerValue(settings.echo));
+    synthesizer.controllerChange(channel, 74, toControllerValue(settings.tone));
+    part.setSystemParameter('fineTune', voiceMix.pitch * 100);
+  }
+
+  setTrackSound(trackId: string, sound: SoundSettings) {
+    const session = this.session;
+
+    if (!session)
+      return;
+
+    session.plan.lanes.forEach((lane, index) => {
+      if (lane.track.id !== trackId)
+        return;
+
+      const { bank, channel } = session.channels[index];
+      const settings = { ...sound, repetition: lane.track.sound.repetition };
+      const track = { ...lane.track, sound: settings };
+
+      this.applySound(bank, channel, track, lane.voice);
+    });
+  }
+
+  preview(track: Track, key: number, velocity = 100) {
+    if (this.closed || this.preparing || this.session || this.importing || this.recording)
+      return;
+
+    const bank = this.bankFor(track.instrument);
+
+    this.stopPreview();
+    this.configure(bank, 0, track, 0, true);
+
+    this.previewBank = bank;
+
+    bank.synth.noteOn(0, key, velocity);
+
+    this.previewTimer = window.setTimeout(() => {
+      bank.synth.noteOff(0, key);
+
+      this.previewTimer = undefined;
+    }, 350);
+  }
+
+  stopPreview() {
+    if (this.previewTimer !== undefined) {
+      clearTimeout(this.previewTimer);
+
+      this.previewTimer = undefined;
+    }
+
+    this.previewBank?.synth.controllerChange(0, 120, 0);
+    this.previewBank = undefined;
+  }
+
+  async play(
+    project: Project,
+    onEnd: () => void,
+    options: TransportOptions = { loop: false, metronome: false },
+    onStart?: (start: number, duration: number) => void
+  ): Promise<boolean> {
+    if (this.closed || this.preparing || this.importing)
+      return false;
+
+    this.stop();
+
+    const generation = ++this.generation;
+
+    this.preparing = true;
+
+    let channels: ChannelLease[] = [];
+
+    try {
+      await this.context.resume();
+
+      const plan = buildPlan(project);
+      const region = playbackWindow(project, options, plan.end);
+      const clicks = options.metronome ? buildClicks(project) : [];
+      const firstEvents = windowEvents(plan.events, region.start, region.end);
+      const firstClicks = windowClicks(clicks, region.start, region.end);
+      const loopEvents = region.loop ? windowEvents(plan.events, region.loopStart, region.end) : [];
+      const loopClicks = region.loop ? windowClicks(clicks, region.loopStart, region.end) : [];
+
+      if (!plan.events.length && !clicks.length)
+        throw Error('Add notes to an audible track first.');
+
+      const laneBanks = plan.lanes.map(lane => this.bankFor(lane.track.instrument));
+
+      // Preserve plan order so event lane indices still address the right bank.
+      const allocated = await acquireBankChannels(
+        laneBanks,
+        () => this.context.currentTime,
+        () => generation !== this.generation || this.closed
+      );
+
+      if (!allocated)
+        return false;
+
+      channels = allocated;
+
+      this.setMaster(project.masterVolume);
+
+      plan.lanes.forEach((lane, index) => {
+        const { bank, channel } = channels[index];
+
+        this.configure(bank, channel, lane.track, lane.voice);
+      });
+
+      const start = this.context.currentTime + .09;
+
+      const session: Session = {
+        channels,
+        plan,
+        start,
+        cursor: new WindowCursor(firstEvents, loopEvents, region),
+        clicks: new WindowCursor(firstClicks, loopClicks, region),
+        window: region,
+        tailSeconds: options.tailSeconds ?? .8,
+        lastSent: start,
+        timer: 0,
+        onEnd
+      };
+
+      this.session = session;
+      onStart?.(start, region.end - region.start);
+
+      session.timer = window.setInterval(() => this.pump(session), SCHEDULER_INTERVAL_MS);
+
+      this.pump(session);
+
+      return true;
+    } catch (error) {
+      if (this.session)
+        this.stop();
+      else
+        releaseBankChannels(channels, this.context.currentTime);
+
+      throw error;
+    } finally {
+      this.preparing = false;
+    }
+  }
+
+  private pump(session: Session) {
+    if (this.session !== session)
+      return;
+
+    const now = this.context.currentTime;
+    const horizon = now + LOOKAHEAD_SECONDS;
+    let next = session.cursor.peek();
+
+    // An export must not silently shift notes when browser timers are throttled.
+    if (this.recording && next && now - (session.start + next.time) > .05) {
+      this.recordingError?.(Error('Audio scheduling was interrupted. Keep the tab active and export again.'));
+      this.stop();
+
+      return;
+    }
+
+    // A heavily throttled tab must not replay several missed loop cycles at once.
+    if (session.window.loop && next && now - (session.start + next.time) > .5) {
+      this.stop();
+      session.onEnd();
+      return;
+    }
+
+    while (next && session.start + next.time <= horizon) {
+      const event = next.item;
+      const { bank, channel } = session.channels[event.lane];
+      const options = { time: Math.max(now, session.start + next.time) };
+
+      if (event.on)
+        bank.synth.noteOn(channel, event.key, event.velocity, options);
+      else
+        bank.synth.noteOff(channel, event.key, options);
+
+      session.lastSent = Math.max(session.lastSent, options.time);
+
+      session.cursor.advance();
+
+      next = session.cursor.peek();
+    }
+
+    let click = session.clicks.peek();
+
+    if (session.window.loop && click && now - (session.start + click.time) > .5) {
+      this.stop();
+      session.onEnd();
+      return;
+    }
+
+    while (click && session.start + click.time <= horizon) {
+      const delay = session.start + click.time - now;
+
+      // Do not play a burst of old clicks if a background tab resumes late.
+      if (delay >= -.03)
+        this.scheduleClick(this.context.currentTime + Math.max(0, delay), click.item.accent);
+
+      session.clicks.advance();
+
+      click = session.clicks.peek();
+    }
+
+    if (!session.window.loop && !next && now >= session.start + session.window.end - session.window.start + session.tailSeconds) {
+      this.stop();
+      session.onEnd();
+    }
+  }
+
+  private scheduleClick(time: number, accent: boolean) {
+    if (!this.masterVolume)
+      return;
+
+    const clickVolume = (accent ? .10 : .06) * this.masterVolume / 100;
+    const oscillator = this.context.createOscillator();
+    const gain = this.context.createGain();
+
+    oscillator.frequency.value = accent ? 1350 : 950;
+
+    gain.gain.setValueAtTime(.0001, time);
+    gain.gain.exponentialRampToValueAtTime(Math.max(.0001, clickVolume), time + .003);
+    gain.gain.exponentialRampToValueAtTime(.0001, time + .045);
+
+    oscillator.connect(gain);
+    gain.connect(this.context.destination);
+    this.clickOscillators.add(oscillator);
+
+    oscillator.onended = () => {
+      this.clickOscillators.delete(oscillator);
+      oscillator.disconnect();
+      gain.disconnect();
+    };
+
+    oscillator.start(time);
+    oscillator.stop(time + .05);
+  }
+
+  // Capture the actual mixed PCM output, not a second approximate MIDI performance.
+  // Export runs in real time, includes a release tail, and excludes the metronome.
+  async recordWav(project: Project, signal: AbortSignal, onProgress: (progress: number) => void): Promise<Blob> {
+    if (this.closed || this.preparing || this.session || this.importing || this.recording)
+      throw Error('Stop playback before exporting audio.');
+
+    const plan = buildPlan(project);
+    const tailSeconds = 2;
+    const duration = plan.end + tailSeconds;
+
+    if (!plan.events.length)
+      throw Error('Add notes to an audible track first.');
+
+    if (duration > 600)
+      throw Error('WAV export currently supports up to ten minutes of audio.');
+
+    this.recording = true;
+    this.stopPreview();
+
+    let recorder: AudioWorkletNode | undefined;
+    let progressTimer: number | undefined;
+    let timeout: number | undefined;
+    let abort: (() => void) | undefined;
+    let rejectCapture: ((error: Error) => void) | undefined;
+
+    try {
+      await this.context.resume();
+
+      if (!this.recorderLoaded) {
+        const base = import.meta.env.BASE_URL;
+
+        await this.context.audioWorklet.addModule(`${base}audio/pcm-recorder.js`);
+        this.recorderLoaded = true;
+      }
+
+      signal.throwIfAborted();
+
+      recorder = new AudioWorkletNode(this.context, 'studio-pcm-recorder', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        channelCount: 2,
+        channelCountMode: 'explicit'
+      });
+
+      const chunks: ArrayBuffer[] = [];
+      const sampleRate = this.context.sampleRate;
+      const activeRecorder = recorder;
+      let startedAt = 0;
+      let expectedFrames = 0;
+
+      this.limiter.connect(activeRecorder);
+      activeRecorder.connect(this.context.destination);
+
+      const captured = new Promise<Blob>((resolve, reject) => {
+        rejectCapture = reject;
+        this.recordingError = reject;
+        abort = () => {
+          this.stop();
+          reject(new DOMException('Audio export cancelled.', 'AbortError'));
+        };
+        signal.addEventListener('abort', abort, { once: true });
+
+        activeRecorder.onprocessorerror = () => reject(Error('PCM recorder stopped unexpectedly.'));
+
+        activeRecorder.port.onmessage = event => {
+          const data = event.data as { chunk?: ArrayBuffer; done?: boolean };
+
+          if (data.chunk)
+            chunks.push(data.chunk);
+
+          if (data.done) {
+            try {
+              resolve(pcmWav(chunks, sampleRate, expectedFrames));
+            } catch (error) {
+              reject(error);
+            }
+          }
+        };
+      });
+
+      // Attach the rejection handler before awaiting channel allocation.
+      void captured.catch(() => {});
+
+      const started = await this.play(project, () => {}, {
+        loop: false,
+        metronome: false,
+        tailSeconds: tailSeconds + .25
+      }, (start, length) => {
+        startedAt = start;
+
+        const firstFrame = Math.round(start * sampleRate);
+        expectedFrames = Math.round((length + tailSeconds) * sampleRate);
+
+        activeRecorder.port.postMessage({ firstFrame, frames: expectedFrames });
+      });
+
+      signal.throwIfAborted();
+
+      if (!started)
+        throw Error('Could not start audio export.');
+
+      progressTimer = window.setInterval(() => {
+        onProgress(clamp((this.context.currentTime - startedAt) / duration, 0, 1));
+      }, 100);
+
+      // Protect against suspended contexts or a tab being put to sleep.
+      timeout = window.setTimeout(() => rejectCapture?.(Error('Audio capture timed out. Keep the tab active and try again.')), (duration + 60) * 1000);
+
+      const wav = await captured;
+
+      onProgress(1);
+
+      return wav;
+    } finally {
+      if (abort)
+        signal.removeEventListener('abort', abort);
+
+      clearInterval(progressTimer);
+      clearTimeout(timeout);
+      this.stop();
+
+      if (recorder) {
+        this.limiter.disconnect(recorder);
+        recorder.disconnect();
+        recorder.port.close();
+      }
+
+      this.recordingError = undefined;
+      this.recording = false;
+    }
+  }
+
+  stop() {
+    this.generation++;
+    this.stopPreview();
+
+    for (const oscillator of this.clickOscillators) {
+      oscillator.stop();
+    }
+
+    this.clickOscillators.clear();
+
+    const session = this.session;
+
+    this.session = undefined;
+
+    if (!session)
+      return;
+
+    clearInterval(session.timer);
+
+    const now = this.context.currentTime;
+    // Already-posted future notes cannot be recalled using this API. Silence the
+    // lease, then kill any late arrivals after its final scheduled message.
+    const fence = Math.max(now, session.lastSent) + .025;
+
+    for (const { bank, channel } of session.channels) {
+      bank.synth.midiChannels[channel].setSystemParameter('isMuted', true);
+      bank.synth.controllerChange(channel, 7, 0);
+      bank.synth.controllerChange(channel, 120, 0);
+      bank.synth.controllerChange(channel, 120, 0, { time: fence });
+    }
+
+    releaseBankChannels(session.channels, fence + .025);
+  }
+
+  dispose() {
+    if (this.closed)
+      return;
+
+    this.stop();
+
+    this.closed = true;
+
+    for (const bank of this.banks.values())
+      bank.synth.destroy();
+
+    this.banks.clear();
+    void this.context.close();
+  }
+}

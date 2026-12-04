@@ -1,0 +1,35 @@
+{
+  "name": "music-studio",
+  "version": "1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare:audio": "node scripts/prepare-audio.mjs",
+    "predev": "npm run prepare:audio",
+    "dev": "vite",
+    "prebuild": "npm run prepare:audio",
+    "build": "vite build && node scripts/build-offline.mjs",
+    "preview": "vite preview",
+    "check": "node tests/check-source.mjs && svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
+    "test": "node tests/check-source.mjs && node tests/run-core.mjs && node --test tests/offline.test.mjs tests/recognition-setup.test.mjs",
+    "prepare:omr": "node scripts/prepare-omr.mjs"
+  },
+  "dependencies": {
+    "@fontsource/roboto": "^5.2.0",
+    "spessasynth_core": "~4.4.0",
+    "spessasynth_lib": "~4.4.0",
+    "vexflow": "5.0.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6.0.0",
+    "@types/node": "^22.0.0",
+    "@xmldom/xmldom": "^0.9.8",
+    "svelte": "^5.48.0",
+    "svelte-check": "^4.3.0",
+    "typescript": "~5.8.3",
+    "vite": "^7.0.0"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}

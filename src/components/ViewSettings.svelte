@@ -1,0 +1,39 @@
+<script lang="ts">
+  import { MIN_EDITOR_ZOOM, MIN_ARRANGEMENT_ZOOM, MAX_ZOOM } from '../core/timeline';
+  import { DEFAULT_PREFERENCES, type Preferences, type Theme } from '../core/preferences';
+
+  let { preferences, onChange }: {
+    preferences: Preferences;
+    onChange: (preferences: Preferences) => void;
+  } = $props();
+</script>
+
+<details class="view-menu" name="toolbar-menu">
+  <summary>View</summary>
+  <div class="view-options">
+    <label>
+      Theme
+      <select value={preferences.theme}
+        onchange={(event) => onChange({ ...preferences, theme: event.currentTarget.value as Theme })}>
+        <option value="dark">Dark</option>
+        <option value="light">Light</option>
+        <option value="system">System</option>
+      </select>
+    </label>
+
+    <label>
+      Editor zoom · {preferences.zoom}%
+      <input type="range" min={MIN_EDITOR_ZOOM} max={MAX_ZOOM} step="10" value={preferences.zoom}
+        oninput={(event) => onChange({ ...preferences, zoom: Number(event.currentTarget.value) })} />
+    </label>
+
+    <label>
+      Arrangement zoom · {preferences.arrangementZoom}%
+      <input type="range" min={MIN_ARRANGEMENT_ZOOM} max={MAX_ZOOM} step="5"
+        value={preferences.arrangementZoom}
+        oninput={(event) => onChange({ ...preferences, arrangementZoom: Number(event.currentTarget.value) })} />
+    </label>
+
+    <button onclick={() => onChange({ ...DEFAULT_PREFERENCES })}>Reset view</button>
+  </div>
+</details>

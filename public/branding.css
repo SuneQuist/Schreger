@@ -1,0 +1,20 @@
+/* Decorative fonts are optional local assets, not remote requests. */
+@font-face {
+  font-family: "Schreger Display";
+  src: local("Jacquarda Bastarda 9 Regular"),
+       local("Jacquarda Bastarda 9"),
+       url("./fonts/JacquardaBastarda9-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Schreger Symbols";
+  src: local("Yarndings 20 Charted Regular"),
+       local("Yarndings 20 Charted"),
+       url("./fonts/Yarndings20Charted-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}

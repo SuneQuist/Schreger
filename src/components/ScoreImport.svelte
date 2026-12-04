@@ -1,0 +1,392 @@
+<script lang="ts">
+  import { onMount, onDestroy, untrack } from 'svelte';
+  import {
+    barTicks, copyPatch, MAX_PROJECT_BARS, MAX_PROJECT_TICKS, PPQ,
+    type Patch, type Project, type Track
+  } from '../core/project';
+  import { initialImportChoices, type ImportChoice, type InstrumentOption } from '../core/catalog';
+  import InstrumentPicker from './InstrumentPicker.svelte';
+  import { noteName } from '../core/instruments';
+  import { type ImportedScore } from '../core/import/types';
+  import { importParts, requiredImportBars, type ImportAssignment, type ScorePlacement } from '../core/import/placement';
+  import { readScore } from '../import/read-score';
+  import { SCORE_FILE_ACCEPT, selectScoreFile } from '../import/score-file';
+
+  let { project, selected, presets, options, marker, droppedScore = null, draggingFile = false, onClose, onImport }: {
+    project: Project;
+    selected: Track;
+    presets: Patch[];
+    options: InstrumentOption[];
+    marker: number;
+    droppedScore?: File[] | null;
+    draggingFile?: boolean;
+    onClose: () => void;
+    onImport: (placement: ScorePlacement) => boolean;
+  } = $props();
+
+  let dialog: HTMLDialogElement;
+  let input: HTMLInputElement;
+  let score = $state.raw<ImportedScore | null>(null);
+  let assignments = $state.raw<ImportChoice[]>([]);
+  let filename = $state('');
+  let progress = $state('');
+  let error = $state('');
+  $effect(() => {
+    if (!error)
+      return;
+
+    const timer = window.setTimeout(() => error = '', 4000);
+
+    return () => window.clearTimeout(timer);
+  });
+
+  let reading = $state(false);
+  let previewPart = $state(0);
+  let previewOffset = $state(0);
+  let controller: AbortController | undefined;
+  let disposed = false;
+
+  let preview = $derived(score?.parts[previewPart]);
+  let selectedParts = $derived(score?.parts.filter((part, index) =>
+    assignments[index]?.enabled && part.notes.length > 0) ?? []);
+  let selectedCount = $derived(selectedParts.length);
+  let requiredBars = $derived(requiredImportBars(project, selectedParts, marker));
+  let exceedsLimit = $derived(requiredBars > MAX_PROJECT_BARS);
+  let meterMismatch = $derived(Boolean(score?.meter && score.meter.join('/') !== project.timeSignature.join('/')));
+  let markerLabel = $derived(`Bar ${Math.floor(marker / barTicks(project)) + 1}, beat ${((marker % barTicks(project)) / (PPQ * 4 / project.timeSignature[1]) + 1).toFixed(2).replace(/\.?0+$/, '')}`);
+
+  function destinationInstrument(row: ImportChoice): Patch {
+    const existing = project.tracks.find(track => track.id === row.destination);
+
+    return existing?.instrument ?? row.instrument;
+  }
+
+  function updateAssignment(index: number, patch: Partial<ImportChoice>) {
+    assignments = assignments.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row);
+  }
+
+  function receiveFiles(files: File[]) {
+    if (reading) {
+      error = 'Finish or cancel the current scan before importing another file.';
+      return;
+    }
+
+    try {
+      const file = selectScoreFile(files);
+
+      void openFile(file);
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+  }
+
+  $effect(() => {
+    const request = droppedScore;
+
+    if (request)
+      untrack(() => receiveFiles(request));
+  });
+
+  async function openFile(file: File | undefined) {
+    if (!file || reading)
+      return;
+
+    const operation = new AbortController();
+
+    controller = operation;
+    filename = file.name;
+    reading = true;
+    error = '';
+    score = null;
+    assignments = [];
+    previewOffset = 0;
+    progress = 'Reading score…';
+
+    try {
+      const imported = await readScore(file, import.meta.env.BASE_URL, operation.signal, message => {
+        if (!disposed)
+          progress = message;
+      });
+
+      operation.signal.throwIfAborted();
+
+      if (!disposed) {
+        score = imported;
+        assignments = initialImportChoices(imported.parts, presets, selected.instrument);
+        previewPart = assignments.findIndex(row => row.enabled);
+      }
+    } catch (cause) {
+      if (!disposed && !operation.signal.aborted)
+        error = cause instanceof Error ? cause.message : String(cause);
+    } finally {
+      if (!disposed) {
+        reading = false;
+        progress = '';
+      }
+
+      controller = undefined;
+    }
+  }
+
+  function changePreview(index: number) {
+    previewPart = index;
+    previewOffset = 0;
+  }
+
+  function updateNote(noteId: string, field: 'key' | 'start' | 'duration' | 'velocity', rawValue: number) {
+    if (!score || !preview || !Number.isInteger(rawValue))
+      return;
+
+    const minimum = field === 'key' || field === 'start' ? 0 : 1;
+    const maximum = field === 'key' || field === 'velocity' ? 127 : MAX_PROJECT_TICKS;
+
+    if (rawValue < minimum || rawValue > maximum)
+      return;
+
+    const notes = preview.notes.map(note => {
+      if (note.id !== noteId)
+        return note;
+
+      const changed = { ...note, [field]: rawValue };
+
+      if (field === 'key') {
+        changed.notation = undefined;
+        changed.fingering = undefined;
+      }
+
+      return changed;
+    });
+
+    const duration = Math.max(preview.duration, ...notes.map(note => note.start + note.duration));
+    const parts = score.parts.map((part, index) => index === previewPart ? { ...part, notes, duration } : part);
+
+    score = { ...score, parts, duration: Math.max(...parts.map(part => part.duration)) };
+  }
+
+  function removeNote(noteId: string) {
+    if (!score || !preview)
+      return;
+
+    const notes = preview.notes.filter(note => note.id !== noteId);
+    const parts = score.parts.map((part, index) => index === previewPart ? { ...part, notes } : part);
+
+    score = { ...score, parts };
+    previewOffset = Math.min(previewOffset, Math.max(0, Math.floor((notes.length - 1) / 12) * 12));
+  }
+
+  function apply() {
+    if (!score || reading || exceedsLimit)
+      return;
+
+    error = '';
+
+    try {
+      const requested: ImportAssignment[] = [];
+
+      for (const [index, row] of assignments.entries()) {
+        if (!row.enabled)
+          continue;
+
+        const part = score.parts[index];
+        const existing = project.tracks.find(track => track.id === row.destination);
+        const instrument = existing?.instrument ?? row.instrument;
+
+        if (!part.notes.length)
+          continue;
+
+        requested.push({
+          part,
+          instrument,
+          trackId: existing?.id,
+          reinterpretKeys: part.percussion !== instrument.isDrum
+        });
+      }
+
+      const placement = importParts(project, requested, marker);
+
+      if (onImport(placement))
+        onClose();
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+  }
+
+  onMount(() => dialog.showModal());
+
+  onDestroy(() => {
+    disposed = true;
+    controller?.abort();
+  });
+</script>
+
+<dialog
+  class="score-import-dialog"
+  aria-labelledby="score-import-title"
+  bind:this={dialog}
+  oncancel={(event) => {
+    event.preventDefault();
+    onClose();
+  }}
+>
+  <div class="panel-heading">
+    <h2 id="score-import-title">Import score</h2>
+    <button onclick={onClose}>Close</button>
+  </div>
+
+  <p>Choose a score and assign an instrument to each part. Insert at {markerLabel}.</p>
+
+  <div class="score-import-file">
+    <label class="score-drop-zone" class:drag-target={draggingFile && !reading} class:disabled={reading}>
+      <input
+        type="file"
+        accept={SCORE_FILE_ACCEPT}
+        aria-label="Choose score file"
+        bind:this={input}
+        disabled={reading}
+        onchange={() => {
+          const files = Array.from(input.files ?? []);
+
+          input.value = '';
+
+          if (files.length)
+            receiveFiles(files);
+        }}
+      />
+      <strong>{reading ? 'Reading score…' : draggingFile ? 'Drop your score here' : 'Drop a score here or click to browse'}</strong>
+      <small>{filename || 'MIDI, MusicXML, MXL, PDF or image'}</small>
+    </label>
+    <small>MusicXML, MXL, MIDI, PDF and screenshots. PDF/images require the optional local recognition module.</small>
+  </div>
+
+  {#if reading}
+    <div role="status" class="score-import-progress">
+      <progress></progress>
+      <span>{progress}</span>
+      <button onclick={() => controller?.abort()}>Cancel scan</button>
+    </div>
+  {/if}
+
+  {#if error}
+    <p role="alert" class="score-import-error">{error}</p>
+  {/if}
+
+  {#if score}
+    <div class="score-import-summary">
+      <strong>{score.title}</strong>
+      <small>{filename} · {score.parts.length} parts · {(score.duration / PPQ).toFixed(2)} quarter-note beats</small>
+      {#if selectedCount}
+        <small>Arrangement after import: {requiredBars} bars in the current {project.timeSignature.join('/')} project, including the insertion position. Limit: {MAX_PROJECT_BARS} bars.</small>
+      {/if}
+      <small>Current project tempo, key and meter remain unchanged. The arrangement grows when needed.</small>
+    </div>
+
+    {#if exceedsLimit && selectedCount}
+      <p role="alert" class="score-import-error">The selected parts exceed the {MAX_PROJECT_BARS}-bar limit. Check their durations, choose fewer parts, or move the playback marker earlier.</p>
+    {/if}
+
+    {#if meterMismatch || score.warnings.length || score.tempos.length}
+      <div class="score-import-warnings" role="status">
+        {#if meterMismatch}
+          <div>Source meter {score.meter?.join('/')} differs from the project. Original musical ticks are retained.</div>
+        {/if}
+        {#if score.tempos.length}
+          <div>Source tempo information is not applied. Use the arrangement tempo markers to adjust playback.</div>
+        {/if}
+        {#each score.warnings as warning}
+          <div>{warning}</div>
+        {/each}
+      </div>
+    {/if}
+
+    <div class="score-import-actions">
+      <strong>Parts</strong>
+      <small>Choose an instrument to create a new track, or select an existing destination.</small>
+      <button onclick={() => assignments = assignments.map(row => ({ ...row, enabled: true }))}>Select all</button>
+      <button onclick={() => assignments = assignments.map(row => ({ ...row, enabled: false }))}>Clear</button>
+    </div>
+
+    <div class="score-import-parts">
+      {#each score.parts as part, index}
+        {@const row = assignments[index]}
+        {#if row}
+          <div class="score-import-part">
+            <label>
+              <input type="checkbox" checked={row.enabled} onchange={(event) => updateAssignment(index, { enabled: event.currentTarget.checked })} />
+              <span>{part.name} <small>({part.notes.length} notes · {(part.duration / PPQ).toFixed(2)} beats)</small></span>
+            </label>
+
+            <select
+              aria-label={`Destination for ${part.name}`}
+              value={row.destination}
+              onchange={(event) => updateAssignment(index, { destination: event.currentTarget.value })}
+            >
+              <option value="new">New instrument track</option>
+              {#each project.tracks as track}
+                <option value={track.id}>{track.name} (existing)</option>
+              {/each}
+            </select>
+
+            <InstrumentPicker
+              id={`import-instrument-${index}`}
+              label={`Instrument for ${part.name}`}
+              value={destinationInstrument(row)}
+              {options}
+              disabled={reading}
+              onChange={(instrument) => updateAssignment(index, {
+                destination: 'new',
+                instrument: copyPatch(instrument)
+              })}
+            />
+
+            <button class:engaged={previewPart === index} onclick={() => changePreview(index)}>Preview</button>
+
+            {#if part.percussion !== destinationInstrument(row).isDrum}
+              <small class="import-mapping-warning">Different instrument type: MIDI keys stay unchanged. Some keys may not produce the expected sounds.</small>
+            {/if}
+          </div>
+        {/if}
+      {/each}
+    </div>
+
+    {#if preview}
+      <details class="score-import-preview" open>
+        <summary>Preview and correct · {preview.name}</summary>
+        <small>Timing is in quarter-note beats (960 ticks per beat). Correct recognized notes here or use either editor after importing.</small>
+        <div class="score-import-table-scroll">
+          <table>
+            <thead>
+              <tr><th>Note</th><th>MIDI key</th><th>Start (ticks)</th><th>Length (ticks)</th><th>Velocity</th><th></th></tr>
+            </thead>
+            <tbody>
+              {#each preview.notes.slice(previewOffset, previewOffset + 12) as note (note.id)}
+                <tr>
+                  <td>{noteName(note.key)}</td>
+                  {#each ['key', 'start', 'duration', 'velocity'] as field}
+                    {@const property = field as 'key' | 'start' | 'duration' | 'velocity'}
+                    <td>
+                      <input type="number" step="1" aria-label={`${field} for note ${noteName(note.key)}`}
+                        value={note[property]} min={field === 'key' || field === 'start' ? 0 : 1}
+                        max={field === 'key' || field === 'velocity' ? 127 : MAX_PROJECT_TICKS}
+                        onchange={(event) => updateNote(note.id, property, event.currentTarget.valueAsNumber)} />
+                    </td>
+                  {/each}
+                  <td><button onclick={() => removeNote(note.id)} aria-label={`Remove note ${noteName(note.key)}`}>Remove</button></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        <div class="score-import-actions">
+          <button disabled={previewOffset === 0} onclick={() => previewOffset = Math.max(0, previewOffset - 12)}>Previous</button>
+          <small>{preview.notes.length ? previewOffset + 1 : 0}–{Math.min(previewOffset + 12, preview.notes.length)} / {preview.notes.length}</small>
+          <button disabled={previewOffset + 12 >= preview.notes.length} onclick={() => previewOffset += 12}>Next</button>
+        </div>
+      </details>
+    {/if}
+  {/if}
+
+  <div class="score-import-footer">
+    <small>Files are processed locally. Existing notes are not overwritten.</small>
+    <button class="primary" disabled={reading || !score || !selectedCount || exceedsLimit} onclick={apply}>Import {selectedCount || ''} {selectedCount === 1 ? 'part' : 'parts'}</button>
+  </div>
+</dialog>
