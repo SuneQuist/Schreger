@@ -1,3 +1,16 @@
+<!--
+Im lazy so this is written with AI (fixed up some small issuges but that's about it).
+And designed by myself.
+
+Reasons: 
+1. Lazyness.
+2. I can well and easily code this myself (it would have taken about 3 days then).
+3. I did read all the code yes (though quickly), and it is entirely understandable (not saying optimal or safe).
+4. It is a client side application, so security is of the least concern, hence
+    why it doesn't matter as much if AI has written it or not.
+    And yes I would recode it entirely from scracth (myself), if I decide to add accounts at some point.
+-->
+
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { AudioEngine } from './audio/engine';
@@ -65,6 +78,7 @@
   import RecoveryPanel from './components/RecoveryPanel.svelte';
   import OfflinePanel from './components/OfflinePanel.svelte';
   import ScoreImport from './components/ScoreImport.svelte';
+  import CommandReference from './components/CommandReference.svelte';
   import { attachFileDrop } from './ui/file-drop';
   import { selectScoreFile } from './import/score-file';
   import type { ScorePlacement } from './core/import/placement';
@@ -118,6 +132,7 @@
 
   let compositionNotice = $state('');
   let scoreImportOpen = $state(false);
+  let commandReferenceOpen = $state(false);
   let fileDragActive = $state(false);
   let droppedScore = $state.raw<File[] | null>(null);
 
@@ -1143,6 +1158,11 @@
   }
 
   function receiveDroppedScore(files: File[]) {
+    if (commandReferenceOpen) {
+      error = 'Close the command reference before importing a score.';
+      return;
+    }
+
     if (busy || catalogLoading) {
       error = 'Pause playback or finish the current operation before importing a score.';
       return;
@@ -1162,13 +1182,13 @@
   }
 
   onMount(() => attachFileDrop(window, {
-    canDrop: () => !busy && !catalogLoading,
+    canDrop: () => !busy && !catalogLoading && !commandReferenceOpen,
     onActive: active => fileDragActive = active,
     onFiles: receiveDroppedScore
   }));
 
   function keyboard(event: KeyboardEvent) {
-    if (event.defaultPrevented || scoreImportOpen)
+    if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen)
       return;
 
     const target = event.target instanceof Element ? event.target : null;
@@ -1266,7 +1286,7 @@
 
 <div class="studio">
   <header class="topbar">
-    <div class="brand" title="Schreger · v0.16.2">Schreger</div>
+    <div class="brand" title="Schreger · v0.16.3">Schreger</div>
 
     <input
       class="project-name"
@@ -1293,6 +1313,19 @@
         Redo
       </button>
     </div>
+
+    <button
+      class="command-reference-button"
+      aria-label="Commands and shortcuts"
+      aria-haspopup="dialog"
+      title="Commands and shortcuts"
+      onclick={() => commandReferenceOpen = true}
+    >
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" fill="none"
+        stroke="currentColor" stroke-width="1.2" stroke-linejoin="round">
+        <path d="M8 1.5 10 5 8 7 6 5Z M14.5 8 11 10 9 8 11 6Z M8 14.5 6 11 8 9 10 11Z M1.5 8 5 6 7 8 5 10Z" />
+      </svg>
+    </button>
 
     <div class="toolbar-actions">
       <button
@@ -1709,7 +1742,7 @@
   </footer>
 </div>
 
-{#if fileDragActive && !scoreImportOpen && !busy && !catalogLoading}
+{#if fileDragActive && !scoreImportOpen && !commandReferenceOpen && !busy && !catalogLoading}
   <div class="workspace-file-drop" aria-hidden="true">
     <div>
       <strong>Drop a score to import</strong>
@@ -1730,4 +1763,9 @@
     onClose={closeScoreImport}
     onImport={commitScoreImport}
   />
+{/if}
+
+
+{#if commandReferenceOpen}
+  <CommandReference onClose={() => commandReferenceOpen = false} />
 {/if}

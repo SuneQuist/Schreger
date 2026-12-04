@@ -2009,3 +2009,21 @@ select:not([multiple]):not([size]) {
     background-image: none;
   }
 }
+
+
+/* Compact command reference button beside edit history. */
+.command-reference-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  min-width: 30px;
+  padding: 0;
+  margin-left: -4px;
+}
+
+.command-reference-button svg {
+  display: block;
+  flex: none;
+}

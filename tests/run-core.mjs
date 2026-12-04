@@ -1,0 +1,59 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import typescript from 'typescript';
+
+const require = createRequire(import.meta.url);
+const compiler = require.resolve('typescript/bin/tsc');
+const config = fileURLToPath(new URL('./tsconfig.json', import.meta.url));
+const testFiles = ['core.test.cjs', 'import.test.cjs', 'catalog.test.cjs', 'viewport.test.cjs', 'arrangement.test.cjs', 'duration.test.cjs', 'branding.test.cjs', 'file-drop.test.cjs', 'note-edit.test.cjs', 'commands.test.cjs'].map(file =>
+  fileURLToPath(new URL(`./${file}`, import.meta.url))
+);
+
+// TypeScript 6 supports bundler resolution with CommonJS emit.
+// TypeScript 5 requires the older Node resolution mode for this combination.
+const compilerMajor = Number(typescript.versionMajorMinor.split('.')[0]);
+const moduleResolution = compilerMajor >= 6 ? 'bundler' : 'node';
+
+const buildDirectory = mkdtempSync(join(tmpdir(), 'music-studio-tests-'));
+
+try {
+  const compileResult = spawnSync(process.execPath, [
+    compiler,
+    '--project', config,
+    '--moduleResolution', moduleResolution,
+    '--outDir', buildDirectory
+  ], { stdio: 'inherit' });
+
+  if (compileResult.error)
+    throw compileResult.error;
+
+  if (compileResult.status !== 0) {
+    process.exitCode = compileResult.status ?? 1;
+  } else {
+    writeFileSync(
+      join(buildDirectory, 'package.json'),
+      JSON.stringify({ type: 'commonjs' })
+    );
+
+    const testResult = spawnSync(process.execPath, [
+      '--test', ...testFiles
+    ], {
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        STUDIO_TEST_BUILD: buildDirectory
+      }
+    });
+
+    if (testResult.error)
+      throw testResult.error;
+
+    process.exitCode = testResult.status ?? 1;
+  }
+} finally {
+  rmSync(buildDirectory, { recursive: true, force: true });
+}

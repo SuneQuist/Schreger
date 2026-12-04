@@ -1,0 +1,231 @@
+export interface Command {
+  keys: string[];
+  action: string;
+  detail?: string;
+}
+
+export interface CommandGroup {
+  title: string;
+  context: string;
+  commands: Command[];
+}
+
+// Document existing controls rather than introducing a second shortcut system.
+// Keep this reference in sync whenever the corresponding handlers change.
+export const COMMAND_GROUPS: readonly CommandGroup[] = [
+  {
+    title: 'Transport and workspace',
+    context: 'Both workspaces. Shortcuts do not apply while typing in text fields; undo and redo require playback to be stopped or paused.',
+    commands: [
+      {
+        keys: ['Space'],
+        action: 'Play or pause',
+        detail: 'Enable audio first. A focused button keeps its normal Space behavior.'
+      },
+      { keys: ['Ctrl', 'Space'], action: 'Stop and return to the beginning' },
+      { keys: ['Ctrl', '←'], action: 'Switch to Arrangement' },
+      { keys: ['Ctrl', '→'], action: 'Switch to Instrument' },
+      { keys: ['Ctrl', 'Z'], action: 'Undo the last edit' },
+      { keys: ['Ctrl', 'Shift', 'Z'], action: 'Redo the last undone edit' },
+      { keys: ['Loop button'], action: 'Enable or disable looping' },
+      { keys: ['Click button'], action: 'Enable or disable the metronome' }
+    ]
+  },
+  {
+    title: 'Arrangement',
+    context: 'Arrangement workspace. Section editing requires playback to be paused or stopped.',
+    commands: [
+      { keys: ['Click ruler'], action: 'Seek to the clicked time' },
+      { keys: ['Drag ruler'], action: 'Set a loop region', detail: 'The region snaps to beats.' },
+      { keys: ['Ctrl', 'Left-click'], action: 'Set the playback marker without clearing selection' },
+      { keys: ['Left-click section'], action: 'Select a section' },
+      { keys: ['Shift', 'Left-click section'], action: 'Toggle a section in the selection' },
+      { keys: ['Double-click empty lane'], action: 'Create a new section' },
+      { keys: ['Double-click section'], action: 'Open its instrument editor' },
+      { keys: ['Drag instrument'], action: 'Place or copy a section into its own lane' },
+      { keys: ['Drag section centre'], action: 'Move a section' },
+      {
+        keys: ['Drag either section edge'],
+        action: 'Shorten or extend a section',
+        detail: 'Shortening crops notes; extending adds empty space.'
+      },
+      { keys: ['Delete / Backspace'], action: 'Delete selected sections and their notes' },
+      {
+        keys: ['C'],
+        action: 'Split selected sections at the playback marker',
+        detail: 'A split cannot cut through a sustained note.'
+      },
+      { keys: ['Esc'], action: 'Clear section selection' },
+      { keys: ['+ Section button'], action: 'Create a section at the marker' },
+      { keys: ['Click tempo marker'], action: 'Edit an existing tempo change' },
+      { keys: ['Tempo at marker button'], action: 'Add or edit tempo at the playback marker' }
+    ]
+  },
+  {
+    title: 'Shared note editing',
+    context: 'Instrument workspace, in Simplified and Scoresheet modes. Note editing is locked during playback.',
+    commands: [
+      { keys: ['Ctrl', 'A'], action: 'Select every note on the current instrument' },
+      { keys: ['Ctrl', 'C'], action: 'Copy selected notes' },
+      { keys: ['Ctrl', 'X'], action: 'Cut selected notes' },
+      {
+        keys: ['Ctrl', 'V'],
+        action: 'Paste at the playback marker',
+        detail: 'Existing notes take priority; very short copies are skipped.'
+      },
+      { keys: ['Ctrl', 'D'], action: 'Duplicate selected notes' },
+      {
+        keys: ['Delete / Backspace'],
+        action: 'Delete selected notes',
+        detail: 'With the note grid or score measure focused.'
+      },
+      { keys: ['Esc'], action: 'Clear note selection', detail: 'Also cancels an active grid gesture.' },
+      {
+        keys: ['← / →'],
+        action: 'Move the keyboard cursor in time',
+        detail: 'Focus the note grid or a score measure first.'
+      },
+      { keys: ['↑ / ↓'], action: 'Move the cursor between pitches or rows' },
+      { keys: ['Enter'], action: 'Create or select a note at the keyboard cursor' },
+      { keys: ['Shift', 'Enter'], action: 'Toggle an existing note in the selection' },
+      { keys: ['Ctrl', 'Enter'], action: 'Seek to the keyboard cursor' },
+      { keys: ['Ctrl', 'Left-click'], action: 'Seek without placing a note' },
+      { keys: ['Shift', 'Left-click note'], action: 'Toggle a note in the selection' },
+      { keys: ['Right-click note'], action: 'Delete the clicked note' }
+    ]
+  },
+  {
+    title: 'Simplified editor',
+    context: 'Piano roll, percussion, tablature, strings, melodic and mallet layouts.',
+    commands: [
+      { keys: ['Left-click empty grid'], action: 'Place a note' },
+      { keys: ['Left-click note'], action: 'Select or preview a note' },
+      { keys: ['Click pitch or row label'], action: 'Preview its sound' },
+      { keys: ['Click grid ruler'], action: 'Set the playback marker' },
+      { keys: ['Shift', 'Left-drag'], action: 'Add notes inside a selection rectangle' },
+      { keys: ['Drag note centre'], action: 'Move a note or selected group' },
+      { keys: ['Drag left edge'], action: 'Change the start while preserving the end' },
+      { keys: ['Drag right edge'], action: 'Change the end while preserving the start' },
+      {
+        keys: ['Drag selected edge'],
+        action: 'Resize all selected notes',
+        detail: 'Explicit edits trim intersecting unselected notes on the same lane.'
+      }
+    ]
+  },
+  {
+    title: 'Scoresheet',
+    context: 'A4 score editor for the selected instrument.',
+    commands: [
+      { keys: ['Left-click empty staff'], action: 'Place a note' },
+      { keys: ['Left-click note'], action: 'Select a note' },
+      {
+        keys: ['Drag note vertically'],
+        action: 'Change pitch',
+        detail: 'Not available for percussion notation.'
+      },
+      {
+        keys: ['Apply length / velocity / accidental'],
+        action: 'Edit the selected note',
+        detail: 'Explicit edits use selected-note collision priority.'
+      },
+      { keys: ['‹ / › page buttons'], action: 'Go to the previous or next page' },
+      { keys: ['Page number field'], action: 'Jump directly to a page' },
+      { keys: ['Middle-mouse drag'], action: 'Pan the paper horizontally and vertically' }
+    ]
+  },
+  {
+    title: 'Zoom and panels',
+    context: 'Arrangement and instrument viewports; panel resize handles.',
+    commands: [
+      { keys: ['Ctrl', 'Mouse wheel'], action: 'Zoom around the mouse pointer' },
+      {
+        keys: ['+ / ='],
+        action: 'Zoom in',
+        detail: 'Focus the desired musical viewport first. Numpad + also works.'
+      },
+      {
+        keys: ['−'],
+        action: 'Zoom out',
+        detail: 'Focus the desired musical viewport first. Numpad − also works.'
+      },
+      { keys: ['0'], action: 'Reset focused viewport to 100%' },
+      { keys: ['Click zoom percentage'], action: 'Reset that view to 100%' },
+      { keys: ['Drag panel divider'], action: 'Resize the instrument or sound panel' },
+      { keys: ['← / →'], action: 'Resize a focused panel divider' }
+    ]
+  },
+  {
+    title: 'Instrument picker',
+    context: 'Searchable instrument selectors in the editor and score importer.',
+    commands: [
+      { keys: ['Click / type'], action: 'Search instruments by name, library or bank/program' },
+      { keys: ['↑ / ↓'], action: 'Navigate matching instruments' },
+      { keys: ['Enter'], action: 'Choose the highlighted instrument' },
+      { keys: ['Esc'], action: 'Close the results' }
+    ]
+  },
+  {
+    title: 'Project and instrument controls',
+    context: 'Top toolbar, instrument panel and workspace.',
+    commands: [
+      { keys: ['New / Open / Save'], action: 'Create, open or download a Schreger project' },
+      {
+        keys: ['Import / Drop file'],
+        action: 'Import MIDI, MusicXML, MXL, PDF or a score image',
+        detail: 'PDF and images require the optional recognition assets.'
+      },
+      { keys: ['Export'], action: 'Export MIDI, MusicXML or WAV' },
+      { keys: ['+ / − instrument buttons'], action: 'Add or remove an instrument track' },
+      { keys: ['Double-click instrument'], action: 'Open its editor' },
+      { keys: ['M / S buttons'], action: 'Mute or solo an instrument' },
+      { keys: ['SoundFont libraries'], action: 'Import or manage SF2 instrument libraries' },
+      { keys: ['View'], action: 'Change appearance and view settings' },
+      { keys: ['Recovery'], action: 'Create or restore local project checkpoints' },
+      { keys: ['Offline'], action: 'Check offline assets and local storage' }
+    ]
+  }
+];
+
+function normalize(text: string): string {
+  return text.toLowerCase()
+    .replace(/⌘|\bcommand\b|\bcmd\b|\bcontrol\b/g, 'ctrl')
+    .replace(/\bescape\b/g, 'esc')
+    .replace(/←/g, ' left ')
+    .replace(/→/g, ' right ')
+    .replace(/↑/g, ' up ')
+    .replace(/↓/g, ' down ')
+    .replace(/−/g, '-')
+    .replace(/\+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function searchCommands(query: string): CommandGroup[] {
+  // Preserve a standalone + so searching for the zoom key is useful as well.
+  const terms = normalize(query).split(' ').filter(Boolean);
+  const plusOnly = query.trim() === '+';
+
+  return COMMAND_GROUPS.flatMap(group => {
+    const commands = group.commands.filter(command => {
+      if (plusOnly)
+        return command.keys.some(key => key.includes('+'));
+
+      const text = normalize([
+        group.title, group.context, ...command.keys, command.action, command.detail ?? ''
+      ].join(' '));
+
+      const keyWords: string[] = normalize(command.keys.join(' ')).match(/[a-z0-9]+/g) ?? [];
+
+      return terms.every(term => {
+        // A single-letter shortcut must match the key, not letters in prose.
+        if (/^[a-z0-9]$/.test(term))
+          return keyWords.includes(term);
+
+        return text.includes(term);
+      });
+    });
+
+    return commands.length ? [{ ...group, commands }] : [];
+  });
+}

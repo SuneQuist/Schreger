@@ -297,7 +297,7 @@
   }
 
   function keyboard(event: KeyboardEvent) {
-    if (event.defaultPrevented || disabled)
+    if (event.defaultPrevented || disabled || document.querySelector('dialog[open]'))
       return;
 
     const target = event.target instanceof Element ? event.target : null;
