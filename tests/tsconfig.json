@@ -55,6 +55,9 @@
     "../src/core/note-geometry.ts",
     "../src/ui/commands.ts",
     "../src/ui/transport-keys.ts",
-    "../src/audio/gain.ts"
+    "../src/audio/gain.ts",
+    "../src/core/harmony.ts",
+    "../src/ui/theory.ts",
+    "../src/ui/touch-gestures.ts"
   ]
 }

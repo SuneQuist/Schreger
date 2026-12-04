@@ -9,16 +9,17 @@
   } from '../../core/notation/pitch';
   import ScoreMeasure from './ScoreMeasure.svelte';
   import { toggleNote } from '../../core/composition';
-  import { MIN_SCORE_ZOOM } from '../../core/timeline';
+  import { MIN_SCORE_ZOOM, type EditorTool } from '../../core/timeline';
   import {
     fitPaperScale, paginateScore, pageForMeasure, PAPER_WIDTH, PAPER_HEIGHT,
     PAPER_VIEW_PADDING, PAPER_MARGIN, PAPER_HEADER, PAPER_FOOTER, SYSTEM_GAP, MEASURE_GAP
   } from '../../core/notation/page';
   import { timelineViewport } from '../../ui/timeline-viewport';
 
-  let { zoom = 100, onZoom, resetVersion, track, projectName, totalTicks, measureTicks, meter, signature, playhead, disabled, seekDisabled,
-    selection, onSeek, onSelection, onSignature, onChange, onEditSelection, onPreview }: {
+  let { zoom = 100, tool = 'edit', onZoom, resetVersion, track, projectName, totalTicks, measureTicks, meter, signature, playhead, disabled, seekDisabled,
+    selection, onSeek, onSelection, onSignature, onChange, onEditSelection, onPreview, onContext }: {
     zoom?: number;
+    tool?: EditorTool;
     onZoom: (zoom: number) => void;
     resetVersion: number;
     track: Track;
@@ -37,9 +38,11 @@
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
     onPreview: (key: number, velocity: number) => void;
+    onContext: () => void;
   } = $props();
 
   let page = $state(0);
+  let settingsOpen = $state(false);
   let length = $state(PPQ);
   let velocity = $state(100);
   let accidental = $state<Accidental>('');
@@ -110,6 +113,19 @@
 
     if (note)
       onPreview(note.key, note.velocity);
+  }
+
+  function noteContext(id?: string, tick?: number) {
+    if (id) {
+      if (!selection.includes(id))
+        onSelection([id]);
+    } else {
+      onSelection([]);
+      if (!seekDisabled && tick !== undefined)
+        onSeek(tick);
+    }
+
+    onContext();
   }
 
   function addNote(start: number, step: number) {
@@ -188,10 +204,12 @@
   }
 </script>
 
-<div class="editor-tools">
+<div class="editor-tools score-tools" class:compact-open={settingsOpen}>
+  <button class="compact-note-settings" aria-label="Score settings" title="Score settings"
+    aria-expanded={settingsOpen} onclick={() => settingsOpen = !settingsOpen}>•••</button>
   <span class="layout-name">Score</span>
 
-  <label>
+  <label class="score-option">
     Length
     <select bind:value={length} disabled={disabled}>
       {#each DURATIONS as duration}
@@ -200,14 +218,14 @@
     </select>
   </label>
 
-  <label>
+  <label class="score-option">
     Velocity
     <input type="number" min="1" max="127" value={velocity} disabled={disabled}
       onchange={(event) => velocity = clamp(Math.round(Number(event.currentTarget.value) || 100), 1, 127)} />
   </label>
 
   {#if track.instrument.isDrum}
-    <label>
+    <label class="score-option">
       Drum
       <select bind:value={drumKey} disabled={disabled}>
         {#each drums as drum}
@@ -216,7 +234,7 @@
       </select>
     </label>
   {:else}
-    <label>
+    <label class="score-option">
       Clef
       <select bind:value={manualClef}>
         <option value="auto">Auto</option>
@@ -226,7 +244,7 @@
       </select>
     </label>
 
-    <label>
+    <label class="score-option">
       Key
       <select value={signature} disabled={disabled}
         onchange={(event) => onSignature(event.currentTarget.value)}>
@@ -236,7 +254,7 @@
       </select>
     </label>
 
-    <label>
+    <label class="score-option">
       Accidental
       <select bind:value={accidental} disabled={disabled}>
         <option value="">Key signature</option>
@@ -248,7 +266,7 @@
   {/if}
 
   <button aria-label="Previous score page" onclick={() => goToPage(page - 1)} disabled={page === 0}>‹</button>
-  <label>Page <input type="number" min="1" max={pageCount} value={page + 1}
+  <label class="page-control">Page <input type="number" min="1" max={pageCount} value={page + 1}
     onchange={(event) => goToPage(Math.round(Number(event.currentTarget.value) || 1) - 1)} /> / {pageCount}</label>
   <button aria-label="Next score page" onclick={() => goToPage(page + 1)} disabled={page + 1 >= pageCount}>›</button>
 </div>
@@ -275,6 +293,7 @@
 <!-- Keyboard deletion is scoped to the score, not the rest of the app. -->
 <div
   class="score-scroll paper-scroll"
+  class:tool-pan={tool === 'pan'}
   bind:this={scroll}
   bind:offsetWidth={viewportWidth}
   bind:offsetHeight={viewportHeight}
@@ -306,8 +325,8 @@
             {#each system.measures as entry (entry.measure.index)}
               <div class="paper-measure" style:width={`${entry.width}px`}>
                 <ScoreMeasure zoom={entry.scale * 100} engraving={entry.engraving} measure={entry.measure} lastMeasure={entry.measure.index === bars - 1}
-                  {clef} {signature} {meter} {selection} {playhead} {disabled} {seekDisabled}
-                  {onSeek} onSelect={selectNote} onAdd={addNote} onMove={moveNote} onDelete={deleteNote} onKeydown={keydown} />
+                  {clef} {signature} {meter} {selection} {playhead} {disabled} {seekDisabled} {tool}
+                  {onSeek} onSelect={selectNote} onAdd={addNote} onMove={moveNote} onDelete={deleteNote} onKeydown={keydown} onContext={noteContext} />
               </div>
             {/each}
           </div>
@@ -318,8 +337,6 @@
   {/if}
 </div>
 
-<div class="editor-help">
-  Click to add · Ctrl-click to seek · Shift-click to multiselect · Drag vertically to change pitch · Right-click or Delete to remove. Ctrl+wheel or +/− to zoom; 0 to fit the whole page. Middle-mouse drag to pan the paper.
-  {#if track.instrument.isDrum} Choose a drum before placing it; labels show MIDI drum keys.{/if}
-  {#if score.roundedCount} {score.roundedCount} notes rounded for display only (1/32 grid). Playback is unchanged.{/if}
-</div>
+{#if score.roundedCount}
+  <div class="editor-help" role="status">{score.roundedCount} notes rounded for display only (1/32 grid). Playback is unchanged.</div>
+{/if}

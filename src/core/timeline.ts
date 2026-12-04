@@ -202,3 +202,7 @@ export function arrangementShortcut(
       return null;
   }
 }
+
+// Explicit tools make modifier-key and right-click operations available to
+// touch users without inventing a second set of editing commands.
+export type EditorTool = 'edit' | 'select' | 'pan' | 'seek' | 'erase';

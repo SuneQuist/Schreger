@@ -5,16 +5,18 @@
     placeInstrumentSection, renameSection, sectionBounds, sectionEnd, sectionsForTrack, splitSection,
     type SectionEdit
   } from '../core/arrangement';
-  import { arrangementShortcut, arrangementWidth, MIN_ARRANGEMENT_ZOOM } from '../core/timeline';
+  import { arrangementShortcut, arrangementWidth, MIN_ARRANGEMENT_ZOOM, type EditorTool } from '../core/timeline';
   import { timelineViewport } from '../ui/timeline-viewport';
+  import { touchHold } from '../ui/touch-gestures';
   import TimelineRuler from './TimelineRuler.svelte';
   import TimelinePosition from './TimelinePosition.svelte';
   import ZoomControls from './ZoomControls.svelte';
 
-  let { project, selectedId, zoom, resetVersion, position, loop, loopStart, loopEnd,
+  let { project, tool = 'edit', selectedId, zoom, resetVersion, position, loop, loopStart, loopEnd,
     disabled, seekDisabled, colors, onZoom, onSeek, onLoop, onSelectTrack, onOpenTrack,
     onChangeTrack, onChangeTracks, draggedTrackId, onDropComplete, onTempo, onError }: {
     project: Project;
+    tool?: EditorTool;
     selectedId: string;
     zoom: number;
     resetVersion: number;
@@ -82,6 +84,7 @@
   }
 
   let gesture = $state.raw<Gesture | null>(null);
+  let sectionMenuOpen = $state(false);
   let draft = $derived(gesture ? sectionBounds(
     gesture.sections, gesture.section.id, gesture.edit, gesture.delta, totalTicks
   ) : null);
@@ -127,10 +130,10 @@
   }
 
   function begin(event: PointerEvent, track: Track, sections: ArrangementSection[], section: ArrangementSection) {
-    if (event.button !== 0)
+    if (tool === 'pan' || !event.isPrimary || event.button !== 0)
       return;
 
-    if (event.ctrlKey || event.metaKey) {
+    if (event.ctrlKey || event.metaKey || tool === 'seek') {
       event.preventDefault();
 
       if (!seekDisabled)
@@ -139,14 +142,19 @@
       return;
     }
 
-    selectSection(track, section, event.shiftKey);
+    const additive = event.shiftKey || tool === 'select';
 
-    if (event.shiftKey || disabled)
+    if (additive || !isSelected(track.id, section.id))
+      selectSection(track, section, additive);
+    else
+      onSelectTrack(track.id);
+
+    if (additive || disabled)
       return;
 
     const button = event.currentTarget as HTMLButtonElement;
     const bounds = button.getBoundingClientRect();
-    const edgeWidth = Math.min(9, bounds.width / 4);
+    const edgeWidth = Math.min(event.pointerType === 'touch' ? 18 : 9, bounds.width / 4);
     const offset = event.clientX - bounds.left;
     const edit: SectionEdit = offset < edgeWidth ? 'start' : offset > bounds.width - edgeWidth ? 'end' : 'move';
 
@@ -226,7 +234,10 @@
   }
 
   function laneClick(event: MouseEvent, track: Track) {
-    if (event.ctrlKey || event.metaKey) {
+    if (tool === 'pan')
+      return;
+
+    if (event.ctrlKey || event.metaKey || tool === 'seek') {
       if (!seekDisabled)
         onSeek(tickAt(event.clientX));
 
@@ -235,7 +246,7 @@
 
     onSelectTrack(track.id);
 
-    if (!event.shiftKey)
+    if (!event.shiftKey && tool !== 'select')
       selection = [];
   }
 
@@ -336,32 +347,36 @@
     event.dataTransfer.dropEffect = 'copy';
   }
 
+  function placeAt(track: Track, sections: ArrangementSection[], tick: number) {
+    const sourceId = selection.find(item => item.trackId === track.id)?.sectionId;
+    let added: ArrangementSection | undefined;
+
+    const success = perform(() => {
+      const next = placeInstrumentSection(track, sections, sourceId, tick, measureTicks, totalTicks);
+      added = next.sections!.find(section => section.start === tick);
+
+      return next;
+    });
+
+    if (success && added)
+      selectSection(track, added);
+  }
+
   function dropInstrument(event: DragEvent, track: Track, sections: ArrangementSection[]) {
     if (disabled || draggedTrackId !== track.id || event.dataTransfer?.getData(TRACK_DRAG_TYPE) !== track.id)
       return;
 
     event.preventDefault();
 
-    const tick = tickAt(event.clientX);
-    const sourceId = selection.find(item => item.trackId === track.id)?.sectionId;
-    let added: ArrangementSection | undefined;
-
     try {
-      const success = perform(() => {
-        const next = placeInstrumentSection(track, sections, sourceId, tick, measureTicks, totalTicks);
-        added = next.sections!.find(section => section.start === tick);
-
-        return next;
-      });
-
-      if (success && added)
-        selectSection(track, added);
+      placeAt(track, sections, tickAt(event.clientX));
     } finally {
       onDropComplete();
     }
   }
 
   function chooseTempo(tick: number, bpm: number) {
+    sectionMenuOpen = true;
     selectedTempo = tick;
     tempoValue = bpm;
   }
@@ -387,11 +402,51 @@
 <div class="panel-heading arrangement-heading">
   <h2>Arrangement</h2>
   <small>{project.tracks.length} tracks · {project.tracks.reduce((count, track) => count + track.notes.length, 0)} notes</small>
-  <ZoomControls label="arrangement" {zoom} minimum={MIN_ARRANGEMENT_ZOOM} {onZoom} />
+  <details class="section-action-menu" name="toolbar-menu" bind:open={sectionMenuOpen}>
+    <summary>{selectedEntries.length ? `Actions (${selectedEntries.length})` : 'Actions'}</summary>
+    <div class="section-action-options">
+      <TimelinePosition {totalTicks} {measureTicks} {beatTicks} {position} {loop} {loopStart} {loopEnd}
+        disabled={seekDisabled} {onSeek} {onLoop} />
+
+      <div class="section-tools editor-tools">
+        <button disabled={disabled || !selectedLane} onclick={() => selectedLane && addAt(selectedLane.track, selectedLane.sections, snap(position))}>+ Section</button>
+        <button class="compact-control" disabled={disabled || !selectedLane}
+          onclick={() => selectedLane && placeAt(selectedLane.track, selectedLane.sections, snap(position))}>Place at marker</button>
+        <button disabled={disabled || !selectedEntries.length} onclick={split} title="Split selected sections at marker (C)">Split at marker</button>
+        <button disabled={disabled || !selectedEntries.length} onclick={remove} title="Remove selected sections and their notes (Delete or Backspace)">Remove {selectedEntries.length > 1 ? `${selectedEntries.length} sections` : 'section'}</button>
+        <button disabled={disabled} onclick={tempoAtMarker}>Tempo at marker</button>
+      </div>
+
+      {#if selectedSection}
+        <div class="editor-tools section-properties">
+          <label>Name <input maxlength="200" value={selectedSection.name} disabled={disabled}
+            onchange={(event) => rename(event.currentTarget.value)} /></label>
+          <label>Start (beats) <input type="number" min="0" step="0.25" value={selectedSection.start / PPQ} disabled={disabled}
+            onchange={(event) => editSelected('move', event.currentTarget.valueAsNumber * PPQ - selectedSection!.start)} /></label>
+          <label>Length (beats) <input type="number" min="0.125" step="0.25" value={selectedSection.duration / PPQ} disabled={disabled}
+            onchange={(event) => editSelected('end', event.currentTarget.valueAsNumber * PPQ - selectedSection!.duration)} /></label>
+          <button onclick={() => selectedSection && openSection(selectedId, selectedSection)}>Edit notes</button>
+        </div>
+      {/if}
+
+      {#if selectedTempo !== null}
+        <div class="editor-tools">
+          <label>Tempo at beat {(selectedTempo / PPQ + 1).toFixed(2)}
+            <input type="number" min="30" max="300" bind:value={tempoValue} disabled={disabled} />
+          </label>
+          <button disabled={disabled} onclick={saveTempo}>Set</button>
+          <button disabled={disabled || selectedTempo === 0} onclick={() => { if (selectedTempo !== null) onTempo(selectedTempo, null); selectedTempo = null; }}>Remove</button>
+          <button onclick={() => selectedTempo = null}>Cancel</button>
+        </div>
+      {/if}
+      <button class="compact-control" onclick={() => onZoom(100)}>Reset zoom</button>
+    </div>
+  </details>
+  <div class="arrangement-zoom"><ZoomControls label="arrangement" {zoom} minimum={MIN_ARRANGEMENT_ZOOM} {onZoom} /></div>
 </div>
 
 <div class="arrangement arrangement-workspace">
-  <div class="arrangement-viewport"
+  <div class="arrangement-viewport" class:tool-pan={tool === 'pan'}
     bind:clientWidth={viewportWidth}
     use:timelineViewport={{
       zoom, minimum: MIN_ARRANGEMENT_ZOOM, onZoom,
@@ -399,15 +454,15 @@
     }}>
     <div class="arrangement-content" bind:this={content} style:width={`${width}px`}>
       <TimelineRuler bars={project.bars} {totalTicks} pixelWidth={width} {beatTicks}
-        {position} {loop} {loopStart} {loopEnd} disabled={seekDisabled} {onSeek} {onLoop} />
+        {position} {loop} {loopStart} {loopEnd} disabled={seekDisabled || tool === 'pan'} {onSeek} {onLoop} />
 
       <div class="tempo-lane" aria-label="Tempo markers">
         <button class="tempo-marker" style:left="0%" disabled={disabled}
-          onclick={() => chooseTempo(0, project.bpm)}>{project.bpm} BPM</button>
+          onclick={() => tool !== 'pan' && chooseTempo(0, project.bpm)}>{project.bpm} BPM</button>
         {#each project.tempoChanges ?? [] as change (change.tick)}
           <button class="tempo-marker" style:left={`${percent(change.tick)}%`} disabled={disabled}
             title={`Edit tempo at tick ${change.tick}`}
-            onclick={() => chooseTempo(change.tick, change.bpm)}>{change.bpm} BPM</button>
+            onclick={() => tool !== 'pan' && chooseTempo(change.tick, change.bpm)}>{change.bpm} BPM</button>
         {/each}
       </div>
 
@@ -421,11 +476,14 @@
           style:--bar-width={`${100 / project.bars}%`}>
           <button class="lane-background" aria-label={`Select ${lane.track.name}; double-click to add section`}
             onclick={(event) => laneClick(event, lane.track)}
-            ondblclick={(event) => { if (!event.ctrlKey && !event.metaKey) addAt(lane.track, lane.sections, tickAt(event.clientX)); }}></button>
+            ondblclick={(event) => { if (tool === 'edit' && !event.ctrlKey && !event.metaKey) addAt(lane.track, lane.sections, tickAt(event.clientX)); }}></button>
 
           {#each lane.entries as { section, members } (section.id)}
             {@const active = gesture?.track.id === lane.track.id && gesture.section.id === section.id && draft ? draft : section}
-            <button class="arrangement-section" class:chosen={isSelected(lane.track.id, section.id)}
+            <button class="arrangement-section" use:touchHold={() => {
+              if (!isSelected(lane.track.id, section.id)) selectSection(lane.track, section);
+              sectionMenuOpen = true;
+            }} class:chosen={isSelected(lane.track.id, section.id)}
               style:left={`${percent(active.start)}%`} style:width={`${percent(active.duration)}%`}
               style:--section-color={colors[index % colors.length]}
               title={`${section.name}: drag to move, drag either edge to resize, double-click to edit notes`}
@@ -434,8 +492,8 @@
               onpointerdown={(event) => begin(event, lane.track, lane.sections, section)}
               onpointermove={move} onpointerup={finish}
               onpointercancel={() => gesture = null} onlostpointercapture={() => gesture = null}
-              onclick={(event) => { if (event.detail === 0 && !event.ctrlKey && !event.metaKey) selectSection(lane.track, section, event.shiftKey); }}
-              ondblclick={(event) => { if (!event.shiftKey && !event.ctrlKey && !event.metaKey) openSection(lane.track.id, section); }}>
+              onclick={(event) => { if (tool !== 'pan' && event.detail === 0 && !event.ctrlKey && !event.metaKey) selectSection(lane.track, section, event.shiftKey); }}
+              ondblclick={(event) => { if (tool === 'edit' && !event.shiftKey && !event.ctrlKey && !event.metaKey) openSection(lane.track.id, section); }}>
               <span class="section-name">{section.name}</span>
               <span class="section-preview">
                 {#each members as note (note.id)}
@@ -460,38 +518,4 @@
     </div>
   </div>
 
-  <TimelinePosition {totalTicks} {measureTicks} {beatTicks} {position} {loop} {loopStart} {loopEnd}
-    disabled={seekDisabled} {onSeek} {onLoop} />
 </div>
-
-<div class="section-tools editor-tools">
-  <button disabled={disabled || !selectedLane} onclick={() => selectedLane && addAt(selectedLane.track, selectedLane.sections, snap(position))}>+ Section</button>
-  <button disabled={disabled || !selectedEntries.length} onclick={split} title="Split selected sections at marker (C)">Split at marker</button>
-  <button disabled={disabled || !selectedEntries.length} onclick={remove} title="Remove selected sections and their notes (Delete or Backspace)">Remove {selectedEntries.length > 1 ? `${selectedEntries.length} sections` : 'section'}</button>
-  <button disabled={disabled} onclick={tempoAtMarker}>Tempo at marker</button>
-</div>
-
-{#if selectedSection}
-  <div class="editor-tools section-properties">
-    <label>Name <input maxlength="200" value={selectedSection.name} disabled={disabled}
-      onchange={(event) => rename(event.currentTarget.value)} /></label>
-    <label>Start (beats) <input type="number" min="0" step="0.25" value={selectedSection.start / PPQ} disabled={disabled}
-      onchange={(event) => editSelected('move', event.currentTarget.valueAsNumber * PPQ - selectedSection!.start)} /></label>
-    <label>Length (beats) <input type="number" min="0.125" step="0.25" value={selectedSection.duration / PPQ} disabled={disabled}
-      onchange={(event) => editSelected('end', event.currentTarget.valueAsNumber * PPQ - selectedSection!.duration)} /></label>
-    <button onclick={() => selectedSection && openSection(selectedId, selectedSection)}>Edit notes</button>
-  </div>
-{/if}
-
-{#if selectedTempo !== null}
-  <div class="editor-tools">
-    <label>Tempo at beat {(selectedTempo / PPQ + 1).toFixed(2)}
-      <input type="number" min="30" max="300" bind:value={tempoValue} disabled={disabled} />
-    </label>
-    <button disabled={disabled} onclick={saveTempo}>Set</button>
-    <button disabled={disabled || selectedTempo === 0} onclick={() => { if (selectedTempo !== null) onTempo(selectedTempo, null); selectedTempo = null; }}>Remove</button>
-    <button onclick={() => selectedTempo = null}>Cancel</button>
-  </div>
-{/if}
-
-<div class="editor-help">Drag an instrument into its lane to place a section · Shift-click to select multiple · Delete / Backspace to remove · C to split at marker · Drag edges to resize · Ctrl-click to seek.</div>

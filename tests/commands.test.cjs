@@ -31,7 +31,7 @@ test('command reference lists all groups in stable order without duplicate row i
 });
 
 test('search matches descriptions and workspace labels case-insensitively', () => {
-  assert.deepEqual(actions('PASTE'), ['Paste at the playback marker']);
+  assert.ok(actions('PASTE').includes('Paste at the playback marker'));
   assert.ok(actions('piano roll').includes('Change the start while preserving the end'));
   assert.ok(actions('scoresheet page').includes('Jump directly to a page'));
   assert.ok(actions('arrangement split').includes('Split selected sections at the playback marker'));

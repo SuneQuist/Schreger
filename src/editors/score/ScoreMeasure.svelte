@@ -1,13 +1,16 @@
 <script lang="ts">
   import { clamp } from '../../core/project';
+  import type { EditorTool } from '../../core/timeline';
   import { SCORE_STEP, type ScoreMeasure } from '../../core/notation/measure';
   import type { EngravingLayout } from '../../core/notation/page';
   import { bottomStep, spellingAtStep, type Clef } from '../../core/notation/pitch';
+  import { touchHold, type TouchPoint } from '../../ui/touch-gestures';
   import { renderMeasure, tickAtX, xAtTick, type ScoreGeometry, type NoteHit } from './renderer';
 
-  let { zoom = 100, measure, lastMeasure, clef, signature, meter, engraving, selection, playhead, disabled, seekDisabled,
-    onSeek, onSelect, onAdd, onMove, onDelete, onKeydown }: {
+  let { zoom = 100, tool = 'edit', measure, lastMeasure, clef, signature, meter, engraving, selection, playhead, disabled, seekDisabled,
+    onSeek, onSelect, onAdd, onMove, onDelete, onKeydown, onContext }: {
     zoom?: number;
+    tool?: EditorTool;
     measure: ScoreMeasure;
     lastMeasure: boolean;
     clef: Clef;
@@ -24,6 +27,7 @@
     onMove: (id: string, steps: number) => void;
     onDelete: (id: string) => void;
     onKeydown: (event: KeyboardEvent) => void;
+    onContext: (id?: string, tick?: number) => void;
   } = $props();
 
   let host: HTMLDivElement;
@@ -34,6 +38,7 @@
   let cursorTick = $state(0);
   let cursorStep = $state(0);
   let drag: { hit: NoteHit; y: number; pointer: number } | null = null;
+  let pendingTouch: { pointer: number; apply: () => void } | null = null;
 
   $effect(() => {
     const currentMeasure = measure;
@@ -124,7 +129,7 @@
     onKeydown(event);
   }
 
-  function coordinates(event: PointerEvent) {
+  function coordinates(event: TouchPoint) {
     const bounds = surface.getBoundingClientRect();
 
     const scale = geometry ? bounds.width / geometry.width : zoom / 100;
@@ -135,15 +140,59 @@
     };
   }
 
+  function hitAt(point: TouchPoint, touch: boolean): NoteHit | undefined {
+    if (!geometry)
+      return;
+
+    const { x, y } = coordinates(point);
+    const scale = surface.getBoundingClientRect().width / geometry.width;
+    const radiusX = touch ? clamp(9 / Math.max(scale, 0.01), 11, 24) : 11;
+    const radiusY = touch ? clamp(7 / Math.max(scale, 0.01), 5, 15) : 5;
+    const candidates = geometry.hits.filter(candidate =>
+      Math.abs(candidate.x - x) <= radiusX && Math.abs(candidate.y - y) <= radiusY
+    ).sort((left, right) =>
+      Math.hypot(left.x - x, left.y - y) - Math.hypot(right.x - x, right.y - y)
+    );
+    const selectedIndex = candidates.findIndex(candidate => selection.includes(candidate.id));
+
+    return candidates.length ? candidates[(selectedIndex + 1) % candidates.length] : undefined;
+  }
+
+  function openContext(point: TouchPoint) {
+    if (disabled || !geometry)
+      return;
+
+    const hit = hitAt(point, true);
+    const { x } = coordinates(point);
+    const tick = clamp(Math.round(tickAtX(geometry.anchors, x) / SCORE_STEP) * SCORE_STEP,
+      measure.start, measure.start + measure.duration);
+
+    onContext(hit?.id, tick);
+  }
+
+  function commitOrDefer(event: PointerEvent, apply: () => void) {
+    if (event.pointerType === 'touch') {
+      pendingTouch = { pointer: event.pointerId, apply };
+      surface.setPointerCapture(event.pointerId);
+    } else {
+      apply();
+    }
+  }
+
+  function cancelPointer() {
+    drag = null;
+    pendingTouch = null;
+  }
+
   function pointerDown(event: PointerEvent) {
-    if (!geometry || (event.button !== 0 && event.button !== 2))
+    if (tool === 'pan' || !event.isPrimary || !geometry || (event.button !== 0 && event.button !== 2))
       return;
 
     const { x, y } = coordinates(event);
     const rawTick = tickAtX(geometry.anchors, x);
     const snappedTick = Math.round(rawTick / SCORE_STEP) * SCORE_STEP;
 
-    if (event.button === 0 && (event.ctrlKey || event.metaKey)) {
+    if (event.button === 0 && (event.ctrlKey || event.metaKey || tool === 'seek')) {
       event.preventDefault();
       surface.focus({ preventScroll: true });
 
@@ -152,7 +201,7 @@
 
         cursorTick = clamp(tick, measure.start, measure.start + measure.duration - SCORE_STEP);
 
-        onSeek(tick);
+        commitOrDefer(event, () => { if (!seekDisabled) onSeek(tick); });
       }
 
       return;
@@ -161,16 +210,10 @@
     if (disabled)
       return;
 
-    const candidates = geometry.hits.filter(candidate =>
-      Math.abs(candidate.x - x) <= 11 && Math.abs(candidate.y - y) <= 5
-    ).sort((left, right) =>
-      Math.hypot(left.x - x, left.y - y) - Math.hypot(right.x - x, right.y - y)
-    );
+    const hit = hitAt(event, event.pointerType === 'touch');
 
-    const selectedIndex = candidates.findIndex(candidate => selection.includes(candidate.id));
-    const hit = candidates.length ? candidates[(selectedIndex + 1) % candidates.length] : undefined;
-
-    if (event.button === 2) {
+    if (event.button === 2 || tool === 'erase') {
+      event.preventDefault();
       if (hit)
         onDelete(hit.id);
 
@@ -183,14 +226,15 @@
     cursorTick = clamp(snappedTick, measure.start, measure.start + measure.duration - SCORE_STEP);
     cursorStep = bottomStep(clef) + Math.round((geometry.bottom - y) / (geometry.spacing / 2));
 
-    if (hit && event.shiftKey) {
-      onSelect(hit.id, true);
+    if (event.shiftKey || tool === 'select') {
+      if (hit)
+        commitOrDefer(event, () => { if (!disabled) onSelect(hit.id, true); });
 
       return;
     }
 
     if (hit) {
-      onSelect(hit.id, false);
+      commitOrDefer(event, () => { if (!disabled) onSelect(hit.id, false); });
 
       drag = { hit, y, pointer: event.pointerId };
 
@@ -202,10 +246,19 @@
     if (x < geometry.anchors[0].x - 12 || x > geometry.anchors.at(-1)!.x)
       return;
 
-    onAdd(cursorTick, cursorStep);
+    const start = cursorTick;
+    const step = cursorStep;
+
+    commitOrDefer(event, () => { if (!disabled) onAdd(start, step); });
   }
 
   function pointerUp(event: PointerEvent) {
+    if (pendingTouch?.pointer === event.pointerId) {
+      const action = pendingTouch.apply;
+      pendingTouch = null;
+      action();
+    }
+
     if (!drag || drag.pointer !== event.pointerId)
       return;
 
@@ -227,6 +280,7 @@
 <section class="score-measure" data-measure-index={measure.index}>
   <div
     class="score-surface"
+    use:touchHold={openContext}
     bind:this={surface}
     role="application"
     aria-label={`Measure ${measure.index + 1}. Arrow keys move the cursor, Enter adds or selects, Shift Enter toggles, Control Enter seeks.`}
@@ -237,8 +291,8 @@
     onkeydown={keydown}
     onpointerdown={pointerDown}
     onpointerup={pointerUp}
-    onpointercancel={() => drag = null}
-    onlostpointercapture={() => drag = null}
+    onpointercancel={cancelPointer}
+    onlostpointercapture={cancelPointer}
     oncontextmenu={(event) => event.preventDefault()}
   >
     <div bind:this={host}></div>

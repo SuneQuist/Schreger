@@ -1,4 +1,5 @@
 import { anchorScroll, followScroll, stepZoom, DEFAULT_ZOOM } from '../core/timeline';
+import { attachTouchGestures, pinchScroll, pinchZoom, type TouchPair } from './touch-gestures';
 
 export interface ViewportOptions {
   zoom: number;
@@ -35,6 +36,18 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
   let reveal = true;
   let rewind = false;
   let pan: { pointer: number; x: number; y: number; left: number; top: number } | null = null;
+
+  interface PinchSession {
+    initial: TouchPair;
+    current: TouchPair;
+    zoom: number;
+    scale: number;
+    left: number;
+    top: number;
+  }
+
+  let pinch: PinchSession | null = null;
+  let pendingPinch: PinchSession | null = null;
 
   function rememberAnchor(
     pointerX: number, scrollLeft = node.scrollLeft,
@@ -80,7 +93,26 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
         node.scrollTop = 0;
 
       anchor = null;
+      pendingPinch = null;
+      pinch = null;
       rewind = false;
+    } else if (pendingPinch) {
+      const gesture = pendingPinch;
+      const bounds = node.getBoundingClientRect();
+      const origin = options.origin ?? 0;
+      const inset = options.pinnedLeft ?? 0;
+      const ratio = gesture.scale > 0 ? options.scale / gesture.scale : 1;
+      const initialX = Math.max(inset, gesture.initial.center.clientX - bounds.left - node.clientLeft);
+      const currentX = Math.max(inset, gesture.current.center.clientX - bounds.left - node.clientLeft);
+      const initialY = gesture.initial.center.clientY - bounds.top - node.clientTop;
+      const currentY = gesture.current.center.clientY - bounds.top - node.clientTop;
+
+      node.scrollLeft = pinchScroll(gesture.left, initialX, currentX, ratio, origin, maxScroll);
+      node.scrollTop = pinchScroll(gesture.top, initialY, currentY, options.vertical ? ratio : 1, 0,
+        Math.max(0, node.scrollHeight - node.clientHeight));
+
+      pendingPinch = null;
+      anchor = null;
     } else if (anchor) {
       node.scrollLeft = anchorScroll(
         anchor.scrollLeft,
@@ -105,7 +137,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       anchor = null;
     }
 
-    if (reveal) {
+    if (reveal && !pinch && !pendingPinch) {
       const marker = markerPosition();
 
       if (marker !== null) {
@@ -234,6 +266,36 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       node.releasePointerCapture(event.pointerId);
   }
 
+  const detachTouch = attachTouchGestures(node, {
+    onStart: pair => {
+      pinch = {
+        initial: pair, current: pair, zoom: options.zoom, scale: options.scale,
+        left: node.scrollLeft, top: node.scrollTop
+      };
+      reveal = false;
+      anchor = null;
+    },
+    onMove: pair => {
+      if (!pinch)
+        return;
+
+      pinch = { ...pinch, current: pair };
+      pendingPinch = pinch;
+      reveal = false;
+
+      const zoom = pinchZoom(pinch.zoom, pinch.initial.distance, pair.distance, options.minimum);
+
+      if (zoom !== options.zoom)
+        options.onZoom(zoom);
+
+      schedule();
+    },
+    onEnd: () => {
+      pinch = null;
+      reveal = false;
+    }
+  });
+
   node.addEventListener('wheel', wheel, { passive: false });
   node.addEventListener('keydown', keydown);
   node.addEventListener('scroll', scrolled);
@@ -254,7 +316,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
         reveal = true;
       }
 
-      if (next.scale !== options.scale && !anchor && !rewind)
+      if (next.scale !== options.scale && !anchor && !rewind && !pinch && !pendingPinch)
         rememberAnchor(horizontalCenter(), lastScrollLeft, node.clientHeight / 2, lastScrollTop);
 
       // A score page can be replaced while its marker is still at the same tick.
@@ -263,10 +325,11 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
 
       options = next;
 
-      if (anchor || reveal || rewind)
+      if (anchor || reveal || rewind || pendingPinch)
         schedule();
     },
     destroy() {
+      detachTouch();
       node.removeEventListener('wheel', wheel);
       node.removeEventListener('keydown', keydown);
       node.removeEventListener('scroll', scrolled);

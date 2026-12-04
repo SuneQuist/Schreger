@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const buildDirectory = process.env.STUDIO_TEST_BUILD || path.resolve('.test-build');
-const { PPQ, createProject, makeTrack, makeNote, gm, parseProject, demoProject, barTicks, songTicks, patchId } = require(path.join(buildDirectory, 'core/project.js'));
+const { PPQ, createProject, makeTrack, makeNote, gm, parseProject, barTicks, songTicks, patchId } = require(path.join(buildDirectory, 'core/project.js'));
 const { rowsFor, rowForNote, noteOnRow, layoutFor } = require(path.join(buildDirectory, 'core/instruments.js'));
 const { buildPlan, random01, voiceSettings } = require(path.join(buildDirectory, 'audio/plan.js'));
 const { capturePattern, insertPattern, duplicateNotes, toggleNote, placeCopies, pasteAtMarker, notesInRectangle } = require(path.join(buildDirectory, 'core/composition.js'));
@@ -145,8 +145,16 @@ test('editor mapping preserves pitch and string without note duplication', () =>
   assert.ok(rowsFor(gm(0, 'Kit', true), []).some(row => row.key === 36 && row.label.includes('Kick')));
   assert.notEqual(patchId(gm(0, 'Piano')), patchId(gm(0, 'Kit', true)));
 });
-test('demo project is valid and contains three independent instruments', () => {
-  const project = demoProject([]);
+test('a project with three independent instruments round-trips and plans playback', () => {
+  const project = createProject();
+
+  project.tracks.push(
+    makeTrack(gm(33, 'Fingered Bass')),
+    makeTrack(gm(0, 'Standard Kit', true))
+  );
+
+  for (const track of project.tracks)
+    track.notes.push(makeNote(track.instrument.isDrum ? 36 : 60, 0, PPQ));
 
   assert.equal(parseProject(JSON.stringify(project)).tracks.length, 3);
   assert.equal(buildPlan(project).lanes.length, 3);

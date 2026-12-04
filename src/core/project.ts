@@ -170,36 +170,19 @@ export function createProject(): Project {
   };
 }
 
-export function makeNote(key: number, start: number, duration: number, velocity = 100): Note {
-  return {
-    id: uid(),
-    key,
-    start,
-    duration,
-    velocity
-  };
-}
-
-export function updateTrack(project: Project, id: string, update: (track: Track) => Track): Project {
-  return { ...project, tracks: project.tracks.map(track => track.id === id ? update(track) : track) };
-}
-
-export function audibleTracks(project: Project): Track[] {
-  const solo = project.tracks.some(track => track.solo && !track.muted);
-
-  return project.tracks.filter(track => !track.muted && (!solo || track.solo));
-}
-
+// The caller supplies the score so the music core does not depend on Vite.
 export async function demoProject(
   xml: string,
   presets: readonly Patch[]
 ): Promise<Project> {
+  // The importer depends on project.ts through composition.ts. Load these
+  // modules only after project.ts has initialized its shared constants.
   const { parseMusicXml } = await import('./import/musicxml');
   const { importParts } = await import('./import/placement');
   const { preferredInstrument } = await import('./catalog');
   const { setTempoAt } = await import('./tempo');
 
-  const score   = parseMusicXml(xml);
+  const score = parseMusicXml(xml);
   const project = createProject();
 
   project.name = score.title.slice(0, 200);
@@ -229,6 +212,26 @@ export async function demoProject(
   }
 
   return demo;
+}
+
+export function makeNote(key: number, start: number, duration: number, velocity = 100): Note {
+  return {
+    id: uid(),
+    key,
+    start,
+    duration,
+    velocity
+  };
+}
+
+export function updateTrack(project: Project, id: string, update: (track: Track) => Track): Project {
+  return { ...project, tracks: project.tracks.map(track => track.id === id ? update(track) : track) };
+}
+
+export function audibleTracks(project: Project): Track[] {
+  const solo = project.tracks.some(track => track.solo && !track.muted);
+
+  return project.tracks.filter(track => !track.muted && (!solo || track.solo));
 }
 
 // Validate imported data before it can enter the engine. No runtime synth IDs are persisted.

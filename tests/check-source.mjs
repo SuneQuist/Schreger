@@ -37,6 +37,9 @@ const requiredFiles = [
   'src/core/import/placement.ts',
   'src/import/recognition.ts',
   'examples/import-demo.musicxml',
+  'tests/fixtures/import-demo.musicxml',
+  'src/core/project.ts',
+  'tests/module-init.test.mjs',
   'src/components/InstrumentPicker.svelte',
   'src/core/catalog.ts',
   'src/storage/catalog.ts',
@@ -63,7 +66,18 @@ const requiredFiles = [
   'tests/commands.test.cjs',
   'src/ui/transport-keys.ts',
   'src/audio/gain.ts',
-  'tests/navigation.test.cjs'
+  'tests/navigation.test.cjs',
+  'src/core/harmony.ts',
+  'src/components/HarmonyPanel.svelte',
+  'tests/harmony.test.cjs',
+  'tests/touch.test.cjs',
+  'tests/compact-layout.html',
+  'src/components/TheoryReference.svelte',
+  'src/components/NoteActions.svelte',
+  'src/ui/theory.ts',
+  'src/ui/touch-gestures.ts',
+  'tests/theory.test.cjs',
+  'tests/gestures.test.cjs'
 ];
 
 function collectSourceFiles(directory) {
@@ -94,7 +108,7 @@ function scriptContent(path) {
 }
 
 function localModuleExists(importer, specifier) {
-  const target = resolve(dirname(importer), specifier);
+  const target = resolve(dirname(importer), specifier.split('?')[0]);
   const candidates = [
     target,
     `${target}.ts`,

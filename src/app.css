@@ -1222,6 +1222,13 @@ button.panel-resize:focus-visible {
     display: none;
   }
 
+  .section-action-options {
+    position: fixed;
+    z-index: 50;
+    top: 15%;
+    right: 12px;
+  }
+
   .view-options,
   .recovery-options,
   .offline-options,
@@ -2068,4 +2075,318 @@ select:not([multiple]):not([size]) {
 .command-reference-button svg {
   display: block;
   flex: none;
+}
+
+/* Keep the composition surface primary. Compact menus reveal the same
+   application controls without reserving permanent space in the workspace. */
+.compact-control,
+.compact-label,
+.compact-panel-controls,
+.compact-note-settings {
+  display: none;
+}
+
+/* Keep default velocity in Note settings; selection velocity lives in Actions. */
+.grid-tools .compact-note-settings {
+  display: inline-flex;
+  order: 5;
+  margin-left: auto;
+}
+
+.grid-tools:not(.compact-open) > .note-default {
+  display: none;
+}
+
+.transport-settings {
+  display: contents;
+}
+
+.theory-reference-button {
+  margin-left: 0;
+}
+
+.section-action-menu {
+  position: relative;
+  margin-left: auto;
+}
+
+.section-action-options {
+  position: absolute;
+  z-index: 15;
+  top: calc(100% + 5px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(460px, calc(100vw - 32px));
+  max-height: 65dvh;
+  overflow: auto;
+  padding: 10px;
+  background: var(--popover);
+  border: 1px solid var(--control-line);
+  border-radius: 3px;
+}
+
+.section-action-options .editor-tools {
+  flex-wrap: wrap;
+  padding: 0;
+}
+
+.section-action-options .seek-row {
+  flex-wrap: wrap;
+}
+
+/* The gesture action owns two-finger gestures only inside music viewports.
+   The rest of the application keeps ordinary browser scrolling. */
+.grid-scroll,
+.score-scroll.paper-scroll,
+.arrangement-viewport {
+  touch-action: none;
+}
+
+@media (max-width: 1050px), (pointer: coarse) and (max-width: 1400px) {
+  .studio {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .studio-toolbar {
+    position: relative;
+    z-index: 25;
+    flex: none;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--line);
+    background: var(--toolbar);
+  }
+
+  .topbar,
+  .transport {
+    display: contents;
+  }
+
+  .brand { font-size: 24px; }
+  .project-name,
+  .desktop-label,
+  .desktop-transport-control { display: none; }
+  .compact-label { display: inline; }
+
+  .compact-control,
+  .compact-note-settings {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .compact-project-toggle { order: -1; }
+  .topbar .history-controls { margin-right: 0; }
+  .command-reference-button { margin-left: 0; }
+  .clock { font-size: 12px; min-width: 6ch; }
+
+  .topbar .toolbar-actions,
+  .transport-settings {
+    display: none;
+    position: absolute;
+    z-index: 40;
+    top: calc(100% + 3px);
+    right: 8px;
+    left: auto;
+    width: min(480px, calc(100% - 16px));
+    max-height: 70dvh;
+    overflow: auto;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0;
+    padding: 10px;
+    background: var(--popover);
+    border: 1px solid var(--control-line);
+    border-radius: 3px;
+  }
+
+  .topbar .toolbar-actions.compact-open,
+  .transport-settings.compact-open {
+    display: flex;
+  }
+
+  .compact-project-name {
+    flex: 1 0 100%;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+
+  .compact-project-name input { flex: 1; width: 0; }
+  .transport .workspace-switch { margin-left: 0; }
+
+  .compact-panel-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .workspace {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    overflow: hidden;
+  }
+
+  .workspace > .tracks,
+  .workspace > .sound {
+    display: none;
+    position: absolute;
+    z-index: 20;
+    top: 0;
+    bottom: 0;
+    width: min(320px, 85%);
+    overflow: auto;
+    padding: 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+  }
+
+  .workspace > .tracks.compact-open,
+  .workspace > .sound.compact-open {
+    display: block;
+  }
+
+  .workspace > .tracks { left: 0; }
+  .workspace > .sound { right: 0; }
+  .workspace > .panel-resize { display: none; }
+
+  .workspace .center {
+    grid-area: 1 / 1;
+    overflow: auto;
+    min-height: 0;
+    padding: 5px;
+    gap: 4px;
+  }
+
+  .center .grid-scroll,
+  .score-scroll.paper-scroll {
+    flex: 1 1 0;
+    height: auto;
+    min-height: 100px;
+  }
+
+  .arrangement-workspace {
+    flex: 1 1 0;
+    min-height: 100px;
+  }
+
+  .arrangement-workspace .arrangement-viewport {
+    flex: 1 1 auto;
+    max-height: none;
+    min-height: 0;
+  }
+
+  .editor-heading,
+  .editor-tools {
+    flex: none;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .editor-heading .editor-field.instrument-field {
+    flex: 1 1 130px;
+    max-width: 220px;
+  }
+
+  .editor-field > input,
+  .editor-field .instrument-layout {
+    min-width: 85px;
+    width: 105px;
+  }
+
+  .compact-track-title {
+    display: block;
+    flex: 1;
+    min-width: 50px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .editor-mode-switch,
+  .arrangement-zoom,
+  .arrangement-heading > small,
+  .grid-tools > .layout-name,
+  .score-tools > .layout-name,
+  .desktop-note-delete,
+  .desktop-note-actions,
+  .selected-note-property { display: none; }
+
+  .editor-heading:not(.compact-open) > .editor-field,
+  .editor-heading:not(.compact-open) > .editor-zoom,
+  .grid-tools:not(.compact-open) > .note-default,
+  .grid-tools:not(.compact-open) > .note-length,
+  .score-tools:not(.compact-open) > .score-option,
+  .score-tools:not(.compact-open) + .score-selection { display: none; }
+
+  .grid-tools, .score-tools { padding-block: 0; }
+  .grid-tools .compact-note-settings, .score-tools .compact-note-settings { order: 5; margin-left: auto; }
+
+  .studio > footer {
+    padding: 4px 8px;
+    flex: none;
+  }
+
+  .center .editor-help:not([role=status]) { display: none; }
+
+  .section-action-options {
+    position: fixed;
+    z-index: 50;
+    top: 15%;
+    right: 12px;
+  }
+
+  .view-options,
+  .recovery-options,
+  .offline-options,
+  .export-options {
+    position: fixed;
+    inset: 12% auto auto 50%;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 24px);
+    max-height: 76dvh;
+    overflow: auto;
+    z-index: 50;
+  }
+}
+
+@media (pointer: coarse) {
+  button:not(.panel-resize):not(.arrangement-section):not(.lane-background),
+  details > summary {
+    min-height: 36px;
+    touch-action: manipulation;
+  }
+
+  input:not([type=range]):not([type=checkbox]):not([type=file]),
+  select {
+    font-size: 16px;
+    min-height: 36px;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) and (max-width: 1050px) {
+  .brand,
+  .studio > footer { display: none; }
+  .studio-toolbar { gap: 4px; padding: 3px 6px; }
+  .compact-panel-controls { gap: 3px; }
+  .studio-toolbar button { padding-inline: 7px; }
+  .section-action-options { max-height: 65dvh; }
+}
+
+@media (max-width: 480px) {
+  .brand { display: none; }
+  .section-action-options { position: fixed; top: 22%; left: 12px; right: 12px; width: auto; }
 }

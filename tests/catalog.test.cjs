@@ -111,8 +111,8 @@ test('parts without a program match a named instrument and otherwise fall back p
   assert.equal(preferredInstrument(part('Unknown drums', undefined, true), standard, selected).isDrum, true);
 });
 
-test('the actual bundled score defaults both parts to new, correctly assigned tracks', () => {
-  const score = parseMusicXml(readFileSync(path.join(root, 'examples/import-demo.musicxml'), 'utf8'));
+test('the fixed example score defaults both parts to new, correctly assigned tracks', () => {
+  const score = parseMusicXml(readFileSync(path.join(root, 'tests/fixtures/import-demo.musicxml'), 'utf8'));
   const choices = initialImportChoices(score.parts, standard, gm(78, 'Whistle'));
 
   assert.deepEqual(choices.map(choice => [choice.enabled, choice.destination, choice.instrument.name]), [

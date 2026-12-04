@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { PPQ, clamp, makeNote, patchId, type Note, type Track } from '../core/project';
   import { layoutFor, noteName, noteOnRow, rowForNote, rowsFor } from '../core/instruments';
   import {
@@ -7,11 +7,13 @@
     resolveSelectedNoteEdits, toggleNote
   } from '../core/composition';
   import { findNoteHit, noteGrips, type NoteHit, type NoteTarget } from '../core/note-geometry';
-  import { gridRegion, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks } from '../core/timeline';
+  import { gridRegion, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks, type EditorTool } from '../core/timeline';
   import { timelineViewport } from '../ui/timeline-viewport';
+  import { touchHold, type TouchPoint } from '../ui/touch-gestures';
 
   let {
     zoom = 100,
+    tool = 'edit',
     onZoom,
     resetVersion,
     track,
@@ -25,9 +27,11 @@
     onSelection,
     onChange,
     onEditSelection,
-    onPreview
+    onPreview,
+    onContext
   }: {
     zoom?: number;
+    tool?: EditorTool;
     onZoom: (zoom: number) => void;
     resetVersion: number;
     track: Track;
@@ -42,10 +46,22 @@
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
     onPreview: (key: number, velocity: number) => void;
+    onContext: () => void;
   } = $props();
 
-  const ROW_HEIGHT = 24;
-  const LABEL_WIDTH = 130;
+  let coarsePointer = $state(false);
+  let rowHeight = $derived(coarsePointer ? 34 : 24);
+
+  onMount(() => {
+    const query = window.matchMedia('(pointer: coarse)');
+    const update = () => coarsePointer = query.matches;
+
+    update();
+    query.addEventListener('change', update);
+
+    return () => query.removeEventListener('change', update);
+  });
+  let LABEL_WIDTH = $derived(coarsePointer ? 86 : 130);
   const HEADER_HEIGHT = 28;
   const BASE_PIXELS_PER_TICK = 60 / PPQ;
 
@@ -56,12 +72,16 @@
   let rows = $derived(rowsFor(track.instrument, track.notes));
   let layout = $derived(layoutFor(track.instrument));
   let width = $derived(LABEL_WIDTH + totalTicks * pixelsPerTick);
-  let height = $derived(HEADER_HEIGHT + rows.length * ROW_HEIGHT);
+  let height = $derived(HEADER_HEIGHT + rows.length * rowHeight);
 
   let step = $state(PPQ / 4);
   let length = $state(PPQ);
   let velocity = $state(100);
   let fret = $state(0);
+  let compactToolsOpen = $state(false);
+
+  let touchSelection: string[] | null = null;
+  let touchSeek: { pointer: number; tick: number } | null = null;
 
   let scroll: HTMLDivElement;
   let grid: SVGSVGElement;
@@ -111,6 +131,12 @@
   });
 
   let cursor = $derived.by(() => {
+    if (tool === 'pan')
+      return 'grab';
+
+    if (tool === 'seek' || tool === 'select' || tool === 'erase')
+      return 'crosshair';
+
     if (disabled)
       return 'default';
 
@@ -148,9 +174,6 @@
   let selectedIds = $derived(new Set(
     boxGesture && selectionBox ? boxSelection(boxGesture) : selection
   ));
-  let picked = $derived(selection.length === 1
-    ? track.notes.find(note => note.id === selection[0])
-    : undefined);
   let stringGrid = $derived(rows[0]?.string !== undefined);
   let gridLines = $derived(visibleGridTicks(
     totalTicks, step, pixelsPerTick, LABEL_WIDTH, scrollLeft, viewportWidth || 1200
@@ -160,7 +183,7 @@
   ).filter(tick => tick < totalTicks));
 
   $effect(() => {
-    const id = track.id + patchId(track.instrument) + layout + (track.instrument.tuning?.join(',') ?? '');
+    const id = track.id + patchId(track.instrument) + layout + (track.instrument.tuning?.join(',') ?? '') + ':' + rowHeight;
 
     if (id === lastView)
       return;
@@ -178,7 +201,7 @@
       keyboardRow = startAtTop ? 0 : Math.max(0, middleRow);
       keyboardTick = clamp(playhead ?? 0, 0, Math.max(0, totalTicks - step));
 
-      scroll.scrollTop = startAtTop ? 0 : Math.max(0, HEADER_HEIGHT + middleRow * ROW_HEIGHT - 48);
+      scroll.scrollTop = startAtTop ? 0 : Math.max(0, HEADER_HEIGHT + middleRow * rowHeight - 48);
 
       // Keep the transport marker reachable when switching instrument layouts.
       const markerX = LABEL_WIDTH + (playhead ?? 0) * pixelsPerTick;
@@ -202,7 +225,7 @@
       keyboardRow = lastRow;
   });
 
-  function coords(event: PointerEvent) {
+  function coords(event: TouchPoint) {
     const bounds = scroll.getBoundingClientRect();
 
     // All four panes share one content coordinate system. The fixed chrome
@@ -255,11 +278,11 @@
       track.instrument,
       {
         tick: (left - LABEL_WIDTH) / pixelsPerTick,
-        row: (first.y - HEADER_HEIGHT) / ROW_HEIGHT
+        row: (first.y - HEADER_HEIGHT) / rowHeight
       },
       {
         tick: (right - LABEL_WIDTH) / pixelsPerTick,
-        row: (last.y - HEADER_HEIGHT) / ROW_HEIGHT
+        row: (last.y - HEADER_HEIGHT) / rowHeight
       }
     );
 
@@ -275,7 +298,7 @@
   }
 
   function hitBody(x: number, y: number): Note | undefined {
-    const rowIndex = Math.floor((y - HEADER_HEIGHT) / ROW_HEIGHT);
+    const rowIndex = Math.floor((y - HEADER_HEIGHT) / rowHeight);
 
     return [...track.notes].reverse().find(note => {
       const left = noteLeft(note);
@@ -311,18 +334,54 @@
     if (visibleRegion(x, y) !== 'notes' || y >= height)
       return null;
 
-    const rowIndex = Math.floor((y - HEADER_HEIGHT) / ROW_HEIGHT);
+    const rowIndex = Math.floor((y - HEADER_HEIGHT) / rowHeight);
 
-    return findNoteHit(hitRows.get(rowIndex) ?? [], x);
+    return findNoteHit(hitRows.get(rowIndex) ?? [], x, coarsePointer);
+  }
+
+  function openNoteContext(point: TouchPoint) {
+    if (disabled)
+      return;
+
+    const { x, y } = coords(point);
+
+    if (visibleRegion(x, y) !== 'notes')
+      return;
+
+    const existing = hitBody(x, y);
+
+    if (existing) {
+      if (!selection.includes(existing.id))
+        onSelection([existing.id]);
+    } else {
+      onSelection([]);
+
+      if (!seekDisabled)
+        onSeek(clamp(snap((x - LABEL_WIDTH) / pixelsPerTick), 0, totalTicks));
+    }
+
+    onContext();
+  }
+
+  function finishTouchSeek(event: PointerEvent) {
+    if (touchSeek?.pointer !== event.pointerId)
+      return;
+
+    const tick = touchSeek.tick;
+    touchSeek = null;
+
+    if (!seekDisabled)
+      onSeek(tick);
   }
 
   function down(event: PointerEvent) {
-    if (gesture || boxGesture || (event.button !== 0 && event.button !== 2))
+    if (tool === 'pan' || !event.isPrimary || gesture || boxGesture || (event.button !== 0 && event.button !== 2))
       return;
 
     const { x, y } = coords(event);
     const region = visibleRegion(x, y);
-    const wantsSeek = event.ctrlKey || event.metaKey || region === 'ruler';
+    const wantsSeek = event.ctrlKey || event.metaKey || tool === 'seek' || region === 'ruler';
+    const additive = event.shiftKey || tool === 'select';
 
     // Seeking is a transport operation, even when note editing is locked.
     if (event.button === 0 && (region === 'notes' || region === 'ruler') && wantsSeek) {
@@ -334,7 +393,14 @@
 
         keyboardTick = clamp(tick, 0, Math.max(0, totalTicks - step));
 
-        onSeek(clamp(tick, 0, totalTicks));
+        const position = clamp(tick, 0, totalTicks);
+
+        if (event.pointerType === 'touch') {
+          touchSeek = { pointer: event.pointerId, tick: position };
+          (event.currentTarget as SVGSVGElement).setPointerCapture(event.pointerId);
+        } else {
+          onSeek(position);
+        }
       }
 
       return;
@@ -343,7 +409,7 @@
     if (disabled || region === 'corner' || region === 'ruler')
       return;
 
-    const rowIndex = Math.floor((y - HEADER_HEIGHT) / ROW_HEIGHT);
+    const rowIndex = Math.floor((y - HEADER_HEIGHT) / rowHeight);
 
     if (rowIndex < 0 || rowIndex >= rows.length)
       return;
@@ -363,12 +429,14 @@
     keyboardRow = rowIndex;
     keyboardTick = clamp(snap((x - LABEL_WIDTH) / pixelsPerTick), 0, Math.max(0, totalTicks - step));
 
-    const target = event.button === 0 && !event.shiftKey ? hitTarget(x, y) : null;
+    const target = event.button === 0 && !additive && tool === 'edit' ? hitTarget(x, y) : null;
     const existing = target
       ? track.notes.find(note => note.id === target.id)
       : hitBody(x, y);
 
-    if (event.button === 2) {
+    if (event.button === 2 || tool === 'erase') {
+      event.preventDefault();
+
       if (existing) {
         onChange(track.notes.filter(note => note.id !== existing.id));
         onSelection(selection.filter(id => id !== existing.id));
@@ -380,7 +448,7 @@
     event.preventDefault();
     grid.focus({ preventScroll: true });
 
-    if (event.shiftKey) {
+    if (additive) {
       const first = boxPoint({ x, y });
 
       boxGesture = {
@@ -395,6 +463,9 @@
 
       return;
     }
+
+    if (event.pointerType === 'touch')
+      touchSelection = [...selection];
 
     grid.setPointerCapture(event.pointerId);
 
@@ -525,7 +596,7 @@
       return;
     }
 
-    const rowIndex = clamp(Math.floor((y - HEADER_HEIGHT) / ROW_HEIGHT), 0, rows.length - 1);
+    const rowIndex = clamp(Math.floor((y - HEADER_HEIGHT) / rowHeight), 0, rows.length - 1);
     const originalRow = rows[activeGesture.row];
     const stringOffset = stringGrid && originalRow.key >= 0
       ? clamp(note.key - originalRow.key, 0, 24)
@@ -553,6 +624,13 @@
   }
 
   function up(event: PointerEvent) {
+    if (touchSeek?.pointer === event.pointerId) {
+      finishTouchSeek(event);
+      return;
+    }
+
+    touchSelection = null;
+
     if (boxGesture && boxGesture.pointer === event.pointerId) {
       const completed = { ...boxGesture, last: boxPoint(coords(event)) };
 
@@ -593,10 +671,18 @@
   }
 
   function cancel(event?: PointerEvent) {
+    if (touchSeek && (!event || touchSeek.pointer === event.pointerId))
+      touchSeek = null;
+
     const pointer = gesture?.pointer ?? boxGesture?.pointer;
 
     if (event && pointer !== event.pointerId)
       return;
+
+    if (touchSelection) {
+      onSelection(touchSelection);
+      touchSelection = null;
+    }
 
     boxGesture = null;
     gesture = null;
@@ -619,7 +705,7 @@
 
   function revealKeyboardCursor() {
     const cursorLeft = LABEL_WIDTH + keyboardTick * pixelsPerTick;
-    const cursorTop = HEADER_HEIGHT + keyboardRow * ROW_HEIGHT;
+    const cursorTop = HEADER_HEIGHT + keyboardRow * rowHeight;
     const cursorWidth = step * pixelsPerTick;
 
     scroll.scrollLeft = revealRangeScroll(
@@ -627,7 +713,7 @@
       LABEL_WIDTH, scroll.scrollWidth - scroll.clientWidth
     );
     scroll.scrollTop = revealRangeScroll(
-      cursorTop, ROW_HEIGHT, scroll.scrollTop, scroll.clientHeight,
+      cursorTop, rowHeight, scroll.scrollTop, scroll.clientHeight,
       HEADER_HEIGHT, scroll.scrollHeight - scroll.clientHeight
     );
   }
@@ -729,7 +815,9 @@
   }
 </script>
 
-<div class="editor-tools">
+<div class="editor-tools grid-tools" class:compact-open={compactToolsOpen}>
+  <button class="compact-note-settings" class:engaged={compactToolsOpen} aria-expanded={compactToolsOpen}
+    aria-label="Note settings" title="Note settings" onclick={() => compactToolsOpen = !compactToolsOpen}>•••</button>
   <span class="layout-name">
     {layout === 'strings'
       ? 'Bowed strings'
@@ -742,7 +830,7 @@
             : layout === 'keyboard' ? 'Piano roll' : 'Melodic grid'}
   </span>
 
-  <label>
+  <label class="snap-control">
     Snap
 
     <select bind:value={step} disabled={disabled}>
@@ -750,7 +838,7 @@
     </select>
   </label>
 
-  <label>
+  <label class="note-length">
     Length
 
     <select bind:value={length} disabled={disabled}>
@@ -758,7 +846,7 @@
     </select>
   </label>
 
-  <label>
+  <label class="note-default">
     Velocity
 
     <input
@@ -786,29 +874,11 @@
     </label>
   {/if}
 
-  {#if picked}
-    <label>
-      Selected velocity
-
-      <input
-        type="number"
-        min="1"
-        max="127"
-        value={picked.velocity}
-        disabled={disabled}
-        onchange={(event) => {
-          const newVelocity = clamp(Math.round(Number(event.currentTarget.value) || 100), 1, 127);
-
-          onChange(track.notes.map((note) => note.id === picked?.id ? { ...note, velocity: newVelocity } : note));
-        }}
-      />
-    </label>
-    <button onclick={remove} disabled={disabled}>Delete note</button>
-  {/if}
 </div>
 
 <div
   class="grid-scroll"
+  class:tool-pan={tool === 'pan'}
   bind:this={scroll}
   bind:clientWidth={viewportWidth}
   use:timelineViewport={{
@@ -842,6 +912,9 @@
         aria-label="Bar ruler. Click to seek."
         role="application"
         onpointerdown={down}
+        onpointerup={finishTouchSeek}
+        onpointercancel={cancel}
+        onlostpointercapture={cancel}
         oncontextmenu={(event) => event.preventDefault()}
       >
         <rect x={LABEL_WIDTH} width={width - LABEL_WIDTH} height={HEADER_HEIGHT} fill="var(--grid-header)"></rect>
@@ -887,9 +960,9 @@
 
           <rect
             x="0"
-            y={HEADER_HEIGHT + index * ROW_HEIGHT}
+            y={HEADER_HEIGHT + index * rowHeight}
             width={LABEL_WIDTH}
-            height={ROW_HEIGHT}
+            height={rowHeight}
             fill={layout === 'keyboard'
               ? sharp ? 'var(--key-dark)' : 'var(--key-light)'
               : layout === 'mallet' ? 'var(--mallet-key)' : 'var(--row-label)'}
@@ -897,7 +970,7 @@
 
           <text
             x="8"
-            y={HEADER_HEIGHT + index * ROW_HEIGHT + 16}
+            y={HEADER_HEIGHT + index * rowHeight + rowHeight / 2 + 4}
             fill={layout === 'keyboard'
               ? sharp ? 'var(--key-dark-text)' : 'var(--key-text)'
               : 'var(--row-text)'}
@@ -907,8 +980,8 @@
           </text>
 
           <line x1="0" x2={LABEL_WIDTH}
-            y1={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
-            y2={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
+            y1={HEADER_HEIGHT + (index + 1) * rowHeight}
+            y2={HEADER_HEIGHT + (index + 1) * rowHeight}
             stroke="var(--grid-divider)"></line>
         {/each}
 
@@ -920,6 +993,7 @@
     <svg
       bind:this={grid}
       class="grid-notes"
+      use:touchHold={openNoteContext}
       width={width - LABEL_WIDTH}
       height={height - HEADER_HEIGHT}
       viewBox={`${LABEL_WIDTH} ${HEADER_HEIGHT} ${width - LABEL_WIDTH} ${height - HEADER_HEIGHT}`}
@@ -945,17 +1019,17 @@
 
         <rect
           x={LABEL_WIDTH}
-          y={HEADER_HEIGHT + index * ROW_HEIGHT}
+          y={HEADER_HEIGHT + index * rowHeight}
           width={width - LABEL_WIDTH}
-          height={ROW_HEIGHT}
+          height={rowHeight}
           fill={sharp ? 'var(--grid-sharp)' : index % 2 ? 'var(--grid-alternate)' : 'var(--grid-row)'}
         ></rect>
 
         <line
           x1={LABEL_WIDTH}
           x2={width}
-          y1={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
-          y2={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
+          y1={HEADER_HEIGHT + (index + 1) * rowHeight}
+          y2={HEADER_HEIGHT + (index + 1) * rowHeight}
           stroke="var(--grid-divider)"
         ></line>
       {/each}
@@ -976,9 +1050,9 @@
         {#if rowIndex >= 0}
           <rect
             x={noteLeft(note)}
-            y={HEADER_HEIGHT + rowIndex * ROW_HEIGHT + 3}
+            y={HEADER_HEIGHT + rowIndex * rowHeight + 3}
             width={noteWidth(note)}
-            height={ROW_HEIGHT - 6}
+            height={rowHeight - 6}
             rx="3"
             fill={selectedIds.has(note.id) ? 'var(--note-selected)' : 'var(--note-fill)'}
             opacity={.5 + note.velocity / 254}
@@ -988,7 +1062,7 @@
           {#if note.duration * pixelsPerTick > 19}
             <text
               x={LABEL_WIDTH + note.start * pixelsPerTick + 5}
-              y={HEADER_HEIGHT + rowIndex * ROW_HEIGHT + 16}
+              y={HEADER_HEIGHT + rowIndex * rowHeight + rowHeight / 2 + 4}
               fill="var(--note-text)"
               font-size="10"
             >
@@ -1004,7 +1078,7 @@
         {@const selected = selectedIds.has(note.id)}
 
         {#if rowIndex >= 0 && (selected || hovered?.id === note.id)}
-          {@const grips = noteGrips(noteLeft(note), noteWidth(note), selected)}
+          {@const grips = noteGrips(noteLeft(note), noteWidth(note), selected, coarsePointer)}
 
           {#each [grips.start, grips.end] as grip, index}
             {@const left = Math.max(LABEL_WIDTH, grip.left)}
@@ -1013,9 +1087,9 @@
             {#if right > left}
               <rect
                 x={left}
-                y={HEADER_HEIGHT + rowIndex * ROW_HEIGHT + 5}
+                y={HEADER_HEIGHT + rowIndex * rowHeight + 5}
                 width={right - left}
-                height={ROW_HEIGHT - 10}
+                height={rowHeight - 10}
                 rx="2"
                 fill="var(--note-outline)"
                 fill-opacity={hovered?.id === note.id && hovered.region === (index === 0 ? 'start' : 'end') ? 0.9 : 0.42}
@@ -1043,9 +1117,9 @@
       {#if keyboardFocused}
         <rect
           x={LABEL_WIDTH + keyboardTick * pixelsPerTick}
-          y={HEADER_HEIGHT + keyboardRow * ROW_HEIGHT + 1}
+          y={HEADER_HEIGHT + keyboardRow * rowHeight + 1}
           width={Math.max(3, step * pixelsPerTick)}
-          height={ROW_HEIGHT - 2}
+          height={rowHeight - 2}
           fill="none"
           stroke="var(--cursor)"
           stroke-width="2"
@@ -1071,7 +1145,3 @@
 {#if keyboardFocused}
   <span class="sr-only" aria-live="polite">{rows[keyboardRow]?.label ?? 'Note'}, tick {Math.round(keyboardTick)}</span>
 {/if}
-
-<div class="editor-help">
-  Click to place · Ctrl-click or click ruler to seek · Shift-click to toggle · Shift-drag to box-select · Drag selection to move · Drag either edge to resize · Selected edits trim intersecting notes · Right-click to delete · Ctrl+wheel or +/− to zoom · 0 to reset
-</div>

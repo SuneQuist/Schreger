@@ -268,3 +268,15 @@ test('edited notes remain valid through section reconciliation and project seria
   assert.equal(restored.tracks[0].sections[0].duration, 2 * PPQ);
   assert.ok(buildPlan(restored).events.length > 0);
 });
+
+test('touch resize grips extend further while preserving the note centre', () => {
+  const target = { id: 'touch-note', left: 100, width: 30, selected: true };
+  const desktop = noteGrips(target.left, target.width, true);
+  const touch = noteGrips(target.left, target.width, true, true);
+
+  assert.ok(touch.start.left < desktop.start.left);
+  assert.ok(touch.end.width > desktop.end.width);
+  assert.equal(noteHitRegion(target, 88, true), 'start');
+  assert.equal(noteHitRegion(target, 115, true), 'move');
+  assert.equal(noteHitRegion(target, 142, true), 'end');
+});

@@ -166,6 +166,34 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     ]
   },
   {
+    title: 'Touch editing',
+    context: 'Phones and tablets. Edit by default; use Select for groups or two fingers for navigation.',
+    commands: [
+      { keys: ['Tap or drag'], action: 'Create, move or resize notes and sections' },
+      { keys: ['Select toggle'], action: 'Toggle selections; drag a rectangle in the simplified editor' },
+      { keys: ['Two-finger drag'], action: 'Pan a music viewport without editing' },
+      { keys: ['Pinch'], action: 'Zoom around the midpoint of two fingers' },
+      { keys: ['Tap ruler'], action: 'Set the playback marker' },
+      { keys: ['Long-press note or section'], action: 'Open contextual editing actions' },
+      { keys: ['Long-press empty grid'], action: 'Set the marker and open note actions' },
+      { keys: ['Actions'], action: 'Show operations for the selected notes or arrangement sections' },
+      { keys: ['Split at marker'], action: 'Split a selected note into two notes if both are at least 1/32 long' },
+      { keys: ['Place at marker'], action: 'Place an instrument section without dragging from the sidebar' },
+      { keys: ['Instruments / Sound'], action: 'Open or close compact side panels' },
+      { keys: ['••• settings'], action: 'Reveal track properties, note settings or zoom reset' }
+    ]
+  },
+  {
+    title: 'Harmony and rhythm',
+    context: 'Instrument editor, when playback is paused. Generated notes use the shared editable note model.',
+    commands: [
+      { keys: ['Chords'], action: 'Build chords, arpeggios or a progression for the current instrument' },
+      { keys: ['Rhythm'], action: 'Generate a basic beat for a General MIDI drum kit' },
+      { keys: ['Use progression'], action: 'Create a chord sequence from a key and progression preset' },
+      { keys: ['Insert notes'], action: 'Add generated music at the marker while preserving existing notes' }
+    ]
+  },
+  {
     title: 'Project and instrument controls',
     context: 'Top toolbar, instrument panel and workspace.',
     commands: [
@@ -181,6 +209,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['M / S buttons'], action: 'Mute or solo an instrument' },
       { keys: ['SoundFont libraries'], action: 'Import or manage SF2 instrument libraries' },
       { keys: ['View'], action: 'Change appearance and view settings' },
+      { keys: ['Book icon'], action: 'Open the searchable music theory reference' },
       { keys: ['Recovery'], action: 'Create or restore local project checkpoints' },
       { keys: ['Offline'], action: 'Check offline assets and local storage' }
     ]

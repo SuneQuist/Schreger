@@ -455,3 +455,22 @@ export function notesInRectangle(
     return inRows && inTime;
   }).map(note => note.id);
 }
+
+// A split creates two independently editable notes, without changing the
+// original pitch, velocity or total duration. Avoid tiny accidental fragments.
+export function canSplitNote(note: Note, tick: number): boolean {
+  return Number.isInteger(tick) && tick - note.start >= MIN_COPY_TICKS &&
+    note.start + note.duration - tick >= MIN_COPY_TICKS;
+}
+
+export function splitSelectedNotes(notes: readonly Note[], selectedIds: ReadonlySet<string>, tick: number): Note[] {
+  return notes.flatMap(note => {
+    if (!selectedIds.has(note.id) || !canSplitNote(note, tick))
+      return [note];
+
+    return [
+      { ...note, duration: tick - note.start },
+      { ...structuredClone(note), id: uid(), start: tick, duration: note.start + note.duration - tick }
+    ];
+  });
+}

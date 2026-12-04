@@ -26,9 +26,9 @@ export interface NoteHit {
 
 // Grips are measured in screen pixels, not ticks, to stay usable at any zoom.
 // On narrow selected notes they extend outward, leaving a movable centre.
-export function noteGrips(left: number, width: number, selected: boolean): NoteGrips {
-  const inside = Math.min(12, width / 3);
-  const outside = selected && width < 36 ? 8 : 0;
+export function noteGrips(left: number, width: number, selected: boolean, touch = false): NoteGrips {
+  const inside = Math.min(touch ? 20 : 12, width / 3);
+  const outside = selected && width < (touch ? 60 : 36) ? (touch ? 14 : 8) : 0;
 
   return {
     start: { left: left - outside, width: inside + outside },
@@ -40,8 +40,8 @@ function contains(grip: NoteGrip, x: number): boolean {
   return x >= grip.left && x <= grip.left + grip.width;
 }
 
-export function noteHitRegion(target: NoteTarget, x: number): NoteHitRegion | null {
-  const grips = noteGrips(target.left, target.width, target.selected);
+export function noteHitRegion(target: NoteTarget, x: number, touch = false): NoteHitRegion | null {
+  const grips = noteGrips(target.left, target.width, target.selected, touch);
 
   if (contains(grips.start, x))
     return 'start';
@@ -57,14 +57,14 @@ export function noteHitRegion(target: NoteTarget, x: number): NoteHitRegion | nu
 
 // Selected grips are rendered above the note bodies. Match the same order in
 // hit testing so a short selected note can be resized even beside a neighbour.
-export function findNoteHit(targets: readonly NoteTarget[], x: number): NoteHit | null {
+export function findNoteHit(targets: readonly NoteTarget[], x: number, touch = false): NoteHit | null {
   for (let index = targets.length - 1; index >= 0; index--) {
     const target = targets[index];
 
     if (!target.selected)
       continue;
 
-    const region = noteHitRegion(target, x);
+    const region = noteHitRegion(target, x, touch);
 
     if (region === 'start' || region === 'end')
       return { id: target.id, region };
@@ -72,7 +72,7 @@ export function findNoteHit(targets: readonly NoteTarget[], x: number): NoteHit 
 
   for (let index = targets.length - 1; index >= 0; index--) {
     const target = targets[index];
-    const region = noteHitRegion(target, x);
+    const region = noteHitRegion(target, x, touch);
 
     if (region)
       return { id: target.id, region };

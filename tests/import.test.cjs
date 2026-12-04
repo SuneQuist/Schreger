@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { deflateRawSync } = require('node:zlib');
+const { readFileSync } = require('node:fs');
 const { DOMParser } = require('@xmldom/xmldom');
 
 // The browser uses its native DOMParser. The test-only implementation lets
@@ -9,7 +10,7 @@ const { DOMParser } = require('@xmldom/xmldom');
 global.DOMParser = DOMParser;
 
 const build = process.env.STUDIO_TEST_BUILD || path.resolve('.test-build');
-const { PPQ, MAX_PROJECT_BARS, createProject, makeNote, gm, parseProject } = require(path.join(build, 'core/project.js'));
+const { PPQ, MAX_PROJECT_BARS, createProject, makeNote, gm, parseProject, demoProject } = require(path.join(build, 'core/project.js'));
 const { parseMusicXml } = require(path.join(build, 'core/import/musicxml.js'));
 const { parseMidi } = require(path.join(build, 'core/import/midi.js'));
 const { parseMxl } = require(path.join(build, 'core/import/mxl.js'));
@@ -355,9 +356,8 @@ test('recognition adapter cancels pending requests and reports worker errors', a
   secondReader.close();
 });
 
-test('bundled example score has two independently assignable instrument parts', () => {
-  const { readFileSync } = require('node:fs');
-  const xml = readFileSync(path.join(__dirname, '../examples/import-demo.musicxml'), 'utf8');
+test('fixed example fixture has two independently assignable instrument parts', () => {
+  const xml = readFileSync(path.join(__dirname, 'fixtures/import-demo.musicxml'), 'utf8');
   const score = parseMusicXml(xml);
 
   assert.deepEqual(score.parts.map(part => [part.name, part.program, part.notes.length]), [
@@ -509,4 +509,50 @@ test('score import entry point still accepts musical data without a model runner
   assert.equal(score.parts[0].notes.length, 3);
   assert.deepEqual(midi.parts[0].notes.map(note => note.key), [60, 64]);
   assert.ok(midi.parts[0].notes.every(note => note.start === PPQ && note.duration === PPQ));
+});
+
+
+test('demo loader uses MusicXML parts without leaving an empty piano track', async () => {
+  const xml = readFileSync(path.join(__dirname, 'fixtures/import-demo.musicxml'), 'utf8');
+  const presets = [gm(0, 'Grand Piano'), gm(40, 'Violin'), gm(42, 'Cello')];
+  const demo = await demoProject(xml, presets);
+
+  assert.equal(demo.name, 'Import demonstration');
+  assert.equal(demo.bars, 2);
+  assert.deepEqual(demo.timeSignature, [4, 4]);
+  assert.deepEqual(demo.tracks.map(track => track.instrument.program), [40, 42]);
+  assert.deepEqual(demo.tracks.map(track => track.notes.length), [5, 3]);
+  assert.equal(demo.tracks[0].notes[0].start, PPQ);
+  assert.deepEqual(parseProject(JSON.stringify(demo)), demo);
+});
+
+test('demo loader preserves a replacement score meter and tempo changes', async () => {
+  const xml = xmlScore(`<measure number="1">
+    <attributes><divisions>4</divisions><time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+    <direction><sound tempo="90"/></direction>
+    ${pitched('C', 4, 4)}
+    <direction><sound tempo="150"/></direction>
+    ${pitched('D', 4, 8)}
+  </measure>`, '<midi-instrument id="P1-I1"><midi-program>12</midi-program></midi-instrument>', 'Vibraphone');
+  const demo = await demoProject(xml, [gm(11, 'Vibraphone')]);
+
+  assert.equal(demo.name, 'Test score');
+  assert.equal(demo.bars, 1);
+  assert.deepEqual(demo.timeSignature, [3, 4]);
+  assert.equal(demo.bpm, 90);
+  assert.deepEqual(demo.tempoChanges, [{ tick: PPQ, bpm: 150 }]);
+  assert.equal(demo.tracks.length, 1);
+  assert.equal(demo.tracks[0].instrument.program, 11);
+  assert.deepEqual(parseProject(JSON.stringify(demo)), demo);
+});
+
+test('demo loader retains explicit MIDI programs if the catalog is unavailable', async () => {
+  const xml = readFileSync(path.join(__dirname, 'fixtures/import-demo.musicxml'), 'utf8');
+  const demo = await demoProject(xml, []);
+
+  assert.deepEqual(demo.tracks.map(track => track.instrument.program), [40, 42]);
+});
+
+test('demo loader rejects scores without supported notes', async () => {
+  await assert.rejects(demoProject('<score-partwise/>', []));
 });
