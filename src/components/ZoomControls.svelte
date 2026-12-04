@@ -1,10 +1,11 @@
 <script lang="ts">
   import { DEFAULT_ZOOM, MAX_ZOOM, stepZoom } from '../core/timeline';
 
-  let { label, zoom, minimum, onZoom }: {
+  let { label, zoom, minimum, onZoom, fitPage = false }: {
     label: string;
     zoom: number;
     minimum: number;
+    fitPage?: boolean;
     onZoom: (zoom: number) => void;
   } = $props();
 </script>
@@ -19,8 +20,8 @@
 
   <button
     class="zoom-reset"
-    aria-label={`Reset ${label} zoom to 100 percent`}
-    title="Reset zoom (0)"
+    aria-label={fitPage ? 'Fit scoresheet page to view' : `Reset ${label} zoom to 100 percent`}
+    title={fitPage ? 'Fit page (0)' : 'Reset zoom (0)'}
     onclick={() => onZoom(DEFAULT_ZOOM)}
   >{zoom}%</button>
 

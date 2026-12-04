@@ -1,10 +1,11 @@
-import { DEFAULT_ZOOM, MIN_EDITOR_ZOOM, MIN_ARRANGEMENT_ZOOM, MAX_ZOOM } from './timeline';
+import { DEFAULT_ZOOM, MIN_EDITOR_ZOOM, MIN_ARRANGEMENT_ZOOM, MIN_SCORE_ZOOM, MAX_ZOOM } from './timeline';
 
 export type Theme = 'dark' | 'light' | 'system';
 
 export interface Preferences {
   theme: Theme;
   zoom: number;
+  scoreZoom: number;
   arrangementZoom: number;
   tracksWidth: number;
   soundWidth: number;
@@ -13,6 +14,7 @@ export interface Preferences {
 export const DEFAULT_PREFERENCES: Preferences = {
   theme: 'dark',
   zoom: DEFAULT_ZOOM,
+  scoreZoom: DEFAULT_ZOOM,
   arrangementZoom: DEFAULT_ZOOM,
   tracksWidth: 220,
   soundWidth: 236
@@ -40,6 +42,7 @@ export function normalizePreferences(value: unknown): Preferences {
   return {
     theme,
     zoom: bounded(input.zoom, DEFAULT_PREFERENCES.zoom, MIN_EDITOR_ZOOM, MAX_ZOOM),
+    scoreZoom: bounded(input.scoreZoom, DEFAULT_PREFERENCES.scoreZoom, MIN_SCORE_ZOOM, MAX_ZOOM),
     arrangementZoom: bounded(input.arrangementZoom, DEFAULT_PREFERENCES.arrangementZoom, MIN_ARRANGEMENT_ZOOM, MAX_ZOOM),
     tracksWidth: bounded(input.tracksWidth, DEFAULT_PREFERENCES.tracksWidth, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH),
     soundWidth: bounded(input.soundWidth, DEFAULT_PREFERENCES.soundWidth, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH)

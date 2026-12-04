@@ -20,7 +20,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       {
         keys: ['Space'],
         action: 'Play or pause',
-        detail: 'Enable audio first. A focused button keeps its normal Space behavior.'
+        detail: 'Enable audio first. Works even with a note, section or toolbar button selected. Text entry and modal dialogs retain their own keys; Enter activates a focused button.'
       },
       { keys: ['Ctrl', 'Space'], action: 'Stop and return to the beginning' },
       { keys: ['Ctrl', '←'], action: 'Switch to Arrangement' },
@@ -149,8 +149,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
         action: 'Zoom out',
         detail: 'Focus the desired musical viewport first. Numpad − also works.'
       },
-      { keys: ['0'], action: 'Reset focused viewport to 100%' },
-      { keys: ['Click zoom percentage'], action: 'Reset that view to 100%' },
+      { keys: ['0'], action: 'Reset focused viewport to 100%', detail: 'In Scoresheet, 100% fits the entire A4 page.' },
+      { keys: ['Click zoom percentage'], action: 'Reset that view to 100%', detail: 'Scoresheet zoom is independent of the simplified editor.' },
       { keys: ['Drag panel divider'], action: 'Resize the instrument or sound panel' },
       { keys: ['← / →'], action: 'Resize a focused panel divider' }
     ]

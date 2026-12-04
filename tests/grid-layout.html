@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Schreger — Native grid pane check</title>
+  <link rel="stylesheet" href="../src/app.css">
+</head>
+<body>
+  <h1>Native grid pane check</h1>
+  <p>This fixture uses the real editor CSS without requiring Svelte or audio.</p>
+  <div class="grid-scroll" style="width: 530px; height: 370px">
+    <div class="grid-panes" style="width: 2130px; height: 1228px; grid-template-columns: 130px 2000px; grid-template-rows: 28px 1200px">
+      <div class="grid-corner"></div>
+      <div class="grid-ruler">
+        <svg width="2000" height="28" viewBox="130 0 2000 28">
+          <rect x="130" width="2000" height="28" fill="#444"/>
+          <text x="550" y="18" fill="white">Bar 3</text>
+        </svg>
+      </div>
+      <div class="grid-labels">
+        <svg width="130" height="1200" viewBox="0 28 130 1200">
+          <rect y="28" width="130" height="1200" fill="white"/>
+          <text x="8" y="250" fill="black">C4</text>
+        </svg>
+      </div>
+      <svg class="grid-notes" width="2000" height="1200" viewBox="130 28 2000 1200">
+        <rect x="130" y="28" width="2000" height="1200" fill="#333"/>
+      </svg>
+    </div>
+  </div>
+  <pre id="result">Running…</pre>
+  <script type="module">
+    const scroll = document.querySelector('.grid-scroll');
+    const panes = ['grid-corner', 'grid-labels', 'grid-ruler', 'grid-notes'];
+    const result = document.querySelector('#result');
+
+    function bounds() {
+      return panes.map(pane => document.querySelector(`.${pane}`).getBoundingClientRect());
+    }
+
+    function check(condition, message) {
+      if (!condition)
+        throw new Error(message);
+    }
+
+    function near(left, right) {
+      return Math.abs(left - right) < 1;
+    }
+
+    function hit(x, y) {
+      const viewport = scroll.getBoundingClientRect();
+      const target = document.elementFromPoint(viewport.left + x, viewport.top + y);
+
+      return panes.find(pane => target?.closest(`.${pane}`));
+    }
+
+    function testScroll() {
+      scroll.scrollLeft = 0;
+      scroll.scrollTop = 0;
+      const initial = bounds();
+
+      for (const [left, top] of [[450, 180], [1050, 620], [0, 0], [300, 450]]) {
+        scroll.scrollLeft = left;
+        scroll.scrollTop = top;
+        const [corner, labels, ruler, notes] = bounds();
+
+        check(near(corner.x, initial[0].x) && near(corner.y, initial[0].y), 'Corner drifted');
+        check(near(labels.x, initial[1].x) && near(labels.y, initial[1].y - scroll.scrollTop), 'Label alignment failed');
+        check(near(ruler.y, initial[2].y) && near(ruler.x, initial[2].x - scroll.scrollLeft), 'Ruler alignment failed');
+        check(near(notes.x, initial[3].x - scroll.scrollLeft) && near(notes.y, initial[3].y - scroll.scrollTop), 'Grid alignment failed');
+        check(hit(10, 10) === panes[0], 'Corner hit region failed');
+        check(hit(10, 60) === panes[1], 'Label hit region failed');
+        check(hit(160, 10) === panes[2], 'Ruler hit region failed');
+        check(hit(160, 60) === panes[3], 'Note hit region failed');
+      }
+    }
+
+    try {
+      testScroll();
+      const grid = document.querySelector('.grid-panes');
+      const ruler = document.querySelector('.grid-ruler svg');
+      const notes = document.querySelector('.grid-notes');
+
+      // Simulate changing the timeline scale, keeping the gutters unchanged.
+      grid.style.width = '4130px';
+      grid.style.gridTemplateColumns = '130px 4000px';
+      ruler.setAttribute('width', '4000');
+      ruler.setAttribute('viewBox', '130 0 4000 28');
+      notes.setAttribute('width', '4000');
+      notes.setAttribute('viewBox', '130 28 4000 1200');
+      testScroll();
+
+      result.textContent = 'PASS: four scroll positions, both axes, hit regions, and changed timeline width.';
+      result.dataset.status = 'pass';
+    } catch (error) {
+      result.textContent = `FAIL: ${error.message}`;
+      result.dataset.status = 'fail';
+      throw error;
+    }
+  </script>
+</body>
+</html>

@@ -8,6 +8,7 @@ export interface ViewportOptions {
   // Linear editors supply pixels per tick; scores use their rendered marker.
   scale: number;
   origin?: number;
+  pinnedLeft?: number;
   markerTick: number | null;
   markerSelector?: string;
   fallbackSelector?: string;
@@ -108,7 +109,9 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       const marker = markerPosition();
 
       if (marker !== null) {
-        node.scrollLeft = followScroll(marker.x, node.scrollLeft, node.clientWidth, maxScroll);
+        node.scrollLeft = followScroll(
+          marker.x, node.scrollLeft, node.clientWidth, maxScroll, options.pinnedLeft
+        );
 
         if (options.vertical && marker.y !== undefined) {
           node.scrollTop = followScroll(
@@ -130,6 +133,12 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       frame = requestAnimationFrame(flush);
   }
 
+  function horizontalCenter(): number {
+    const inset = Math.min(node.clientWidth, options.pinnedLeft ?? 0);
+
+    return inset + (node.clientWidth - inset) / 2;
+  }
+
   function changeZoom(zoom: number, pointerX: number, pointerY = node.clientHeight / 2) {
     if (zoom === options.zoom)
       return;
@@ -149,7 +158,8 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       return;
 
     const bounds = node.getBoundingClientRect();
-    const pointerX = Math.max(0, Math.min(node.clientWidth, event.clientX - bounds.left - node.clientLeft));
+    const inset = Math.min(node.clientWidth, options.pinnedLeft ?? 0);
+    const pointerX = Math.max(inset, Math.min(node.clientWidth, event.clientX - bounds.left - node.clientLeft));
     const zoom = stepZoom(options.zoom, -event.deltaY, options.minimum);
 
     const pointerY = Math.max(0, Math.min(node.clientHeight, event.clientY - bounds.top - node.clientTop));
@@ -179,7 +189,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       ? DEFAULT_ZOOM
       : stepZoom(options.zoom, plus ? 1 : -1, options.minimum);
 
-    changeZoom(zoom, node.clientWidth / 2);
+    changeZoom(zoom, horizontalCenter());
   }
 
   function scrolled() {
@@ -245,7 +255,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       }
 
       if (next.scale !== options.scale && !anchor && !rewind)
-        rememberAnchor(node.clientWidth / 2, lastScrollLeft, node.clientHeight / 2, lastScrollTop);
+        rememberAnchor(horizontalCenter(), lastScrollLeft, node.clientHeight / 2, lastScrollTop);
 
       // A score page can be replaced while its marker is still at the same tick.
       if (next.fallbackSelector !== options.fallbackSelector && next.markerTick !== null)

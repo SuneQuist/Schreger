@@ -1,16 +1,3 @@
-<!--
-Im lazy so this is written with AI (fixed up some small issuges but that's about it).
-And designed by myself.
-
-Reasons: 
-1. Lazyness.
-2. I can well and easily code this myself (it would have taken about 3 days then).
-3. I did read all the code yes (though quickly), and it is entirely understandable (not saying optimal or safe).
-4. It is a client side application, so security is of the least concern, hence
-    why it doesn't matter as much if AI has written it or not.
-    And yes I would recode it entirely from scracth (myself), if I decide to add accounts at some point.
--->
-
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { AudioEngine } from './audio/engine';
@@ -41,6 +28,7 @@ Reasons:
     type Pattern,
     type EditorLayout
   } from './core/project';
+  import demoXml from '../examples/import-demo.musicxml?raw';
   import { loadLocal, saveLocal, downloadProject } from './storage/projects';
   import GridEditor from './editors/GridEditor.svelte';
   import ScoreEditor from './editors/score/ScoreEditor.svelte';
@@ -50,7 +38,7 @@ Reasons:
   import { barsForDuration, fitArrangement, formatDuration, parseDuration, trackEditorBars } from './core/duration';
   import ZoomControls from './components/ZoomControls.svelte';
   import {
-    MIN_EDITOR_ZOOM, transportShortcut, workspaceShortcut
+    MIN_EDITOR_ZOOM, MIN_SCORE_ZOOM, workspaceShortcut
   } from './core/timeline';
   import { TempoMap, setTempoAt } from './core/tempo';
   import { exportMidi } from './export/midi';
@@ -80,6 +68,7 @@ Reasons:
   import ScoreImport from './components/ScoreImport.svelte';
   import CommandReference from './components/CommandReference.svelte';
   import { attachFileDrop } from './ui/file-drop';
+  import { attachTransportKeys } from './ui/transport-keys';
   import { selectScoreFile } from './import/score-file';
   import type { ScorePlacement } from './core/import/placement';
 
@@ -588,6 +577,10 @@ Reasons:
 
   function zoomEditor(zoom: number) {
     changePreferences({ ...preferences, zoom });
+  }
+
+  function zoomScore(scoreZoom: number) {
+    changePreferences({ ...preferences, scoreZoom });
   }
 
   async function refreshBackups() {
@@ -1187,6 +1180,20 @@ Reasons:
     onFiles: receiveDroppedScore
   }));
 
+  // A focused section, note control or toolbar button must not consume Space.
+  onMount(() => attachTransportKeys(window, {
+    isBlocked: () => scoreImportOpen || commandReferenceOpen ||
+      Boolean(document.querySelector('dialog[open]')),
+    onToggle: () => {
+      if (playing) {
+        pause();
+      } else if (!transportLocked) {
+        void play();
+      }
+    },
+    onReset: stop
+  }));
+
   function keyboard(event: KeyboardEvent) {
     if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen)
       return;
@@ -1196,30 +1203,6 @@ Reasons:
 
     if (editingText)
       return;
-
-    const transport = transportShortcut(
-      event.code,
-      event.ctrlKey || event.metaKey,
-      Boolean(editingText),
-      Boolean(target?.closest('button, input'))
-    );
-
-    if (transport) {
-      event.preventDefault();
-
-      if (event.repeat)
-        return;
-
-      if (transport === 'reset') {
-        stop();
-      } else if (playing) {
-        pause();
-      } else if (!starting) {
-        void play();
-      }
-
-      return;
-    }
 
     if (!(event.ctrlKey || event.metaKey))
       return;
@@ -1286,7 +1269,7 @@ Reasons:
 
 <div class="studio">
   <header class="topbar">
-    <div class="brand" title="Schreger · v0.16.3">Schreger</div>
+    <div class="brand" title="Schreger · v0.16.5">Schreger</div>
 
     <input
       class="project-name"
@@ -1639,8 +1622,13 @@ Reasons:
           </div>
 
           <div class="editor-zoom">
-            <ZoomControls label="editor" zoom={preferences.zoom}
-              minimum={MIN_EDITOR_ZOOM} onZoom={zoomEditor} />
+            {#if editorMode === 'score'}
+              <ZoomControls label="scoresheet" zoom={preferences.scoreZoom}
+                minimum={MIN_SCORE_ZOOM} onZoom={zoomScore} fitPage={true} />
+            {:else}
+              <ZoomControls label="editor" zoom={preferences.zoom}
+                minimum={MIN_EDITOR_ZOOM} onZoom={zoomEditor} />
+            {/if}
           </div>
         </div>
 
@@ -1669,8 +1657,8 @@ Reasons:
         {:else}
           {#key selected.id + patchId(selected.instrument)}
             <ScoreEditor
-              zoom={preferences.zoom}
-              onZoom={zoomEditor}
+              zoom={preferences.scoreZoom}
+              onZoom={zoomScore}
               resetVersion={rewindVersion}
               track={selected}
               projectName={project.name}
@@ -1714,7 +1702,7 @@ Reasons:
       <span aria-hidden="true">·</span>
       <button
         class="quiet demo"
-        onclick={() => void replace(demoProject(presets))}
+        onclick={async () => void replace(await demoProject(demoXml, presets))}
         disabled={busy || catalogLoading}
       >
         Load demo

@@ -1363,7 +1363,7 @@ test('the copy threshold does not delete deliberate short notes or ordinary edit
 test('view preferences reject invalid values and clamp zoom and widths', () => {
   assert.deepEqual(normalizePreferences(null), DEFAULT_PREFERENCES);
   assert.deepEqual(normalizePreferences({ theme: 'bad', zoom: 900, tracksWidth: -10, soundWidth: NaN }), {
-    theme: 'dark', zoom: 400, arrangementZoom: 100, tracksWidth: 160, soundWidth: 236
+    theme: 'dark', zoom: 400, scoreZoom: 100, arrangementZoom: 100, tracksWidth: 160, soundWidth: 236
   });
   assert.equal(normalizePreferences({ theme: 'system', zoom: 50 }).theme, 'system');
 });

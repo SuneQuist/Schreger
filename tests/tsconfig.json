@@ -53,6 +53,8 @@
     "../src/import/score-file.ts",
     "../src/ui/file-drop.ts",
     "../src/core/note-geometry.ts",
-    "../src/ui/commands.ts"
+    "../src/ui/commands.ts",
+    "../src/ui/transport-keys.ts",
+    "../src/audio/gain.ts"
   ]
 }

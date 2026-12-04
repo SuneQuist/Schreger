@@ -7,7 +7,7 @@
     resolveSelectedNoteEdits, toggleNote
   } from '../core/composition';
   import { findNoteHit, noteGrips, type NoteHit, type NoteTarget } from '../core/note-geometry';
-  import { MIN_EDITOR_ZOOM, visibleGridTicks } from '../core/timeline';
+  import { gridRegion, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks } from '../core/timeline';
   import { timelineViewport } from '../ui/timeline-viewport';
 
   let {
@@ -183,7 +183,9 @@
       // Keep the transport marker reachable when switching instrument layouts.
       const markerX = LABEL_WIDTH + (playhead ?? 0) * pixelsPerTick;
 
-      scroll.scrollLeft = Math.max(0, markerX - scroll.clientWidth / 2);
+      const visibleWidth = Math.max(0, scroll.clientWidth - LABEL_WIDTH);
+
+      scroll.scrollLeft = Math.max(0, markerX - LABEL_WIDTH - visibleWidth / 2);
     });
   });
 
@@ -201,20 +203,34 @@
   });
 
   function coords(event: PointerEvent) {
-    const bounds = grid.getBoundingClientRect();
+    const bounds = scroll.getBoundingClientRect();
 
+    // All four panes share one content coordinate system. The fixed chrome
+    // stays in viewport space, but clicks still resolve to musical positions.
     return {
-      x: (event.clientX - bounds.left) * width / bounds.width,
-      y: (event.clientY - bounds.top) * height / bounds.height
+      x: event.clientX - bounds.left - scroll.clientLeft + scroll.scrollLeft,
+      y: event.clientY - bounds.top - scroll.clientTop + scroll.scrollTop
     };
+  }
+
+  function visibleRegion(x: number, y: number) {
+    return gridRegion(x, y, scroll.scrollLeft, scroll.scrollTop, LABEL_WIDTH, HEADER_HEIGHT);
+  }
+
+  function syncScroll(event: Event & { currentTarget: HTMLDivElement }) {
+    scrollLeft = event.currentTarget.scrollLeft;
   }
 
   const snap = (ticks: number) => Math.floor(ticks / step + 1e-8) * step;
 
   function boxPoint(point: Point): Point {
+    const bottom = Math.max(HEADER_HEIGHT, height - 0.001);
+    const visibleLeft = Math.min(width, scroll.scrollLeft + LABEL_WIDTH);
+    const visibleTop = Math.min(bottom, scroll.scrollTop + HEADER_HEIGHT);
+
     return {
-      x: clamp(point.x, LABEL_WIDTH, width),
-      y: clamp(point.y, HEADER_HEIGHT, Math.max(HEADER_HEIGHT, height - 0.001))
+      x: clamp(point.x, visibleLeft, width),
+      y: clamp(point.y, visibleTop, bottom)
     };
   }
 
@@ -292,7 +308,7 @@
   });
 
   function hitTarget(x: number, y: number): NoteHit | null {
-    if (x < LABEL_WIDTH || y < HEADER_HEIGHT || y >= height)
+    if (visibleRegion(x, y) !== 'notes' || y >= height)
       return null;
 
     const rowIndex = Math.floor((y - HEADER_HEIGHT) / ROW_HEIGHT);
@@ -305,10 +321,11 @@
       return;
 
     const { x, y } = coords(event);
-    const wantsSeek = event.ctrlKey || event.metaKey || y < HEADER_HEIGHT;
+    const region = visibleRegion(x, y);
+    const wantsSeek = event.ctrlKey || event.metaKey || region === 'ruler';
 
     // Seeking is a transport operation, even when note editing is locked.
-    if (event.button === 0 && x >= LABEL_WIDTH && wantsSeek) {
+    if (event.button === 0 && (region === 'notes' || region === 'ruler') && wantsSeek) {
       event.preventDefault();
       grid.focus({ preventScroll: true });
 
@@ -323,7 +340,7 @@
       return;
     }
 
-    if (disabled)
+    if (disabled || region === 'corner' || region === 'ruler')
       return;
 
     const rowIndex = Math.floor((y - HEADER_HEIGHT) / ROW_HEIGHT);
@@ -331,11 +348,14 @@
     if (rowIndex < 0 || rowIndex >= rows.length)
       return;
 
-    if (x < LABEL_WIDTH) {
+    if (region === 'label') {
       const note = noteOnRow(rows[rowIndex], fret);
 
-      if (note && event.button === 0)
+      if (note && event.button === 0) {
+        event.preventDefault();
+        grid.focus({ preventScroll: true });
         onPreview(note.key, velocity);
+      }
 
       return;
     }
@@ -445,9 +465,10 @@
     if (disabled)
       return;
 
-    const { x, y } = coords(event);
+    const point = coords(event);
 
     if (!gesture) {
+      const { x, y } = point;
       const target = hitTarget(x, y);
 
       if (target?.id !== hovered?.id || target?.region !== hovered?.region)
@@ -461,6 +482,9 @@
 
     const activeGesture = gesture;
     const note = activeGesture.original;
+
+    // Do not drag a note into the invisible area behind a pinned label.
+    const { x, y } = boxPoint(point);
     const pointerTick = (x - LABEL_WIDTH) / pixelsPerTick;
 
     // Snap the displacement rather than the absolute endpoint. Off-grid
@@ -598,15 +622,14 @@
     const cursorTop = HEADER_HEIGHT + keyboardRow * ROW_HEIGHT;
     const cursorWidth = step * pixelsPerTick;
 
-    if (cursorLeft < scroll.scrollLeft)
-      scroll.scrollLeft = cursorLeft;
-    else if (cursorLeft + cursorWidth > scroll.scrollLeft + scroll.clientWidth)
-      scroll.scrollLeft = cursorLeft + cursorWidth - scroll.clientWidth;
-
-    if (cursorTop < scroll.scrollTop)
-      scroll.scrollTop = cursorTop;
-    else if (cursorTop + ROW_HEIGHT > scroll.scrollTop + scroll.clientHeight)
-      scroll.scrollTop = cursorTop + ROW_HEIGHT - scroll.clientHeight;
+    scroll.scrollLeft = revealRangeScroll(
+      cursorLeft, cursorWidth, scroll.scrollLeft, scroll.clientWidth,
+      LABEL_WIDTH, scroll.scrollWidth - scroll.clientWidth
+    );
+    scroll.scrollTop = revealRangeScroll(
+      cursorTop, ROW_HEIGHT, scroll.scrollTop, scroll.clientHeight,
+      HEADER_HEIGHT, scroll.scrollHeight - scroll.clientHeight
+    );
   }
 
   function activateCursor(additive: boolean) {
@@ -794,192 +817,255 @@
     onZoom,
     scale: pixelsPerTick,
     origin: LABEL_WIDTH,
+    pinnedLeft: LABEL_WIDTH,
     markerTick: playhead,
     resetVersion
   }}
-  onscroll={(event) => scrollLeft = event.currentTarget.scrollLeft}
+  onscroll={syncScroll}
 >
-  <svg
-    bind:this={grid}
-    width={width}
-    height={height}
-    viewBox={`0 0 ${width} ${height}`}
-    role="application"
-    aria-label="Note editor. Drag either edge to resize; selected edits trim intersecting notes. Arrow keys move the cursor, Enter adds or selects, Shift Enter toggles selection, Control Enter seeks, Delete removes selected notes."
-    onfocus={() => keyboardFocused = true}
-    onblur={() => keyboardFocused = false}
-    tabindex="0"
-    style:cursor={cursor}
-    onpointerdown={down}
-    onpointermove={move}
-    onpointerleave={() => hovered = null}
-    onpointerup={up}
-    onpointercancel={cancel}
-    onlostpointercapture={cancel}
-    oncontextmenu={(event) => event.preventDefault()}
-    onkeydown={keydown}
+  <div
+    class="grid-panes"
+    style:grid-template-columns={`${LABEL_WIDTH}px ${width - LABEL_WIDTH}px`}
+    style:grid-template-rows={`${HEADER_HEIGHT}px ${height - HEADER_HEIGHT}px`}
+    style:width={`${width}px`}
+    style:height={`${height}px`}
   >
-    <rect width={width} height={height} fill="var(--grid-bg)"></rect>
+    <!-- Native sticky HTML panes keep their own axes fixed during browser scrolling.
+         No scroll-driven translations or animation frames are needed for the chrome. -->
+    <div class="grid-corner" aria-hidden="true"></div>
 
-    {#each rows as row, index}
-      {@const sharp = row.label.includes('♯') && !track.instrument.isDrum && !stringGrid}
-
-      <rect
-        x={LABEL_WIDTH}
-        y={HEADER_HEIGHT + index * ROW_HEIGHT}
+    <div class="grid-ruler">
+      <svg
         width={width - LABEL_WIDTH}
-        height={ROW_HEIGHT}
-        fill={sharp ? 'var(--grid-sharp)' : index % 2 ? 'var(--grid-alternate)' : 'var(--grid-row)'}
-      ></rect>
+        height={HEADER_HEIGHT}
+        viewBox={`${LABEL_WIDTH} 0 ${width - LABEL_WIDTH} ${HEADER_HEIGHT}`}
+        aria-label="Bar ruler. Click to seek."
+        role="application"
+        onpointerdown={down}
+        oncontextmenu={(event) => event.preventDefault()}
+      >
+        <rect x={LABEL_WIDTH} width={width - LABEL_WIDTH} height={HEADER_HEIGHT} fill="var(--grid-header)"></rect>
 
-      <rect
-        x="0"
-        y={HEADER_HEIGHT + index * ROW_HEIGHT}
+        {#each barLines as barStart (barStart)}
+          <text
+            x={LABEL_WIDTH + barStart * pixelsPerTick + 7}
+            y="18"
+            fill="var(--grid-header-text)"
+            font-size="11"
+          >
+            {Math.floor(barStart / measureTicks) + 1}
+          </text>
+        {/each}
+
+        {#if playhead !== null}
+          <line
+            x1={LABEL_WIDTH + clamp(playhead, 0, totalTicks) * pixelsPerTick}
+            x2={LABEL_WIDTH + clamp(playhead, 0, totalTicks) * pixelsPerTick}
+            y1="0"
+            y2={HEADER_HEIGHT}
+            stroke="var(--marker)"
+            stroke-width="2"
+          ></line>
+        {/if}
+      </svg>
+    </div>
+
+    <div class="grid-labels">
+      <svg
         width={LABEL_WIDTH}
-        height={ROW_HEIGHT}
-        fill={layout === 'keyboard'
-          ? sharp ? 'var(--key-dark)' : 'var(--key-light)'
-          : layout === 'mallet' ? 'var(--mallet-key)' : 'var(--row-label)'}
-      ></rect>
-
-      <text
-        x="8"
-        y={HEADER_HEIGHT + index * ROW_HEIGHT + 16}
-        fill={layout === 'keyboard'
-          ? sharp ? 'var(--key-dark-text)' : 'var(--key-text)'
-          : 'var(--row-text)'}
-        font-size="11"
+        height={height - HEADER_HEIGHT}
+        viewBox={`0 ${HEADER_HEIGHT} ${LABEL_WIDTH} ${height - HEADER_HEIGHT}`}
+        aria-label="Instrument labels. Click to preview a sound."
+        role="application"
+        onpointerdown={down}
+        oncontextmenu={(event) => event.preventDefault()}
       >
-        {row.label}
-      </text>
+        <rect y={HEADER_HEIGHT} width={LABEL_WIDTH} height={height - HEADER_HEIGHT} fill="var(--grid-bg)"></rect>
 
-      <line
-        x1="0"
-        x2={width}
-        y1={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
-        y2={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
-        stroke="var(--grid-divider)"
-      ></line>
-    {/each}
+        {#each rows as row, index}
+          {@const sharp = row.label.includes('♯') && !track.instrument.isDrum && !stringGrid}
 
-    {#each gridLines as tickPosition (tickPosition)}
-      <line
-        x1={LABEL_WIDTH + tickPosition * pixelsPerTick}
-        x2={LABEL_WIDTH + tickPosition * pixelsPerTick}
-        y1={HEADER_HEIGHT}
-        y2={height}
-        stroke={tickPosition % measureTicks === 0 ? 'var(--grid-measure)' : tickPosition % PPQ === 0 ? 'var(--grid-beat)' : 'var(--grid-subdivision)'}
-      ></line>
-    {/each}
+          <rect
+            x="0"
+            y={HEADER_HEIGHT + index * ROW_HEIGHT}
+            width={LABEL_WIDTH}
+            height={ROW_HEIGHT}
+            fill={layout === 'keyboard'
+              ? sharp ? 'var(--key-dark)' : 'var(--key-light)'
+              : layout === 'mallet' ? 'var(--mallet-key)' : 'var(--row-label)'}
+          ></rect>
 
-    <rect width={width} height={HEADER_HEIGHT} fill="var(--grid-header)"></rect>
+          <text
+            x="8"
+            y={HEADER_HEIGHT + index * ROW_HEIGHT + 16}
+            fill={layout === 'keyboard'
+              ? sharp ? 'var(--key-dark-text)' : 'var(--key-text)'
+              : 'var(--row-text)'}
+            font-size="11"
+          >
+            {row.label}
+          </text>
 
-    {#each barLines as barStart (barStart)}
-      <text
-        x={LABEL_WIDTH + barStart * pixelsPerTick + 7}
-        y="18"
-        fill="var(--grid-header-text)"
-        font-size="11"
-      >
-        {Math.floor(barStart / measureTicks) + 1}
-      </text>
-    {/each}
+          <line x1="0" x2={LABEL_WIDTH}
+            y1={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
+            y2={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
+            stroke="var(--grid-divider)"></line>
+        {/each}
 
-    {#each displayed as note (note.id)}
-      {@const rowIndex = rowForNote(rows, note)}
+        <line x1={LABEL_WIDTH} x2={LABEL_WIDTH} y1={HEADER_HEIGHT} y2={height}
+          stroke="var(--grid-divider)"></line>
+      </svg>
+    </div>
 
-      {#if rowIndex >= 0}
+    <svg
+      bind:this={grid}
+      class="grid-notes"
+      width={width - LABEL_WIDTH}
+      height={height - HEADER_HEIGHT}
+      viewBox={`${LABEL_WIDTH} ${HEADER_HEIGHT} ${width - LABEL_WIDTH} ${height - HEADER_HEIGHT}`}
+      role="application"
+      aria-label="Note editor. Drag either edge to resize; selected edits trim intersecting notes. Arrow keys move the cursor, Enter adds or selects, Shift Enter toggles selection, Control Enter seeks, Delete removes selected notes."
+      onfocus={() => keyboardFocused = true}
+      onblur={() => keyboardFocused = false}
+      tabindex="0"
+      style:cursor={cursor}
+      onpointerdown={down}
+      onpointermove={move}
+      onpointerleave={() => hovered = null}
+      onpointerup={up}
+      onpointercancel={cancel}
+      onlostpointercapture={cancel}
+      oncontextmenu={(event) => event.preventDefault()}
+      onkeydown={keydown}
+    >
+      <rect x={LABEL_WIDTH} y={HEADER_HEIGHT} width={width - LABEL_WIDTH} height={height - HEADER_HEIGHT} fill="var(--grid-bg)"></rect>
+
+      {#each rows as row, index}
+        {@const sharp = row.label.includes('♯') && !track.instrument.isDrum && !stringGrid}
+
         <rect
-          x={noteLeft(note)}
-          y={HEADER_HEIGHT + rowIndex * ROW_HEIGHT + 3}
-          width={noteWidth(note)}
-          height={ROW_HEIGHT - 6}
-          rx="3"
-          fill={selectedIds.has(note.id) ? 'var(--note-selected)' : 'var(--note-fill)'}
-          opacity={.5 + note.velocity / 254}
-          stroke={selectedIds.has(note.id) ? 'var(--note-outline)' : 'none'}
+          x={LABEL_WIDTH}
+          y={HEADER_HEIGHT + index * ROW_HEIGHT}
+          width={width - LABEL_WIDTH}
+          height={ROW_HEIGHT}
+          fill={sharp ? 'var(--grid-sharp)' : index % 2 ? 'var(--grid-alternate)' : 'var(--grid-row)'}
         ></rect>
 
-        {#if note.duration * pixelsPerTick > 19}
-          <text
-            x={LABEL_WIDTH + note.start * pixelsPerTick + 5}
-            y={HEADER_HEIGHT + rowIndex * ROW_HEIGHT + 16}
-            fill="var(--note-text)"
-            font-size="10"
-          >
-            {tileText(note, rowIndex)}
-          </text>
-        {/if}
-      {/if}
-    {/each}
+        <line
+          x1={LABEL_WIDTH}
+          x2={width}
+          y1={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
+          y2={HEADER_HEIGHT + (index + 1) * ROW_HEIGHT}
+          stroke="var(--grid-divider)"
+        ></line>
+      {/each}
 
-    <!-- Grips are drawn above every note body, matching the hit-test order. -->
-    {#each displayed as note (note.id)}
-      {@const rowIndex = rowForNote(rows, note)}
-      {@const selected = selectedIds.has(note.id)}
+      {#each gridLines as tickPosition (tickPosition)}
+        <line
+          x1={LABEL_WIDTH + tickPosition * pixelsPerTick}
+          x2={LABEL_WIDTH + tickPosition * pixelsPerTick}
+          y1={HEADER_HEIGHT}
+          y2={height}
+          stroke={tickPosition % measureTicks === 0 ? 'var(--grid-measure)' : tickPosition % PPQ === 0 ? 'var(--grid-beat)' : 'var(--grid-subdivision)'}
+        ></line>
+      {/each}
 
-      {#if rowIndex >= 0 && (selected || hovered?.id === note.id)}
-        {@const grips = noteGrips(noteLeft(note), noteWidth(note), selected)}
+      {#each displayed as note (note.id)}
+        {@const rowIndex = rowForNote(rows, note)}
 
-        {#each [grips.start, grips.end] as grip, index}
-          {@const left = Math.max(LABEL_WIDTH, grip.left)}
-          {@const right = Math.min(width, grip.left + grip.width)}
+        {#if rowIndex >= 0}
+          <rect
+            x={noteLeft(note)}
+            y={HEADER_HEIGHT + rowIndex * ROW_HEIGHT + 3}
+            width={noteWidth(note)}
+            height={ROW_HEIGHT - 6}
+            rx="3"
+            fill={selectedIds.has(note.id) ? 'var(--note-selected)' : 'var(--note-fill)'}
+            opacity={.5 + note.velocity / 254}
+            stroke={selectedIds.has(note.id) ? 'var(--note-outline)' : 'none'}
+          ></rect>
 
-          {#if right > left}
-            <rect
-              x={left}
-              y={HEADER_HEIGHT + rowIndex * ROW_HEIGHT + 5}
-              width={right - left}
-              height={ROW_HEIGHT - 10}
-              rx="2"
-              fill="var(--note-outline)"
-              fill-opacity={hovered?.id === note.id && hovered.region === (index === 0 ? 'start' : 'end') ? 0.9 : 0.42}
-              pointer-events="none"
-            ></rect>
+          {#if note.duration * pixelsPerTick > 19}
+            <text
+              x={LABEL_WIDTH + note.start * pixelsPerTick + 5}
+              y={HEADER_HEIGHT + rowIndex * ROW_HEIGHT + 16}
+              fill="var(--note-text)"
+              font-size="10"
+            >
+              {tileText(note, rowIndex)}
+            </text>
           {/if}
-        {/each}
+        {/if}
+      {/each}
+
+      <!-- Grips are drawn above every note body, matching the hit-test order. -->
+      {#each displayed as note (note.id)}
+        {@const rowIndex = rowForNote(rows, note)}
+        {@const selected = selectedIds.has(note.id)}
+
+        {#if rowIndex >= 0 && (selected || hovered?.id === note.id)}
+          {@const grips = noteGrips(noteLeft(note), noteWidth(note), selected)}
+
+          {#each [grips.start, grips.end] as grip, index}
+            {@const left = Math.max(LABEL_WIDTH, grip.left)}
+            {@const right = Math.min(width, grip.left + grip.width)}
+
+            {#if right > left}
+              <rect
+                x={left}
+                y={HEADER_HEIGHT + rowIndex * ROW_HEIGHT + 5}
+                width={right - left}
+                height={ROW_HEIGHT - 10}
+                rx="2"
+                fill="var(--note-outline)"
+                fill-opacity={hovered?.id === note.id && hovered.region === (index === 0 ? 'start' : 'end') ? 0.9 : 0.42}
+                pointer-events="none"
+              ></rect>
+            {/if}
+          {/each}
+        {/if}
+      {/each}
+
+      {#if selectionBox}
+        <rect
+          x={selectionBox.x}
+          y={selectionBox.y}
+          width={selectionBox.width}
+          height={selectionBox.height}
+          fill="var(--selection-fill)"
+          fill-opacity="0.16"
+          stroke="var(--selection-stroke)"
+          stroke-dasharray="4 3"
+          pointer-events="none"
+        ></rect>
       {/if}
-    {/each}
 
-    {#if selectionBox}
-      <rect
-        x={selectionBox.x}
-        y={selectionBox.y}
-        width={selectionBox.width}
-        height={selectionBox.height}
-        fill="var(--selection-fill)"
-        fill-opacity="0.16"
-        stroke="var(--selection-stroke)"
-        stroke-dasharray="4 3"
-        pointer-events="none"
-      ></rect>
-    {/if}
+      {#if keyboardFocused}
+        <rect
+          x={LABEL_WIDTH + keyboardTick * pixelsPerTick}
+          y={HEADER_HEIGHT + keyboardRow * ROW_HEIGHT + 1}
+          width={Math.max(3, step * pixelsPerTick)}
+          height={ROW_HEIGHT - 2}
+          fill="none"
+          stroke="var(--cursor)"
+          stroke-width="2"
+          stroke-dasharray="3 3"
+          pointer-events="none"
+        ></rect>
+      {/if}
 
-    {#if keyboardFocused}
-      <rect
-        x={LABEL_WIDTH + keyboardTick * pixelsPerTick}
-        y={HEADER_HEIGHT + keyboardRow * ROW_HEIGHT + 1}
-        width={Math.max(3, step * pixelsPerTick)}
-        height={ROW_HEIGHT - 2}
-        fill="none"
-        stroke="var(--cursor)"
-        stroke-width="2"
-        stroke-dasharray="3 3"
-        pointer-events="none"
-      ></rect>
-    {/if}
-
-    {#if playhead !== null}
-      <line
-        x1={LABEL_WIDTH + clamp(playhead, 0, totalTicks) * pixelsPerTick}
-        x2={LABEL_WIDTH + clamp(playhead, 0, totalTicks) * pixelsPerTick}
-        y1="0"
-        y2={height}
-        stroke="var(--marker)"
-        stroke-width="2"
-      ></line>
-    {/if}
-  </svg>
+      {#if playhead !== null}
+        <line
+          x1={LABEL_WIDTH + clamp(playhead, 0, totalTicks) * pixelsPerTick}
+          x2={LABEL_WIDTH + clamp(playhead, 0, totalTicks) * pixelsPerTick}
+          y1={HEADER_HEIGHT}
+          y2={height}
+          stroke="var(--marker)"
+          stroke-width="2"
+        ></line>
+      {/if}
+    </svg>
+  </div>
 </div>
 
 {#if keyboardFocused}

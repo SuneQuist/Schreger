@@ -9,8 +9,11 @@
   } from '../../core/notation/pitch';
   import ScoreMeasure from './ScoreMeasure.svelte';
   import { toggleNote } from '../../core/composition';
-  import { MIN_EDITOR_ZOOM } from '../../core/timeline';
-  import { paginateScore, pageForMeasure, PAPER_WIDTH, PAPER_HEIGHT } from '../../core/notation/page';
+  import { MIN_SCORE_ZOOM } from '../../core/timeline';
+  import {
+    fitPaperScale, paginateScore, pageForMeasure, PAPER_WIDTH, PAPER_HEIGHT,
+    PAPER_VIEW_PADDING, PAPER_MARGIN, PAPER_HEADER, PAPER_FOOTER, SYSTEM_GAP, MEASURE_GAP
+  } from '../../core/notation/page';
   import { timelineViewport } from '../../ui/timeline-viewport';
 
   let { zoom = 100, onZoom, resetVersion, track, projectName, totalTicks, measureTicks, meter, signature, playhead, disabled, seekDisabled,
@@ -55,6 +58,10 @@
   let drums = $derived(track.instrument.isDrum ? rowsFor(track.instrument, track.notes) : []);
   let currentPage = $derived(pages[page]);
   let scroll: HTMLDivElement;
+  let viewportWidth = $state(0);
+  let viewportHeight = $state(0);
+
+  let paperScale = $derived(fitPaperScale(viewportWidth, viewportHeight) * zoom / 100);
 
   $effect(() => {
     if (page >= pageCount)
@@ -269,13 +276,16 @@
 <div
   class="score-scroll paper-scroll"
   bind:this={scroll}
+  bind:offsetWidth={viewportWidth}
+  bind:offsetHeight={viewportHeight}
+  style:padding={`${PAPER_VIEW_PADDING}px`}
   role="group"
   aria-label="Score measures"
   use:timelineViewport={{
     zoom,
-    minimum: MIN_EDITOR_ZOOM,
+    minimum: MIN_SCORE_ZOOM,
     onZoom,
-    scale: zoom / 100,
+    scale: paperScale,
     markerTick: playhead,
     markerSelector: '.score-playhead',
     fallbackSelector: markerMeasure === null ? undefined : `[data-measure-index="${markerMeasure}"]`,
@@ -284,14 +294,15 @@
 >
   {#if currentPage}
     <article class="score-paper" style:width={`${PAPER_WIDTH}px`} style:height={`${PAPER_HEIGHT}px`}
-      style:zoom={`${zoom}%`} aria-label={`A4 score page ${page + 1}`}>
-      <header class="paper-heading">
+      style:padding={`${PAPER_MARGIN}px`}
+      style:zoom={`${paperScale * 100}%`} aria-label={`A4 score page ${page + 1}`}>
+      <header class="paper-heading" style:flex-basis={`${PAPER_HEADER}px`}>
         <h2>{projectName}</h2>
         <p>{track.name} · {track.instrument.name} · {meter.join('/')}</p>
       </header>
-      <div class="paper-systems">
+      <div class="paper-systems" style:gap={`${SYSTEM_GAP}px`}>
         {#each currentPage.systems as system (system.measures[0].measure.index)}
-          <div class="paper-system" style:height={`${system.height}px`}>
+          <div class="paper-system" style:height={`${system.height}px`} style:gap={`${MEASURE_GAP}px`}>
             {#each system.measures as entry (entry.measure.index)}
               <div class="paper-measure" style:width={`${entry.width}px`}>
                 <ScoreMeasure zoom={entry.scale * 100} engraving={entry.engraving} measure={entry.measure} lastMeasure={entry.measure.index === bars - 1}
@@ -302,13 +313,13 @@
           </div>
         {/each}
       </div>
-      <footer class="paper-footer">{page + 1} / {pageCount}</footer>
+      <footer class="paper-footer" style:flex-basis={`${PAPER_FOOTER}px`}>{page + 1} / {pageCount}</footer>
     </article>
   {/if}
 </div>
 
 <div class="editor-help">
-  Click to add · Ctrl-click to seek · Shift-click to multiselect · Drag vertically to change pitch · Right-click or Delete to remove. Ctrl+wheel or +/− to zoom; 0 to reset. Middle-mouse drag to pan the paper.
+  Click to add · Ctrl-click to seek · Shift-click to multiselect · Drag vertically to change pitch · Right-click or Delete to remove. Ctrl+wheel or +/− to zoom; 0 to fit the whole page. Middle-mouse drag to pan the paper.
   {#if track.instrument.isDrum} Choose a drum before placing it; labels show MIDI drum keys.{/if}
   {#if score.roundedCount} {score.roundedCount} notes rounded for display only (1/32 grid). Playback is unchanged.{/if}
 </div>

@@ -548,6 +548,48 @@ svg:focus-visible {
   cursor: crosshair;
 }
 
+/* Separate clipped SVGs in one native scroll container. Sticky HTML grid
+   items move with the compositor, not with reactive scroll coordinates. */
+.grid-panes {
+  display: grid;
+  position: relative;
+  isolation: isolate;
+}
+
+.grid-corner,
+.grid-ruler,
+.grid-labels {
+  position: sticky;
+  overflow: hidden;
+  background: var(--grid-bg);
+}
+
+.grid-corner {
+  grid-area: 1 / 1;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  background: var(--grid-header);
+  border-right: 1px solid var(--grid-divider);
+}
+
+.grid-ruler {
+  grid-area: 1 / 2;
+  top: 0;
+  z-index: 2;
+}
+
+.grid-labels {
+  grid-area: 2 / 1;
+  left: 0;
+  z-index: 2;
+}
+
+.grid-notes {
+  grid-area: 2 / 2;
+  overflow: hidden;
+}
+
 .editor-help {
   color: var(--muted);
   font-size: 11px;
@@ -1607,7 +1649,6 @@ button.tempo-marker {
   box-sizing: border-box;
   width: 794px;
   height: 1123px;
-  padding: 40px;
   margin: 0 auto;
   color: #242424;
   background: #fff;
@@ -1617,16 +1658,16 @@ button.tempo-marker {
 }
 
 .paper-heading {
-  flex: 0 0 74px;
+  flex: 0 0 auto;
   text-align: center;
   overflow: hidden;
 }
 
 .paper-heading h2 {
   font-family: Georgia, serif;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 500;
-  margin: 0 0 8px;
+  margin: 0 0 4px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1643,7 +1684,6 @@ button.tempo-marker {
 .paper-systems {
   display: flex;
   flex-direction: column;
-  gap: 12px;
   flex: 1;
   min-height: 0;
 }
@@ -1652,7 +1692,6 @@ button.tempo-marker {
   display: flex;
   align-items: flex-start;
   flex-shrink: 0;
-  gap: 0;
 }
 
 .paper-measure {
@@ -1665,10 +1704,13 @@ button.tempo-marker {
 }
 
 .score-paper .measure-caption {
-  height: 22px;
-  padding: 2px 0;
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0;
   color: #555;
   font-size: 10px;
+  pointer-events: none;
 }
 
 .score-paper .score-surface {
@@ -1681,7 +1723,7 @@ button.tempo-marker {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 30px;
+  flex: 0 0 auto;
   padding: 0;
   color: #555;
   background: transparent;

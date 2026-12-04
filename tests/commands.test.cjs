@@ -65,9 +65,9 @@ test('filtering does not modify the source catalog', () => {
 
 test('documented transport and arrangement shortcuts agree with their routing functions', () => {
   assert.ok(actions('space').includes('Play or pause'));
-  assert.equal(transportShortcut('Space', false, false, false), 'toggle');
-  assert.equal(transportShortcut('Space', true, false, false), 'reset');
-  assert.equal(transportShortcut('Space', false, true, false), null);
+  assert.equal(transportShortcut('Space', false, false), 'toggle');
+  assert.equal(transportShortcut('Space', true, false), 'reset');
+  assert.equal(transportShortcut('Space', false, true), null);
   assert.equal(workspaceShortcut('ArrowLeft', true, false), 'arrangement');
   assert.equal(workspaceShortcut('ArrowRight', true, false), 'editor');
   assert.equal(arrangementShortcut('c', false, false), 'split');

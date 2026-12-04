@@ -225,8 +225,6 @@
 </script>
 
 <section class="score-measure" data-measure-index={measure.index}>
-  <div class="measure-caption">Measure {measure.index + 1}</div>
-
   <div
     class="score-surface"
     bind:this={surface}
@@ -244,6 +242,10 @@
     oncontextmenu={(event) => event.preventDefault()}
   >
     <div bind:this={host}></div>
+
+    {#if !engraving || engraving.firstInSystem}
+      <span class="measure-caption" aria-hidden="true">{measure.index + 1}</span>
+    {/if}
 
     {#if geometry}
       {#if keyboardFocused}

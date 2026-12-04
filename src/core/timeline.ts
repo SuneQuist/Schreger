@@ -51,6 +51,7 @@ export function visibleGridTicks(
 export const DEFAULT_ZOOM = 100;
 export const MAX_ZOOM = 400;
 export const MIN_EDITOR_ZOOM = 50;
+export const MIN_SCORE_ZOOM = 25;
 export const MIN_ARRANGEMENT_ZOOM = 25;
 
 export function stepZoom(zoom: number, direction: number, minimum: number): number {
@@ -96,19 +97,22 @@ export function followScroll(
   markerX: number,
   scrollLeft: number,
   viewportWidth: number,
-  maxScroll: number
+  maxScroll: number,
+  leadingInset = 0
 ): number {
-  if (viewportWidth <= 0 || !Number.isFinite(markerX))
+  const visibleWidth = viewportWidth - leadingInset;
+
+  if (visibleWidth <= 0 || !Number.isFinite(markerX))
     return scrollLeft;
 
-  const leftMargin = Math.min(24, viewportWidth * 0.1);
-  const rightMargin = Math.min(48, viewportWidth * 0.15);
+  const leftMargin = Math.min(24, visibleWidth * 0.1);
+  const rightMargin = Math.min(48, visibleWidth * 0.15);
   const visibleX = markerX - scrollLeft;
 
-  if (visibleX >= leftMargin && visibleX <= viewportWidth - rightMargin)
+  if (visibleX >= leadingInset + leftMargin && visibleX <= viewportWidth - rightMargin)
     return scrollLeft;
 
-  const target = markerX - viewportWidth * 0.25;
+  const target = markerX - leadingInset - visibleWidth * 0.25;
 
   return Math.max(0, Math.min(maxScroll, target));
 }
@@ -116,8 +120,7 @@ export function followScroll(
 export function transportShortcut(
   code: string,
   command: boolean,
-  editingText: boolean,
-  focusedControl: boolean
+  editingText: boolean
 ): 'reset' | 'toggle' | null {
   if (code !== 'Space' || editingText)
     return null;
@@ -125,7 +128,48 @@ export function transportShortcut(
   if (command)
     return 'reset';
 
-  return focusedControl ? null : 'toggle';
+  return 'toggle';
+}
+
+// Pinned labels and ruler obscure the corresponding content coordinates.
+// Keep hit testing in the original musical coordinate system.
+export function gridRegion(
+  x: number,
+  y: number,
+  scrollLeft: number,
+  scrollTop: number,
+  labelWidth: number,
+  headerHeight: number
+): 'corner' | 'label' | 'ruler' | 'notes' {
+  const overLabels = x < scrollLeft + labelWidth;
+  const overRuler = y < scrollTop + headerHeight;
+
+  if (overRuler)
+    return overLabels ? 'corner' : 'ruler';
+
+  return overLabels ? 'label' : 'notes';
+}
+
+// Reveal a note or keyboard cursor without hiding it under pinned chrome.
+export function revealRangeScroll(
+  start: number,
+  length: number,
+  scroll: number,
+  viewport: number,
+  inset: number,
+  maximum: number
+): number {
+  if (viewport <= inset)
+    return scroll;
+
+  let next = scroll;
+
+  if (start < scroll + inset || length > viewport - inset)
+    next = start - inset;
+  else if (start + length > scroll + viewport)
+    next = start + length - viewport;
+
+  return Math.max(0, Math.min(maximum, next));
 }
 
 export function workspaceShortcut(key: string, command: boolean, editingText: boolean): 'arrangement' | 'editor' | null {

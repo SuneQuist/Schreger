@@ -190,52 +190,45 @@ export function audibleTracks(project: Project): Track[] {
   return project.tracks.filter(track => !track.muted && (!solo || track.solo));
 }
 
-export function demoProject(presets: Patch[]): Project {
-  const findPreset = (program: number, name: string, drum = false) =>
-    presets.find(preset =>
-      !preset.bankId &&
-      preset.program === program &&
-      preset.bankMSB === 0 &&
-      preset.bankLSB === 0 &&
-      preset.isDrum === drum
-    ) ?? (drum ? presets.find(preset => !preset.bankId && preset.isDrum) : undefined)
-      ?? gm(program, name, drum);
+export async function demoProject(
+  xml: string,
+  presets: readonly Patch[]
+): Promise<Project> {
+  const { parseMusicXml } = await import('./import/musicxml');
+  const { importParts } = await import('./import/placement');
+  const { preferredInstrument } = await import('./catalog');
+  const { setTempoAt } = await import('./tempo');
 
+  const score   = parseMusicXml(xml);
   const project = createProject();
 
-  project.name = 'First session';
-  project.bars = 2;
-  project.bpm = 108;
+  project.name = score.title.slice(0, 200);
+  project.timeSignature = score.meter ?? project.timeSignature;
+  project.bars = 1;
+  project.tracks = [];
 
-  const piano = makeTrack(findPreset(0, 'Grand Piano'));
-  const bass = makeTrack(findPreset(33, 'Fingered Bass'));
-  const drums = makeTrack(findPreset(0, 'Standard Kit', true));
-  const chords = [[60, 64, 67], [57, 60, 64], [53, 57, 60], [55, 59, 62]];
+  const assignments = score.parts.map(part => {
+    const fallback = gm(
+      part.program ?? 0,
+      part.name.slice(0, 200),
+      part.percussion
+    );
 
-  chords.forEach((chord, chordIndex) => {
-    const start = chordIndex * 2 * PPQ;
-
-    for (const key of chord)
-      piano.notes.push(makeNote(key, start, PPQ * 1.7, 85));
-  });
-  [36, 33, 41, 43].forEach((key, beatIndex) => {
-    bass.notes.push(makeNote(key, beatIndex * 2 * PPQ, PPQ * .85, 90));
-    bass.notes.push(makeNote(key, beatIndex * 2 * PPQ + PPQ, PPQ * .85, 75));
+    return {
+      part,
+      instrument: preferredInstrument(part, presets, fallback)
+    };
   });
 
-  for (let beatIndex = 0; beatIndex < 8; beatIndex++) {
-    drums.notes.push(makeNote(beatIndex % 2 ? 38 : 36, beatIndex * PPQ, PPQ / 4, 95));
+  let demo = importParts(project, assignments, 0).project;
+  const end = songTicks(demo);
 
-    for (let subdivision = 0; subdivision < 2; subdivision++)
-      drums.notes.push(makeNote(42, beatIndex * PPQ + subdivision * PPQ / 2, PPQ / 8, subdivision ? 62 : 80));
+  for (const change of score.tempos) {
+    if (change.tick < end)
+      demo = setTempoAt(demo, change.tick, change.bpm);
   }
 
-  bass.sound.volume = 70;
-  drums.sound.volume = 65;
-  piano.sound.reverb = 25;
-  project.tracks = [piano, bass, drums];
-
-  return project;
+  return demo;
 }
 
 // Validate imported data before it can enter the engine. No runtime synth IDs are persisted.

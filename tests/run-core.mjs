@@ -9,7 +9,7 @@ import typescript from 'typescript';
 const require = createRequire(import.meta.url);
 const compiler = require.resolve('typescript/bin/tsc');
 const config = fileURLToPath(new URL('./tsconfig.json', import.meta.url));
-const testFiles = ['core.test.cjs', 'import.test.cjs', 'catalog.test.cjs', 'viewport.test.cjs', 'arrangement.test.cjs', 'duration.test.cjs', 'branding.test.cjs', 'file-drop.test.cjs', 'note-edit.test.cjs', 'commands.test.cjs'].map(file =>
+const testFiles = ['core.test.cjs', 'import.test.cjs', 'catalog.test.cjs', 'viewport.test.cjs', 'arrangement.test.cjs', 'duration.test.cjs', 'branding.test.cjs', 'file-drop.test.cjs', 'note-edit.test.cjs', 'commands.test.cjs', 'navigation.test.cjs'].map(file =>
   fileURLToPath(new URL(`./${file}`, import.meta.url))
 );
 

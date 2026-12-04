@@ -4,11 +4,34 @@ import { bottomStep, drumSpelling, spellPitch, staffStep, type Clef } from './pi
 // A4 portrait at the CSS reference resolution of 96 pixels per inch.
 export const PAPER_WIDTH = 794;
 export const PAPER_HEIGHT = 1123;
-export const PAPER_MARGIN = 40;
-export const PAPER_HEADER = 74;
-export const PAPER_FOOTER = 30;
-export const SYSTEM_GAP = 12;
+export const PAPER_MARGIN = 36;
+export const PAPER_VIEW_PADDING = 18;
+
+// At 100% score zoom, show the complete A4 page inside the workspace.
+// Use the outer viewport dimensions so scrollbars appearing at higher zoom
+// levels do not change the base scale.
+export function fitPaperScale(viewportWidth: number, viewportHeight: number): number {
+  if (viewportWidth <= 0 || viewportHeight <= 0)
+    return 0.5;
+
+  const inset = PAPER_VIEW_PADDING * 2 + 3; // Border and rounding allowance.
+  const availableWidth = Math.max(1, viewportWidth - inset);
+  const availableHeight = Math.max(1, viewportHeight - inset);
+
+  return Math.min(1, availableWidth / PAPER_WIDTH, availableHeight / PAPER_HEIGHT);
+}
+export const PAPER_HEADER = 54;
+export const PAPER_FOOTER = 24;
+export const SYSTEM_GAP = 8;
 export const MEASURE_GAP = 0;
+
+// VexFlow positions its staff below the stave's Y origin. Keep enough room
+// for stems above and below the staff, adding ledger-line room as needed.
+export const STAVE_Y = 4;
+export const ENGRAVING_HEIGHT = 136;
+const PREFERRED_SCALE = 0.88;
+const MIN_PACKING_SCALE = 0.78;
+const MAX_MEASURES_PER_SYSTEM = 4;
 
 export interface MeasureSize {
   width: number;
@@ -18,6 +41,7 @@ export interface MeasureSize {
 }
 
 export interface EngravingLayout {
+  width: number;
   extraTop: number;
   extraBottom: number;
   firstInSystem: boolean;
@@ -60,8 +84,8 @@ export function measureSize(measure: ScoreMeasure, clef: Clef, signature: string
   const distinctStarts = new Set(segments.map(segment => segment.start)).size;
 
   return {
-    width: Math.max(360, 140 + distinctStarts * 64),
-    height: 180 + extraTop + extraBottom,
+    width: Math.max(190, 140 + distinctStarts * 64),
+    height: ENGRAVING_HEIGHT + extraTop + extraBottom,
     extraTop,
     extraBottom
   };
@@ -80,24 +104,32 @@ export function paginateScore(measures: readonly ScoreMeasure[], clef: Clef, sig
     const nativeWidth = pending.reduce((sum, item) => sum + item.size.width, 0);
     const extraTop = Math.max(...pending.map(item => item.size.extraTop));
     const extraBottom = Math.max(...pending.map(item => item.size.extraBottom));
-    const nativeHeight = 180 + extraTop + extraBottom;
+    const nativeHeight = ENGRAVING_HEIGHT + extraTop + extraBottom;
     const gap = (pending.length - 1) * MEASURE_GAP;
-    // Reserve room for the measure number and caption padding.
-    const scale = Math.min(1, (usableWidth - gap) / nativeWidth, (usableHeight - 22) / nativeHeight);
-    const entries = pending.map((item, index) => ({
-      measure: item.measure,
-      scale,
-      width: item.size.width * scale,
-      height: nativeHeight * scale,
-      engraving: {
-        extraTop,
-        extraBottom,
-        firstInSystem: index === 0,
-        lastInSystem: index === pending.length - 1
-      }
-    }));
+    const scale = Math.min(PREFERRED_SCALE, (usableWidth - gap) / nativeWidth, usableHeight / nativeHeight);
 
-    systems.push({ measures: entries, height: nativeHeight * scale + 22 });
+    // Justify the system to the page without enlarging noteheads or staff
+    // spacing. Sparse measures gain horizontal room rather than larger glyphs.
+    const extraWidth = Math.max(0, (usableWidth - gap) / scale - nativeWidth) / pending.length;
+    const entries = pending.map((item, index) => {
+      const engravingWidth = item.size.width + extraWidth;
+
+      return {
+        measure: item.measure,
+        scale,
+        width: engravingWidth * scale,
+        height: nativeHeight * scale,
+        engraving: {
+          width: engravingWidth,
+          extraTop,
+          extraBottom,
+          firstInSystem: index === 0,
+          lastInSystem: index === pending.length - 1
+        }
+      };
+    });
+
+    systems.push({ measures: entries, height: nativeHeight * scale });
     pending = [];
   }
 
@@ -105,8 +137,9 @@ export function paginateScore(measures: readonly ScoreMeasure[], clef: Clef, sig
     const size = measureSize(measure, clef, signature);
     const combinedWidth = pending.reduce((sum, item) => sum + item.size.width, size.width) + MEASURE_GAP;
 
-    // At most two measures per system, unless the pair would be too small.
-    if (pending.length >= 2 || (pending.length && combinedWidth > usableWidth / .72))
+    // Fit up to four bars at a readable scale. Dense measures keep the room
+    // they need rather than forcing every line to have the same bar count.
+    if (pending.length >= MAX_MEASURES_PER_SYSTEM || (pending.length && combinedWidth > usableWidth / MIN_PACKING_SCALE))
       flushSystem();
 
     pending.push({ measure, size });

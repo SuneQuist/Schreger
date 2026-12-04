@@ -60,7 +60,10 @@ const requiredFiles = [
   'tests/note-edit.test.cjs',
   'src/ui/commands.ts',
   'src/components/CommandReference.svelte',
-  'tests/commands.test.cjs'
+  'tests/commands.test.cjs',
+  'src/ui/transport-keys.ts',
+  'src/audio/gain.ts',
+  'tests/navigation.test.cjs'
 ];
 
 function collectSourceFiles(directory) {

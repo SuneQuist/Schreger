@@ -2,7 +2,7 @@ import { Accidental, Annotation, Dot, Formatter, Renderer, Stave, StaveNote, Sta
 import { DURATIONS, type ScoreMeasure, type ScoreSegment } from '../../core/notation/measure';
 import { drumSpelling, spellPitch, staffStep, type Clef } from '../../core/notation/pitch';
 import type { Note } from '../../core/project';
-import { measureSize, type EngravingLayout } from '../../core/notation/page';
+import { ENGRAVING_HEIGHT, STAVE_Y, measureSize, type EngravingLayout } from '../../core/notation/page';
 
 export interface NoteHit {
   id: string;
@@ -112,10 +112,10 @@ export function renderMeasure(
     throw Error('This measure has more than 16 overlapping notation voices. Use the simplified editor for it.');
 
   const size = measureSize(measure, clef, signature);
-  const width = size.width;
+  const width = layout?.width ?? size.width;
   const extraTop = layout?.extraTop ?? size.extraTop;
   const extraBottom = layout?.extraBottom ?? size.extraBottom;
-  const height = 180 + extraTop + extraBottom;
+  const height = ENGRAVING_HEIGHT + extraTop + extraBottom;
   const renderer = new Renderer(host, Renderer.Backends.SVG);
 
   renderer.resize(width, height);
@@ -125,7 +125,7 @@ export function renderMeasure(
   const lastInSystem = layout?.lastInSystem ?? true;
   const leftMargin = firstInSystem ? 12 : 1;
   const rightMargin = lastInSystem ? 12 : 1;
-  const stave = new Stave(leftMargin, 24 + extraTop, width - leftMargin - rightMargin);
+  const stave = new Stave(leftMargin, STAVE_Y + extraTop, width - leftMargin - rightMargin);
 
   if (firstInSystem) {
     stave.addClef(clef);

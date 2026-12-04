@@ -1,5 +1,6 @@
 import { WorkletSynthesizer } from 'spessasynth_lib';
 import { ChannelPool } from './channels';
+import { masterGain } from './gain';
 import { acquireBankChannels, releaseBankChannels, type BankLease } from './leases';
 import {
   buildClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
@@ -150,7 +151,7 @@ export class AudioEngine {
       }));
 
       synth.connect(this.limiter);
-      synth.setSystemParameter('gain', this.masterVolume / 100 * .8);
+      synth.setSystemParameter('gain', masterGain(this.masterVolume));
 
       this.banks.set(id, {
         id,
@@ -234,7 +235,7 @@ export class AudioEngine {
     this.masterVolume = clamp(volume, 0, 100);
 
     for (const bank of this.banks.values())
-      bank.synth.setSystemParameter('gain', this.masterVolume / 100 * .8);
+      bank.synth.setSystemParameter('gain', masterGain(this.masterVolume));
   }
 
   private configure(bank: Bank, channel: number, track: Track, voice: number, preview = false) {

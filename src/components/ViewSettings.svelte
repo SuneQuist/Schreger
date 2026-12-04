@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MIN_EDITOR_ZOOM, MIN_ARRANGEMENT_ZOOM, MAX_ZOOM } from '../core/timeline';
+  import { MIN_EDITOR_ZOOM, MIN_ARRANGEMENT_ZOOM, MIN_SCORE_ZOOM, MAX_ZOOM } from '../core/timeline';
   import { DEFAULT_PREFERENCES, type Preferences, type Theme } from '../core/preferences';
 
   let { preferences, onChange }: {
@@ -22,9 +22,15 @@
     </label>
 
     <label>
-      Editor zoom · {preferences.zoom}%
+      Simplified zoom · {preferences.zoom}%
       <input type="range" min={MIN_EDITOR_ZOOM} max={MAX_ZOOM} step="10" value={preferences.zoom}
         oninput={(event) => onChange({ ...preferences, zoom: Number(event.currentTarget.value) })} />
+    </label>
+
+    <label>
+      Scoresheet zoom · {preferences.scoreZoom}% (100% fits page)
+      <input type="range" min={MIN_SCORE_ZOOM} max={MAX_ZOOM} step="5" value={preferences.scoreZoom}
+        oninput={(event) => onChange({ ...preferences, scoreZoom: Number(event.currentTarget.value) })} />
     </label>
 
     <label>

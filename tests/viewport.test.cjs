@@ -4,9 +4,11 @@ const path = require('node:path');
 
 const buildDirectory = process.env.STUDIO_TEST_BUILD || path.resolve('.test-build');
 const {
-  anchorScroll, followScroll, stepZoom, arrangementWidth, rulerMarks, transportShortcut
+  anchorScroll, followScroll, stepZoom, arrangementWidth, rulerMarks, transportShortcut,
+  gridRegion, revealRangeScroll
 } = require(path.join(buildDirectory, 'core/timeline.js'));
 const { normalizePreferences } = require(path.join(buildDirectory, 'core/preferences.js'));
+const { fitPaperScale, PAPER_WIDTH, PAPER_HEIGHT, PAPER_VIEW_PADDING } = require(path.join(buildDirectory, 'core/notation/page.js'));
 const { timelineViewport } = require(path.join(buildDirectory, 'ui/timeline-viewport.js'));
 
 test('zoom preferences migrate old settings and retain independent view scales', () => {
@@ -14,10 +16,14 @@ test('zoom preferences migrate old settings and retain independent view scales',
 
   assert.equal(old.zoom, 150);
   assert.equal(old.arrangementZoom, 100);
+  assert.equal(old.scoreZoom, 100);
 
-  const independent = normalizePreferences({ zoom: 250, arrangementZoom: 75 });
+  const independent = normalizePreferences({ zoom: 250, scoreZoom: 125, arrangementZoom: 75 });
 
   assert.equal(independent.zoom, 250);
+  assert.equal(independent.scoreZoom, 125);
+  assert.equal(normalizePreferences({ scoreZoom: 1 }).scoreZoom, 25);
+  assert.equal(normalizePreferences({ scoreZoom: 900 }).scoreZoom, 400);
   assert.equal(independent.arrangementZoom, 75);
   assert.equal(normalizePreferences({ zoom: 1 }).zoom, 50);
   assert.equal(normalizePreferences({ arrangementZoom: 1 }).arrangementZoom, 25);
@@ -67,13 +73,58 @@ test('playhead following is stable in the visible area and advances at edges', (
   assert.equal(followScroll(500, 300, 0, 5000), 300);
 });
 
-test('Ctrl+Space resets even with a focused button, plain Space keeps native controls', () => {
-  assert.equal(transportShortcut('Space', true, false, false), 'reset');
-  assert.equal(transportShortcut('Space', true, false, true), 'reset');
-  assert.equal(transportShortcut('Space', false, false, false), 'toggle');
-  assert.equal(transportShortcut('Space', false, false, true), null);
-  assert.equal(transportShortcut('Space', true, true, true), null);
-  assert.equal(transportShortcut('KeyZ', true, false, false), null);
+test('Space belongs to transport unless text entry is active', () => {
+  assert.equal(transportShortcut('Space', true, false), 'reset');
+  assert.equal(transportShortcut('Space', false, false), 'toggle');
+  assert.equal(transportShortcut('Space', false, true), null);
+  assert.equal(transportShortcut('Space', true, true), null);
+  assert.equal(transportShortcut('KeyZ', true, false), null);
+});
+
+test('pinned label and ruler hit regions follow both scroll offsets', () => {
+  const region = (x, y) => gridRegion(x, y, 600, 240, 130, 28);
+
+  assert.equal(region(610, 245), 'corner');
+  assert.equal(region(729, 268), 'label');
+  assert.equal(region(730, 267), 'ruler');
+  assert.equal(region(730, 268), 'notes');
+  assert.equal(region(1000, 400), 'notes');
+  assert.equal(gridRegion(50, 30, 0, 0, 130, 28), 'label');
+  assert.equal(gridRegion(140, 10, 0, 0, 130, 28), 'ruler');
+});
+
+test('following a backwards seek reveals the marker instead of leaving it behind pinned keys', () => {
+  const scroll = followScroll(1080, 1000, 600, 5000, 130);
+
+  assert.equal(scroll, 832.5);
+  assert.ok(1080 - scroll >= 130);
+  assert.equal(followScroll(1400, 1000, 600, 5000, 130), 1000);
+  assert.equal(followScroll(130, 1000, 600, 5000, 130), 0);
+  assert.equal(followScroll(500, 300, 100, 5000, 130), 300);
+});
+
+test('keyboard cursor scrolling reserves space for both pinned edges', () => {
+  assert.equal(revealRangeScroll(650, 15, 600, 500, 130, 5000), 520);
+  assert.equal(revealRangeScroll(1000, 24, 600, 500, 130, 5000), 600);
+  assert.equal(revealRangeScroll(1120, 24, 600, 500, 130, 5000), 644);
+  assert.equal(revealRangeScroll(250, 24, 240, 400, 28, 2000), 222);
+  assert.equal(revealRangeScroll(130, 20, 600, 500, 130, 5000), 0);
+  assert.equal(revealRangeScroll(10000, 20, 600, 500, 130, 5000), 5000);
+});
+
+test('default paper zoom fits the entire A4 page without changing engraving proportions', () => {
+  for (const [width, height] of [[1200, 660], [500, 900], [450, 450], [2000, 2000]]) {
+    const scale = fitPaperScale(width, height);
+    const margin = 2 * PAPER_VIEW_PADDING + 2;
+
+    assert.ok(scale > 0 && scale <= 1);
+    assert.ok(PAPER_WIDTH * scale + margin <= width);
+    assert.ok(PAPER_HEIGHT * scale + margin <= height);
+    assert.ok(Math.abs(PAPER_WIDTH * scale / (PAPER_HEIGHT * scale) - PAPER_WIDTH / PAPER_HEIGHT) < 1e-10);
+  }
+
+  assert.equal(fitPaperScale(0, 0), 0.5);
+  assert.equal(fitPaperScale(2000, 2000), 1);
 });
 
 // Exercise the real viewport action against a deterministic DOM/animation
@@ -371,5 +422,28 @@ test('paper zoom anchors the vertical pointer and middle-button drag pans both a
     viewport.emit('pointerup', { pointerId: 7 });
     assert.equal(viewport.hasPointerCapture(7), false);
     assert.equal(viewport.classes.has('paper-panning'), false);
+  });
+});
+
+
+test('pinned-grid viewport follows a marker hidden beneath labels and preserves the visible zoom anchor', () => {
+  fixture(({ viewport, update, flush, getOptions }) => {
+    update({ origin: 130, pinnedLeft: 130, markerTick: null });
+    flush();
+    viewport.scrollLeft = 1000;
+    viewport.emit('scroll');
+    update({ markerTick: 950 });
+    flush();
+
+    assert.equal(viewport.scrollLeft, 857.5);
+    assert.ok(130 + 950 - viewport.scrollLeft > 130);
+
+    // Wheel over the labels anchors the nearest visible musical tick.
+    const oldScroll = viewport.scrollLeft;
+    viewport.emit('wheel', { ctrlKey: true, deltaY: -120, clientX: 120, clientY: 100 });
+    flush();
+
+    assert.equal(getOptions().zoom, 125);
+    assert.equal(viewport.scrollLeft, oldScroll * 1.25);
   });
 });

@@ -12,7 +12,7 @@ const {
 const { buildScore } = require(path.join(build, 'core/notation/measure.js'));
 const {
   paginateScore, pageForMeasure, measureSize, PAPER_WIDTH, PAPER_HEIGHT,
-  PAPER_MARGIN, PAPER_HEADER, PAPER_FOOTER, SYSTEM_GAP, MEASURE_GAP
+  PAPER_MARGIN, PAPER_HEADER, PAPER_FOOTER, SYSTEM_GAP, MEASURE_GAP, ENGRAVING_HEIGHT, STAVE_Y
 } = require(path.join(build, 'core/notation/page.js'));
 const { workspaceShortcut, arrangementShortcut } = require(path.join(build, 'core/timeline.js'));
 const { buildPlan } = require(path.join(build, 'audio/plan.js'));
@@ -231,7 +231,39 @@ test('dense measures use shared engraving dimensions and fit a page without clip
   assert.ok(size.width > PAPER_WIDTH);
   assert.ok(entry.scale < 1);
   assert.ok(entry.width <= PAPER_WIDTH - PAPER_MARGIN * 2 + .001);
-  assert.equal(entry.width, size.width * entry.scale);
+  assert.ok(Math.abs(entry.width - size.width * entry.scale) < .001);
+});
+
+test('compact score packs four empty bars per system and substantially more bars on a page', () => {
+  const score = buildScore([], PPQ * 4, 32);
+  const pages = paginateScore(score.measures, 'treble', 'C');
+  const first = pages[0];
+
+  assert.equal(first.systems[0].measures.length, 4);
+  assert.ok(first.lastMeasure >= 23);
+  assert.ok(first.systems.every(system => system.height < 130));
+  assert.ok(first.systems.every(system => system.measures[0].scale <= .88));
+});
+
+test('compact engraving justifies sparse systems without enlarging staff glyphs', () => {
+  const score = buildScore([makeNote(60, 0, PPQ)], PPQ * 4, 1);
+  const system = paginateScore(score.measures, 'treble', 'C')[0].systems[0];
+  const entry = system.measures[0];
+
+  assert.ok(Math.abs(entry.width - (PAPER_WIDTH - PAPER_MARGIN * 2)) < .001);
+  assert.equal(entry.scale, .88);
+  assert.equal(entry.width, entry.engraving.width * entry.scale);
+  assert.equal(system.height, entry.height);
+  assert.ok(STAVE_Y >= 0 && ENGRAVING_HEIGHT >= 128 && ENGRAVING_HEIGHT < 180);
+});
+
+test('ledger-line room survives compact pagination, including high and low notes on one staff', () => {
+  const score = buildScore([makeNote(108, 0, PPQ), makeNote(24, PPQ, PPQ)], PPQ * 4, 1);
+  const entry = paginateScore(score.measures, 'treble', 'C')[0].systems[0].measures[0];
+
+  assert.ok(entry.engraving.extraTop > 0);
+  assert.ok(entry.engraving.extraBottom > 0);
+  assert.equal(entry.height, (ENGRAVING_HEIGHT + entry.engraving.extraTop + entry.engraving.extraBottom) * entry.scale);
 });
 
 test('Ctrl-arrow shortcuts select workspaces without consuming normal text editing', () => {
