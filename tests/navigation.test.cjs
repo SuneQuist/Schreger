@@ -190,3 +190,16 @@ test('score zoom is independent and uses actual fit scale for paper and pointer 
   assert.ok(score.includes('scale: paperScale'));
   assert.ok(score.includes('style:zoom={`${paperScale * 100}%`}'));
 });
+
+test('instrument labels wrap within fixed-height rows and use the same dimensions as the note grid', () => {
+  const grid = readFileSync(path.join(root, 'src/editors/GridEditor.svelte'), 'utf8');
+  const css = readFileSync(path.join(root, 'src/app.css'), 'utf8');
+  const labels = grid.slice(grid.indexOf('class="grid-labels"'), grid.lastIndexOf('<svg', grid.indexOf('bind:this={grid}')));
+
+  assert.ok(labels.includes('style:height={`${rowHeight}px`}'));
+  assert.ok(labels.includes('<span>{row.label}</span>'));
+  assert.ok(labels.includes('onpointerdown={down}'));
+  assert.ok(!labels.includes('<svg'));
+  assert.ok(grid.includes('gridLabelWidth(layout, compact, coarsePointer)'));
+  assert.match(css, /\.grid-label-row span\s*\{[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/);
+});

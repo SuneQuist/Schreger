@@ -1,3 +1,5 @@
+import type { EditorLayout } from './project';
+
 export interface RulerMark {
   bar: number;
   length: number;
@@ -46,6 +48,17 @@ export function visibleGridTicks(
     ticks.push(index * spacing);
 
   return ticks;
+}
+
+// Wider lanes leave room for percussion names without wasting space on pitches.
+export function gridLabelWidth(layout: EditorLayout, compact: boolean, coarsePointer: boolean): number {
+  if (layout === 'percussion')
+    return compact ? 124 : coarsePointer ? 150 : 170;
+
+  if (layout === 'tablature' || layout === 'strings')
+    return compact ? 92 : coarsePointer ? 100 : 130;
+
+  return compact ? 78 : coarsePointer ? 86 : 130;
 }
 
 export const DEFAULT_ZOOM = 100;

@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Schreger — instrument label layout</title>
+  <link rel="stylesheet" href="../src/app.css">
+</head>
+<body>
+  <!-- Run using Vite at /tests/grid-labels.html. This fixture uses the same
+       row data, gutter dimensions and CSS as the simplified editor. -->
+  <div class="grid-scroll" style="width: min(100%, 900px); height: 260px">
+    <div class="grid-panes">
+      <div class="grid-corner"></div>
+      <div class="grid-ruler"></div>
+      <div class="grid-labels"></div>
+      <svg class="grid-notes"><rect width="100%" height="100%" fill="var(--grid-bg)"/></svg>
+    </div>
+  </div>
+  <pre id="result">Running…</pre>
+  <script type="module">
+    import { rowsFor } from '../src/core/instruments.ts';
+    import { gridLabelWidth } from '../src/core/timeline.ts';
+
+    const scroll = document.querySelector('.grid-scroll');
+    const panes = document.querySelector('.grid-panes');
+    const labels = document.querySelector('.grid-labels');
+    const notes = document.querySelector('.grid-notes');
+    const result = document.getElementById('result');
+
+    const compact = matchMedia('(max-width: 1050px), (pointer: coarse) and (max-width: 1400px)').matches;
+    const coarse = matchMedia('(pointer: coarse)').matches;
+    const rowHeight = compact || coarse ? 34 : 24;
+    const headerHeight = 28;
+    const noteWidth = 2000;
+    const patch = { program: 0, bankMSB: 0, bankLSB: 0, name: 'Drums', isDrum: true };
+    const rows = rowsFor(patch, []);
+    const labelWidth = gridLabelWidth('percussion', compact, coarse);
+    const height = rows.length * rowHeight;
+
+    panes.style.width = `${noteWidth + labelWidth}px`;
+    panes.style.height = `${headerHeight + height}px`;
+    panes.style.gridTemplateColumns = `${labelWidth}px ${noteWidth}px`;
+    panes.style.gridTemplateRows = `${headerHeight}px ${height}px`;
+    labels.classList.toggle('compact-labels', compact || coarse);
+    notes.setAttribute('width', String(noteWidth));
+    notes.setAttribute('height', String(height));
+
+    for (const row of rows) {
+      const label = document.createElement('div');
+      label.className = 'grid-label-row';
+      label.style.height = `${rowHeight}px`;
+      label.style.background = 'var(--row-label)';
+      label.style.color = 'var(--row-text)';
+      label.title = row.label;
+
+      const text = document.createElement('span');
+      text.textContent = row.label;
+      label.append(text);
+      labels.append(label);
+    }
+
+    function check(condition, message) {
+      if (!condition)
+        throw new Error(message);
+    }
+
+    try {
+      await document.fonts.ready;
+
+      for (const [index, label] of [...labels.children].entries()) {
+        const bounds = label.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(label.firstElementChild);
+
+        for (const line of text.getClientRects()) {
+          check(line.left >= bounds.left - 1 && line.right <= bounds.right + 1,
+            `Horizontal clipping: ${label.textContent}`);
+          check(line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1,
+            `Vertical clipping: ${label.textContent}`);
+        }
+
+        check(Math.abs(bounds.height - rowHeight) < 1, 'Row height changed');
+        check(Math.abs(bounds.top - notes.getBoundingClientRect().top - index * rowHeight) < 1,
+          'Label and note rows are misaligned');
+      }
+
+      const initialLeft = labels.getBoundingClientRect().left;
+
+      for (const [left, top] of [[420, 120], [1000, 620], [0, 0]]) {
+        scroll.scrollLeft = left;
+        scroll.scrollTop = top;
+
+        check(Math.abs(labels.getBoundingClientRect().left - initialLeft) < 1, 'Gutter drifted');
+        check(Math.abs(labels.getBoundingClientRect().top - notes.getBoundingClientRect().top) < 1,
+          'Scrolled label rows drifted');
+
+        const viewport = scroll.getBoundingClientRect();
+        const labelHit = document.elementFromPoint(viewport.left + 10, viewport.top + 55);
+        const noteHit = document.elementFromPoint(viewport.left + labelWidth + 10, viewport.top + 55);
+
+        check(labelHit?.closest('.grid-labels'), 'Label hit region failed');
+        check(noteHit?.closest('.grid-notes'), 'Note hit region failed');
+      }
+
+      result.textContent = `PASS: ${rows.length} drum labels fit; ${labelWidth}px gutter, ${rowHeight}px rows; both scroll axes and hit regions aligned.`;
+      result.dataset.status = 'pass';
+    } catch (error) {
+      result.textContent = `FAIL: ${error.message}`;
+      result.dataset.status = 'fail';
+      throw error;
+    }
+  </script>
+</body>
+</html>

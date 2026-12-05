@@ -7,7 +7,7 @@
     resolveSelectedNoteEdits, toggleNote
   } from '../core/composition';
   import { findNoteHit, noteGrips, type NoteHit, type NoteTarget } from '../core/note-geometry';
-  import { gridRegion, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks, type EditorTool } from '../core/timeline';
+  import { gridLabelWidth, gridRegion, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks, type EditorTool } from '../core/timeline';
   import { timelineViewport } from '../ui/timeline-viewport';
   import { touchHold, type TouchPoint } from '../ui/touch-gestures';
 
@@ -71,7 +71,6 @@
 
     return () => query.removeEventListener('change', update);
   });
-  let LABEL_WIDTH = $derived(compact ? 78 : coarsePointer ? 86 : 130);
   const HEADER_HEIGHT = 28;
   const BASE_PIXELS_PER_TICK = 60 / PPQ;
 
@@ -81,6 +80,7 @@
 
   let rows = $derived(rowsFor(track.instrument, track.notes));
   let layout = $derived(layoutFor(track.instrument));
+  let LABEL_WIDTH = $derived(gridLabelWidth(layout, compact, coarsePointer));
   let width = $derived(LABEL_WIDTH + totalTicks * pixelsPerTick);
   let height = $derived(HEADER_HEIGHT + rows.length * rowHeight);
 
@@ -952,51 +952,30 @@
       </svg>
     </div>
 
-    <div class="grid-labels">
-      <svg
-        width={LABEL_WIDTH}
-        height={height - HEADER_HEIGHT}
-        viewBox={`0 ${HEADER_HEIGHT} ${LABEL_WIDTH} ${height - HEADER_HEIGHT}`}
-        aria-label="Instrument labels. Click to preview a sound."
-        role="application"
-        onpointerdown={down}
-        oncontextmenu={(event) => event.preventDefault()}
-      >
-        <rect y={HEADER_HEIGHT} width={LABEL_WIDTH} height={height - HEADER_HEIGHT} fill="var(--grid-bg)"></rect>
-
-        {#each rows as row, index}
-          {@const sharp = row.label.includes('♯') && !track.instrument.isDrum && !stringGrid}
-
-          <rect
-            x="0"
-            y={HEADER_HEIGHT + index * rowHeight}
-            width={LABEL_WIDTH}
-            height={rowHeight}
-            fill={layout === 'keyboard'
-              ? sharp ? 'var(--key-dark)' : 'var(--key-light)'
-              : layout === 'mallet' ? 'var(--mallet-key)' : 'var(--row-label)'}
-          ></rect>
-
-          <text
-            x="8"
-            y={HEADER_HEIGHT + index * rowHeight + rowHeight / 2 + 4}
-            fill={layout === 'keyboard'
-              ? sharp ? 'var(--key-dark-text)' : 'var(--key-text)'
-              : 'var(--row-text)'}
-            font-size={compact ? 13 : 11}
-          >
-            {row.label}
-          </text>
-
-          <line x1="0" x2={LABEL_WIDTH}
-            y1={HEADER_HEIGHT + (index + 1) * rowHeight}
-            y2={HEADER_HEIGHT + (index + 1) * rowHeight}
-            stroke="var(--grid-divider)"></line>
-        {/each}
-
-        <line x1={LABEL_WIDTH} x2={LABEL_WIDTH} y1={HEADER_HEIGHT} y2={height}
-          stroke="var(--grid-divider)"></line>
-      </svg>
+    <div
+      class="grid-labels"
+      class:compact-labels={compact || coarsePointer}
+      aria-label="Instrument labels. Click to preview a sound."
+      role="application"
+      onpointerdown={down}
+      oncontextmenu={(event) => event.preventDefault()}
+    >
+      {#each rows as row}
+        {@const sharp = row.label.includes('♯') && !track.instrument.isDrum && !stringGrid}
+        <div
+          class="grid-label-row"
+          style:height={`${rowHeight}px`}
+          style:background={layout === 'keyboard'
+            ? sharp ? 'var(--key-dark)' : 'var(--key-light)'
+            : layout === 'mallet' ? 'var(--mallet-key)' : 'var(--row-label)'}
+          style:color={layout === 'keyboard'
+            ? sharp ? 'var(--key-dark-text)' : 'var(--key-text)'
+            : 'var(--row-text)'}
+          title={row.label}
+        >
+          <span>{row.label}</span>
+        </div>
+      {/each}
     </div>
 
     <svg

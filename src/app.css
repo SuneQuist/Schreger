@@ -585,6 +585,37 @@ svg:focus-visible {
   z-index: 2;
 }
 
+/* The HTML labels wrap naturally, but their height must match the note grid.
+   Keeping this pane separate preserves native sticky scrolling and hit testing. */
+.grid-label-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 1px 6px;
+  border-right: 1px solid var(--grid-divider);
+  border-bottom: 1px solid var(--grid-divider);
+  font-size: 11px;
+  line-height: 1.1;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.grid-label-row span {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.grid-labels.compact-labels .grid-label-row {
+  font-size: 13px;
+}
+
+.tool-pan .grid-label-row {
+  cursor: grab;
+}
+
 .grid-notes {
   grid-area: 2 / 2;
   overflow: hidden;

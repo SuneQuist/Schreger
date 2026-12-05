@@ -1701,7 +1701,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v0.19.1">Schreger</div>
+      <div class="brand" title="Schreger · v0.19.2">Schreger</div>
 
       <input
         class="project-name"
@@ -1795,7 +1795,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v0.19.1">Schreger</div>
+          <div class="brand" title="Schreger · v0.19.2">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

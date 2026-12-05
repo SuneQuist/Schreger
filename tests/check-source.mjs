@@ -73,6 +73,7 @@ const requiredFiles = [
   'tests/touch.test.cjs',
   'tests/compact-layout.html',
   'tests/mobile-pan.html',
+  'tests/grid-labels.html',
   'src/components/TheoryReference.svelte',
   'src/components/MobileSettings.svelte',
   'src/components/NoteActions.svelte',

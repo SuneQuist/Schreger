@@ -5,7 +5,7 @@ const path = require('node:path');
 const buildDirectory = process.env.STUDIO_TEST_BUILD || path.resolve('.test-build');
 const {
   anchorScroll, followScroll, stepZoom, arrangementWidth, rulerMarks, transportShortcut,
-  gridRegion, revealRangeScroll
+  gridLabelWidth, gridRegion, revealRangeScroll
 } = require(path.join(buildDirectory, 'core/timeline.js'));
 const { normalizePreferences } = require(path.join(buildDirectory, 'core/preferences.js'));
 const { fitPaperScale, PAPER_WIDTH, PAPER_HEIGHT, PAPER_VIEW_PADDING } = require(path.join(buildDirectory, 'core/notation/page.js'));
@@ -376,7 +376,6 @@ test('button-based zoom anchors to viewport center and cleanup cancels scheduled
   });
 });
 
-
 test('paper follows the rendered marker vertically and rewind resets both axes', () => {
   fixture(({ viewport, update, flush }) => {
     let markerY = 1000;
@@ -425,7 +424,6 @@ test('paper zoom anchors the vertical pointer and middle-button drag pans both a
   });
 });
 
-
 test('pinned-grid viewport follows a marker hidden beneath labels and preserves the visible zoom anchor', () => {
   fixture(({ viewport, update, flush, getOptions }) => {
     update({ origin: 130, pinnedLeft: 130, markerTick: null });
@@ -468,4 +466,21 @@ test('explicit Pan mode prevents playhead following until editing resumes, but r
     flush();
     assert.equal(viewport.scrollLeft, 0);
   });
+});
+
+test('label gutters reserve more room for named drums and strings without widening ordinary piano keys', () => {
+  assert.equal(gridLabelWidth('keyboard', true, true), 78);
+  assert.equal(gridLabelWidth('percussion', true, true), 124);
+  assert.equal(gridLabelWidth('percussion', false, true), 150);
+  assert.equal(gridLabelWidth('percussion', false, false), 170);
+  assert.equal(gridLabelWidth('tablature', true, true), 92);
+  assert.equal(gridLabelWidth('strings', false, true), 100);
+});
+
+test('a wider pinned gutter still maps clicks to the correct ruler, pitch and note regions', () => {
+  const width = gridLabelWidth('percussion', true, true);
+
+  assert.equal(gridRegion(400 + width - 1, 200 + 50, 400, 200, width, 28), 'label');
+  assert.equal(gridRegion(400 + width + 1, 200 + 50, 400, 200, width, 28), 'notes');
+  assert.equal(gridRegion(400 + width + 1, 200 + 10, 400, 200, width, 28), 'ruler');
 });
