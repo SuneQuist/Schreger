@@ -6,7 +6,6 @@ dist/
 !.env.example
 public/audio/spessasynth_processor.min.js
 public/soundfonts/*.sf2
-public/soundfonts/*.sf3
 public/recognition/
 public/recognition.previous/
 .omr-source/
