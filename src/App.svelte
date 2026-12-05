@@ -5,7 +5,7 @@
   import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
   import { DURATIONS } from './core/notation/measure';
   import { KEY_SIGNATURES, pitchFromSpelling, spellPitch, spellingAtStep, staffStep, type Accidental, type Clef } from './core/notation/pitch';
-  import { registerOffline } from './storage/offline';
+  import { watchOfflineUpdates, activateOfflineUpdate, type OfflineUpdate } from './storage/offline';
   import { AudioEngine } from './audio/engine';
   import { listeningProject, type ListeningMode } from './audio/plan';
   import demoXml from '../examples/import-demo.musicxml?raw';
@@ -231,10 +231,13 @@
   let noteCount = $derived(project.tracks.reduce((count, track) => count + track.notes.length, 0));
   let error = $state('');
   let exporting = $state(false);
+  let offlineUpdate = $state.raw<OfflineUpdate | undefined>(undefined);
+  let applyingUpdate = $state(false);
+  let updateError = $state('');
   let exportProgress = $state(0);
   let exportCancelling = $state(false);
   let exportAbort: AbortController | undefined;
-  let transportLocked = $derived(starting || libraryBusy || loading || exporting);
+  let transportLocked = $derived(starting || libraryBusy || loading || exporting || applyingUpdate);
   let busy = $derived(playing || transportLocked);
 
   let elapsed = $derived(tempo.secondsAt(positionTick));
@@ -1865,12 +1868,45 @@
     updateLayout();
     query.addEventListener('change', updateLayout);
 
-    // Offline installation must not depend on opening a settings category.
-    if (compact && import.meta.env.PROD)
-      void registerOffline().catch(() => {});
-
     return () => query.removeEventListener('change', updateLayout);
   });
+
+  onMount(() => {
+    if (import.meta.env.PROD)
+      return watchOfflineUpdates(update => offlineUpdate = update);
+  });
+
+  async function applyUpdate() {
+    if (!offlineUpdate || !loaded || busy || recoveryBusy || catalogLoading ||
+      performanceOpen || document.querySelector('dialog[open]'))
+      return;
+
+    const update = offlineUpdate;
+    updateError = '';
+
+    try {
+      // Do not lose the composition if browser storage is full or unavailable.
+      // Save synchronously before asking the waiting worker to activate.
+      saveLocal(project);
+      autosaveStatus = 'saved';
+    } catch (cause) {
+      autosaveStatus = 'failed';
+      updateError = `Could not save before updating: ${message(cause)}. Download your project first.`;
+      return;
+    }
+
+    applyingUpdate = true;
+
+    try {
+      if (!update.reloadRequired)
+        await activateOfflineUpdate(update.registration);
+
+      window.location.reload();
+    } catch (cause) {
+      updateError = message(cause);
+      applyingUpdate = false;
+    }
+  }
 
   function closeMenus(event: MouseEvent) {
     const target = event.target;
@@ -1916,13 +1952,10 @@
 
 {#snippet applicationSettings()}
   <ViewSettings preferences={{ ...preferences, zoom: gridZoom, scoreZoom }} onChange={applyViewPreferences}
-    {metronome} onMetronome={compact ? undefined : (value) => metronome = value} metronomeDisabled={busy} onAbout={showAbout} />
+    {metronome} onMetronome={compact ? undefined : (value) => metronome = value} metronomeDisabled={busy} onAbout={showAbout} onPanic={panic} panicDisabled={!ready || applyingUpdate} />
   <RecoveryPanel {backups} disabled={busy} busy={recoveryBusy} canBackup={loaded}
     onRefresh={refreshBackups} onBackup={() => void checkpoint(project, true)} onRestore={restoreCheckpoint} />
   <OfflinePanel />
-  {#if compact}
-    <button disabled={!ready} onclick={panic}>Panic · Silence audio</button>
-  {/if}
 {/snippet}
 
 {#snippet importExport()}
@@ -2100,7 +2133,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.5">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.6">Schreger</div>
 
       <input
         class="project-name"
@@ -2169,7 +2202,6 @@
           <span class="desktop-label">{playing ? 'Ⅱ Pause' : positionTick > 0 && positionTick < totalTicks ? '▶ Resume' : '▶ Play'}</span>
           <span class="compact-label" aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span>
         </button>
-        <button onclick={panic} title="Immediately silence audio without moving the marker" aria-label="Panic: silence audio" class="panic-control">Panic</button>
         <button disabled={exporting} onclick={stop} title="Stop and return to start (Ctrl+Space)" aria-label="Stop"><span class="desktop-label">■ Stop</span><span class="compact-label" aria-hidden="true">■</span></button>
       {/if}
 
@@ -2202,7 +2234,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.5">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.6">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2283,6 +2315,14 @@
       </div>
     {/if}
   </div>
+
+  {#if offlineUpdate?.ready || offlineUpdate?.reloadRequired || applyingUpdate || updateError}
+    <div class="update-notice" role="status">
+      <span>{updateError || (applyingUpdate ? 'Saving and applying update…' : busy ? 'Update ready. Pause playback or finish the current operation to update.' : 'A Schreger update is ready.')}</span>
+      <button class="primary" disabled={busy || !loaded || recoveryBusy || catalogLoading || performanceOpen || (!offlineUpdate?.ready && !offlineUpdate?.reloadRequired)}
+        onclick={() => void applyUpdate()}>{applyingUpdate ? 'Updating…' : 'Save and reload'}</button>
+    </div>
+  {/if}
 
   {#if exporting}
     <div class="export-progress" role="status">

@@ -253,3 +253,23 @@ button.panel-resize:focus-visible {
 
 /* Keep the application shell fixed; only workspace panes scroll. */
 .studio > :not(.workspace) { flex-shrink: 0; }
+
+/* Only shown when an installed application update needs user action. */
+.update-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  background: var(--popover);
+  border-bottom: 1px solid var(--line);
+}
+
+.update-notice > span {
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.update-notice button { flex: none; }

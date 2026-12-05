@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import vm from 'node:vm';
+import ts from 'typescript';
 import { buildOffline } from '../scripts/build-offline.mjs';
 
 const fixturePaths = [
@@ -49,6 +50,8 @@ function workerHarness(source, failInstall = false) {
   const storage = new Map();
   const listeners = new Map();
   let claimed = false;
+  let activationRequests = 0;
+  let windows = [{ id: 'tab', url: scope }];
   const network = [];
   const integrityRequests = [];
 
@@ -86,7 +89,15 @@ function workerHarness(source, failInstall = false) {
     caches,
     self: {
       registration: { scope },
-      clients: { async claim() { claimed = true; } },
+      clients: {
+        async claim() { claimed = true; },
+        async matchAll(options) {
+          assert.equal(options.type, 'window');
+          assert.equal(options.includeUncontrolled, true);
+          return windows;
+        }
+      },
+      async skipWaiting() { activationRequests++; },
       addEventListener(name, callback) { listeners.set(name, callback); }
     },
     async fetch(request) {
@@ -108,7 +119,12 @@ function workerHarness(source, failInstall = false) {
     return promise;
   }
 
-  return { scope, storage, network, integrityRequests, dispatch, claimed: () => claimed };
+  return {
+    scope, storage, network, integrityRequests, dispatch,
+    claimed: () => claimed,
+    activationRequests: () => activationRequests,
+    setWindows: value => windows = value
+  };
 }
 
 test('offline manifest includes application, audio and font assets and has stable content-based versions', async () => {
@@ -291,4 +307,256 @@ test('precache requests carry the content hash of the exact built file', async (
       assert.equal(integrity, `sha256-${createHash('sha256').update(bytes).digest('base64')}`);
     }
   });
+});
+
+
+test('updates wait by default and activate only for the sole requesting studio window', async () => {
+  await fixture(async directory => {
+    const build = await buildOffline(directory);
+    const worker = workerHarness(await readFile(join(directory, 'sw.js'), 'utf8'));
+    const oldCache = `music-studio:${worker.scope}:old`;
+    worker.storage.set(oldCache, new Map());
+
+    await worker.dispatch('install');
+    assert.equal(worker.activationRequests(), 0);
+    assert.ok(worker.storage.has(oldCache));
+
+    async function request(source = 'tab') {
+      let reply;
+      await worker.dispatch('message', {
+        data: { type: 'activate-update' }, source: { id: source },
+        ports: [{ postMessage(value) { reply = value; } }]
+      });
+      return reply;
+    }
+
+    worker.setWindows([{ id: 'tab', url: worker.scope }, { id: 'other', url: worker.scope + 'index.html' }]);
+    assert.equal((await request()).accepted, false);
+    assert.equal(worker.activationRequests(), 0);
+    assert.ok(worker.storage.has(oldCache));
+
+    worker.setWindows([{ id: 'tab', url: worker.scope }, { id: 'other', url: 'https://studio.example/another-app/' }]);
+    assert.equal((await request('not-tab')).accepted, false);
+    assert.equal(worker.activationRequests(), 0);
+    assert.equal((await request()).accepted, true);
+    assert.equal(worker.activationRequests(), 1);
+    assert.ok(worker.storage.has(oldCache));
+
+    await worker.dispatch('activate');
+    assert.ok(!worker.storage.has(oldCache));
+    assert.ok(worker.storage.has(`music-studio:${worker.scope}:${build.version}`));
+  });
+});
+
+// Execute the actual browser helper after TypeScript transformation. A small
+// deterministic browser harness exercises service-worker states and timers.
+async function offlineClientHarness() {
+  const source = await readFile(new URL('../src/storage/offline.ts', import.meta.url), 'utf8');
+  const compiled = ts.transpileModule(source.replace('import.meta.env.BASE_URL', '"/music/"'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+  }).outputText;
+  const exports = {};
+  const window = new EventTarget();
+  const document = new EventTarget();
+  const serviceWorker = new EventTarget();
+  const registration = new EventTarget();
+  const oldWorker = new EventTarget();
+  const nextWorker = new EventTarget();
+  let now = 100000;
+  let checks = 0;
+  let registrations = 0;
+  let registrationOptions;
+  let registrationUrl;
+  let failed = false;
+  let messageCount = 0;
+  let pendingReply;
+  let lastMessage;
+  const timers = new Map();
+  const intervals = new Map();
+  let timerId = 0;
+
+  Object.assign(window, {
+    isSecureContext: true,
+    setTimeout(callback) { timers.set(++timerId, callback); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval(callback) { intervals.set(++timerId, callback); return timerId; },
+    clearInterval(id) { intervals.delete(id); }
+  });
+  document.hidden = false;
+  const navigator = { serviceWorker, onLine: true };
+  registration.active = oldWorker;
+  registration.installing = null;
+  registration.waiting = null;
+  registration.update = async () => { checks++; };
+  serviceWorker.controller = oldWorker;
+  serviceWorker.register = async (url, options) => {
+    registrations++;
+    registrationUrl = url;
+    registrationOptions = options;
+    if (failed)
+      throw Error('Registration failed');
+    return registration;
+  };
+  nextWorker.postMessage = (data, ports) => {
+    messageCount++;
+    lastMessage = data;
+    pendingReply = ports[0];
+  };
+
+  class Channel {
+    constructor() {
+      this.port1 = { onmessage: null, close() { this.closed = true; } };
+      const port = this.port1;
+      this.port2 = { postMessage(data) { if (!port.closed) port.onmessage?.({ data }); }, close() {} };
+    }
+  }
+
+  vm.runInNewContext(compiled, {
+    exports, navigator, window, document, MessageChannel: Channel,
+    Date: { now: () => now }
+  });
+
+  return {
+    ...exports, window, document, navigator, registration, serviceWorker, oldWorker, nextWorker,
+    checks: () => checks, registrations: () => registrations,
+    registrationOptions: () => registrationOptions, registrationUrl: () => registrationUrl,
+    messageCount: () => messageCount, lastMessage: () => lastMessage,
+    setFailed: value => failed = value,
+    advance: milliseconds => now += milliseconds,
+    expireTimers() { for (const callback of [...timers.values()]) callback(); },
+    reply: data => pendingReply.postMessage(data),
+    flush: () => new Promise(resolve => setImmediate(resolve)),
+    timerCount: () => timers.size,
+    intervalCount: () => intervals.size
+  };
+}
+
+test('client detects a waiting update, checks on focus and reconnect, and cleans up its listeners', async () => {
+  const client = await offlineClientHarness();
+  const reports = [];
+  const stop = client.watchOfflineUpdates(report => reports.push(report));
+  await client.flush();
+  assert.equal(client.registrations(), 1);
+  assert.equal(client.registrationUrl(), '/music/sw.js');
+  assert.equal(client.registrationOptions().updateViaCache, 'none');
+  assert.equal(client.checks(), 1);
+  assert.equal(reports.at(-1).ready, false);
+
+  client.window.dispatchEvent(new Event('focus'));
+  await client.flush();
+  assert.equal(client.checks(), 1, 'focus checks are throttled');
+  client.advance(31000);
+  client.window.dispatchEvent(new Event('focus'));
+  await client.flush();
+  assert.equal(client.checks(), 2);
+
+  client.registration.installing = client.nextWorker;
+  client.registration.dispatchEvent(new Event('updatefound'));
+  client.registration.installing = null;
+  client.registration.waiting = client.nextWorker;
+  client.nextWorker.dispatchEvent(new Event('statechange'));
+  assert.equal(reports.at(-1).ready, true);
+  assert.equal(client.messageCount(), 0, 'detection must not request activation');
+
+  client.registration.waiting = null;
+  client.navigator.onLine = false;
+  client.advance(31000);
+  client.window.dispatchEvent(new Event('focus'));
+  await client.flush();
+  assert.equal(client.checks(), 2);
+  client.navigator.onLine = true;
+  client.window.dispatchEvent(new Event('online'));
+  await client.flush();
+  assert.equal(client.checks(), 3);
+
+  stop();
+  const count = reports.length;
+  client.advance(31000);
+  client.window.dispatchEvent(new Event('focus'));
+  client.registration.dispatchEvent(new Event('updatefound'));
+  client.serviceWorker.dispatchEvent(new Event('controllerchange'));
+  client.nextWorker.dispatchEvent(new Event('statechange'));
+  assert.equal(client.intervalCount(), 0);
+  assert.equal(reports.length, count);
+});
+
+test('first installation does not prompt a reload, while an externally activated update does', async () => {
+  const client = await offlineClientHarness();
+  client.serviceWorker.controller = null;
+  client.registration.active = null;
+  client.registration.installing = client.oldWorker;
+  const reports = [];
+  const stop = client.watchOfflineUpdates(report => reports.push(report));
+  await client.flush();
+  client.registration.installing = null;
+  client.registration.active = client.oldWorker;
+  client.serviceWorker.controller = client.oldWorker;
+  client.serviceWorker.dispatchEvent(new Event('controllerchange'));
+  assert.equal(reports.at(-1).reloadRequired, false);
+  client.registration.active = client.nextWorker;
+  client.serviceWorker.controller = client.nextWorker;
+  client.serviceWorker.dispatchEvent(new Event('controllerchange'));
+  assert.equal(reports.at(-1).reloadRequired, true);
+  assert.equal(client.messageCount(), 0);
+  stop();
+});
+
+test('offline startup and failed registration recover on reconnect', async () => {
+  const client = await offlineClientHarness();
+  client.navigator.onLine = false;
+  client.setFailed(true);
+  const reports = [];
+  const stop = client.watchOfflineUpdates(report => reports.push(report));
+  await client.flush();
+  assert.equal(client.registrations(), 1);
+  assert.equal(client.checks(), 0);
+  client.setFailed(false);
+  client.navigator.onLine = true;
+  client.window.dispatchEvent(new Event('online'));
+  await client.flush();
+  assert.equal(client.registrations(), 2);
+  assert.equal(client.checks(), 1);
+  assert.equal(reports.at(-1).ready, false);
+  stop();
+});
+
+test('explicit activation waits for controllerchange, handles refusal, and times out safely', async () => {
+  const client = await offlineClientHarness();
+  await assert.rejects(client.activateOfflineUpdate(client.registration), /No update/);
+  client.registration.waiting = client.nextWorker;
+  let completed = false;
+  const applying = client.activateOfflineUpdate(client.registration).then(() => completed = true);
+  assert.equal(client.lastMessage().type, 'activate-update');
+  client.reply({ accepted: true });
+  await client.flush();
+  assert.equal(completed, false, 'acknowledgment is not a new controller');
+  client.serviceWorker.controller = client.nextWorker;
+  client.serviceWorker.dispatchEvent(new Event('controllerchange'));
+  await applying;
+  assert.equal(completed, true);
+  assert.equal(client.timerCount(), 0);
+
+  client.serviceWorker.controller = client.oldWorker;
+  const refused = client.activateOfflineUpdate(client.registration);
+  client.reply({ accepted: false, reason: 'Close other windows.' });
+  await assert.rejects(refused, /Close other windows/);
+  assert.equal(client.timerCount(), 0);
+
+  const slow = client.activateOfflineUpdate(client.registration);
+  client.expireTimers();
+  await assert.rejects(slow, /taking longer/);
+  assert.equal(client.timerCount(), 0);
+});
+
+test('application update is explicit, saves before activation, and is blocked during unsafe operations', async () => {
+  const app = await readFile(new URL('../src/App.svelte', import.meta.url), 'utf8');
+  const action = app.slice(app.indexOf('  async function applyUpdate()'), app.indexOf('  function closeMenus('));
+  assert.match(action, /!loaded \|\| busy \|\| recoveryBusy \|\| catalogLoading/);
+  assert.match(action, /performanceOpen \|\| document\.querySelector/);
+  assert.ok(action.indexOf('saveLocal(project)') < action.indexOf('activateOfflineUpdate(update.registration)'));
+  assert.match(action, /Could not save before updating:[^]*?return;/);
+  assert.ok(action.indexOf('await activateOfflineUpdate') < action.indexOf('window.location.reload()'));
+  assert.match(app, /watchOfflineUpdates\(update => offlineUpdate = update\)/);
+  assert.match(app, /transportLocked = \$derived\([^\n]*applyingUpdate/);
+  assert.ok(!app.includes('class="panic-control"'));
 });

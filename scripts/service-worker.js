@@ -67,7 +67,35 @@ self.addEventListener('fetch', event => {
 });
 
 self.addEventListener('message', event => {
-  if (event.data?.type !== 'offline-status' || !event.ports[0])
+  const port = event.ports[0];
+
+  if (!port)
+    return;
+
+  if (event.data?.type === 'activate-update') {
+    event.waitUntil((async () => {
+      try {
+        const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        const studioWindows = windows.filter(client => client.url.startsWith(scope));
+
+        // The requesting tab has saved its composition. Do not replace the
+        // controller underneath another tab or an installed PWA window.
+        if (studioWindows.length !== 1 || studioWindows[0].id !== event.source?.id) {
+          port.postMessage({ accepted: false, reason: 'Close other Schreger tabs and installed app windows, then try again.' });
+          return;
+        }
+
+        await self.skipWaiting();
+        port.postMessage({ accepted: true });
+      } catch {
+        port.postMessage({ accepted: false, reason: 'Could not activate the update. Close all Schreger windows and reopen.' });
+      }
+    })());
+
+    return;
+  }
+
+  if (event.data?.type !== 'offline-status')
     return;
 
   event.waitUntil((async () => {
@@ -75,6 +103,6 @@ self.addEventListener('message', event => {
     const present = await Promise.all([...assetUrls].map(url => cache.match(url)));
     const complete = present.every(Boolean);
 
-    event.ports[0].postMessage({ complete, version: VERSION });
+    port.postMessage({ complete, version: VERSION });
   })());
 });

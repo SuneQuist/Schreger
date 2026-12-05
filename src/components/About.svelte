@@ -48,7 +48,7 @@
     </header>
     <div class="about-intro">
       <div class="brand">Schreger</div>
-      <small>Version 1.0.0-rc.5 · Release candidate</small>
+      <small>Version 1.0.0-rc.6 · Release candidate</small>
       <p>Free and open-source music studio. No accounts, subscriptions or advertising.</p>
       {#if sourceUrl}
         <p><a href={sourceUrl} target="_blank" rel="noopener">Source code</a></p>

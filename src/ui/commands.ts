@@ -23,7 +23,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
         detail: 'Enable audio first. Works even with a note, section or toolbar button selected. Text entry and modal dialogs retain their own keys; Enter activates a focused button.'
       },
       { keys: ['Ctrl', 'Space'], action: 'Stop and return to the beginning' },
-      { keys: ['Panic'], action: 'Silence all audio channels without rewinding', detail: 'Cancels an active WAV export. On mobile, find it under Application settings.' },
+      { keys: ['Panic'], action: 'Silence all audio channels without rewinding', detail: 'Cancels an active WAV export. Find it in View, or Settings → Application → View on mobile.' },
       { keys: ['Ctrl', '←'], action: 'Switch to Arrangement' },
       { keys: ['Ctrl', '→'], action: 'Switch to Instrument' },
       { keys: ['Ctrl', 'Z'], action: 'Undo the last edit', detail: 'Also works in all Soundboard tabs; pauses playback if necessary.' },

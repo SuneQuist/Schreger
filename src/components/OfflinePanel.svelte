@@ -20,6 +20,9 @@
       if (!registration || (retry && failed))
         registration = await registerOffline();
 
+      if (retry && registration.active && !registration.installing && !registration.waiting)
+        await registration.update();
+
       if (!registration.active) {
         status = registration.installing || registration.waiting
           ? 'Preparing offline files. Leave this tab open until complete.'
@@ -33,7 +36,7 @@
       }
 
       if (registration.waiting)
-        status += ' An update is ready; close all studio tabs and reopen.';
+        status += ' An update is ready. Close settings and use the update banner, or close all studio windows and reopen.';
     } catch (error) {
       status = error instanceof Error ? error.message : String(error);
     } finally {
