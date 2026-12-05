@@ -1,0 +1,300 @@
+/* Shared form controls, segmented buttons, menu triggers and scrollbars. */
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button,
+select,
+input:not([type=range]):not([type=checkbox]):not([type=file]) {
+  background: var(--control);
+  border: 1px solid var(--control-line);
+  border-radius: 3px;
+  padding: 6px 9px;
+  min-height: 28px;
+  min-width: 0;
+}
+
+button, select, option {
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+button:hover:not(:disabled), summary:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+button:disabled,
+select:disabled,
+input:disabled {
+  opacity: .42;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--primary);
+  color: var(--primary-text);
+  border-color: var(--primary);
+  font-weight: 500;
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+button.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+input[type=range] {
+  accent-color: var(--accent);
+  min-width: 0;
+  margin: 3px 0;
+}
+
+input[type=number] {
+  width: 65px;
+}
+
+input[type=checkbox] {
+  accent-color: var(--accent);
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+svg:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.mini {
+  padding: 4px !important;
+  font-size: 10px;
+}
+
+.engaged {
+  background: var(--engaged) !important;
+  color: var(--engaged-text) !important;
+  border-color: var(--engaged) !important;
+}
+
+.editor-zoom {
+  display: flex;
+  margin-left: auto;
+}
+
+.zoom-controls button {
+  padding: 4px 8px;
+  min-width: 30px;
+  font-size: 12px;
+}
+
+.zoom-controls .zoom-reset {
+  min-width: 54px;
+  font-variant-numeric: tabular-nums;
+}
+
+.check {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  color: var(--label-text);
+  font-size: 12px;
+}
+
+summary {
+  background: var(--control);
+  border: 1px solid var(--control-line);
+  border-radius: 3px;
+  padding: 6px 9px;
+  min-height: 28px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+/* The arrangement and instrument editor are independent workspaces. */
+.workspace-switch {
+  padding: 0;
+  margin-left: auto;
+}
+
+.workspace-switch button {
+  padding: 6px 10px;
+}
+
+.workspace-switch button[aria-pressed=true] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-text);
+}
+
+/* Schreger workspace chrome. Keep paper engraving independent of the UI theme. */
+.segmented-controls,
+.zoom-controls,
+.workspace-switch {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+  flex-shrink: 0;
+}
+
+.segmented-controls > button,
+.zoom-controls > button,
+.workspace-switch > button {
+  position: relative;
+  border-radius: 0;
+}
+
+.segmented-controls > button:first-child,
+.zoom-controls > button:first-child,
+.workspace-switch > button:first-child {
+  border-radius: 3px 0 0 3px;
+}
+
+.segmented-controls > button:last-child,
+.zoom-controls > button:last-child,
+.workspace-switch > button:last-child {
+  border-radius: 0 3px 3px 0;
+}
+
+.segmented-controls > button + button,
+.zoom-controls > button + button,
+.workspace-switch > button + button {
+  margin-left: -1px;
+}
+
+.segmented-controls > button[aria-pressed="true"],
+.workspace-switch > button[aria-pressed="true"] {
+  z-index: 1;
+}
+
+.segmented-controls > button:focus-visible,
+.zoom-controls > button:focus-visible,
+.workspace-switch > button:focus-visible {
+  z-index: 2;
+}
+
+/* Gold identifies expandable controls; purple is reserved for musical selection. */
+details[name="toolbar-menu"] > summary,
+.library-panel > summary,
+.instrument-layout {
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  color: var(--menu-text);
+}
+
+details[name="toolbar-menu"] > summary,
+.library-panel > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  min-height: 28px;
+  padding: 6px 9px;
+  border-radius: 3px;
+  cursor: pointer;
+  user-select: none;
+}
+
+details[name="toolbar-menu"] > summary::-webkit-details-marker,
+.library-panel > summary::-webkit-details-marker {
+  display: none;
+}
+
+details[name="toolbar-menu"] > summary::after,
+.library-panel > summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+details[name="toolbar-menu"][open] > summary::after,
+.library-panel[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+details[name="toolbar-menu"] > summary:hover,
+.library-panel > summary:hover,
+.instrument-layout:hover:not(:disabled) {
+  background-color: var(--menu-hover);
+}
+
+/* Keep native select semantics while controlling the arrow's alignment. */
+select:not([multiple]):not([size]) {
+  appearance: none;
+  background-image: var(--select-chevron);
+  background-position: right 9px center;
+  background-repeat: no-repeat;
+  background-size: 12px 12px;
+  padding-right: 29px;
+}
+
+@media (forced-colors: active) {
+  select:not([multiple]):not([size]) {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
+/* Hardware-inspired controls without obscuring text or reserving a new accent. */
+button:not(.quiet) {
+  box-shadow: inset 0 1px 0 #ffffff08;
+}
+
+button:not(:disabled):active {
+  box-shadow: inset 0 2px 3px #0003;
+}
+
+button[aria-pressed="true"].engaged {
+  box-shadow: inset 0 1px 3px #0004, inset 0 -2px 0 #ffffff35;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #72716e #252525;
+}
+
+:root[data-theme="light"] * {
+  scrollbar-color: #a39d92 #e5e1da;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] * { scrollbar-color: #a39d92 #e5e1da; }
+}
+
+/* Blue identifies primary transport and active workspace controls. Purple
+   remains the selection color and the running transport indication. */
+.workspace-switch > button[aria-pressed="true"],
+.editor-mode-switch > button[aria-pressed="true"],
+.mobile-header .mobile-workspace-switch > button[aria-pressed="true"],
+.mobile-header .mobile-pan[aria-pressed="true"],
+.desktop-transport-control[aria-pressed="true"],
+.listening-modes > button[aria-pressed="true"],
+.ghost-toggle[aria-pressed="true"] {
+  background: var(--primary) !important;
+  border-color: var(--primary) !important;
+  color: var(--primary-text) !important;
+}
+
+button.primary.transport-running,
+.mobile-header .mobile-icon.primary.transport-running {
+  background: var(--transport-running);
+  border-color: var(--transport-running);
+  color: var(--primary-text);
+}
+
+button.primary.transport-running:hover:not(:disabled) {
+  background: var(--transport-running-hover);
+}

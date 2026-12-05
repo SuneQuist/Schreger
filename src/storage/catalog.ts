@@ -1,5 +1,5 @@
-import { SoundBankLoader } from 'spessasynth_core';
-import { MAX_BANK_BYTES, validateSoundFont, soundFontId, type SoundFontFile } from '../core/soundfont';
+import { BasicSoundBank, SoundBankLoader } from 'spessasynth_core';
+import { MAX_BANK_BYTES, validateSoundFont, soundFontVersion, soundFontId, type SoundFontFile } from '../core/soundfont';
 import { readCatalogBank, type CatalogBank } from '../core/catalog';
 
 // Use the same SoundFont parser as the playback engine, including its
@@ -10,7 +10,7 @@ export function inspectSoundFont(id: string, name: string, buffer: ArrayBuffer):
 
 export async function inspectImportedBank(file: SoundFontFile): Promise<CatalogBank> {
   if (file.data.size > MAX_BANK_BYTES)
-    throw Error('SoundFont exceeds the 128 MiB per-file limit.');
+    throw Error('SoundFont exceeds the 256 MiB per-file limit.');
 
   const buffer = await file.data.arrayBuffer();
 
@@ -18,6 +18,9 @@ export async function inspectImportedBank(file: SoundFontFile): Promise<CatalogB
 
   if (await soundFontId(buffer) !== file.id)
     throw Error('SoundFont contents do not match the saved library identity.');
+
+  if ((soundFontVersion(buffer) ?? 2) >= 3)
+    await BasicSoundBank.ready;
 
   return inspectSoundFont(file.id, file.name, buffer);
 }

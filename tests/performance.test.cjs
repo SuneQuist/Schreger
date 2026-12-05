@@ -38,7 +38,7 @@ test('instrument identity and harmony stay independent of the selected editing l
   assert.equal(instrumentFamily({ ...guitar, bankId: 'custom', layout: undefined }), 'melodic');
   assert.equal(instrumentFamily({ ...guitar, bankId: 'custom', layout: 'tablature' }), 'tablature');
   assert.deepEqual(tuning(violin), [76, 69, 62, 55]);
-  assert.deepEqual(harmonyStyles(violin), ['arpeggio', 'root-fifth']);
+  assert.deepEqual(harmonyStyles(violin), ['arpeggio', 'root-fifth', 'root']);
   const notes = generateHarmony(guitar, { chords: [{ root: 0, quality: 'major' }], octave: 3, style: 'block', ticksPerChord: PPQ, step: PPQ / 2, velocity: 100 });
   assert.equal(new Set(notes.map(note => note.fingering.string)).size, 3);
 });
@@ -177,7 +177,8 @@ test('Realistic dialog is wired to one project commit, independent review, and c
   assert.ok(app.includes('onKeep={keepPerformance}'));
   assert.ok(app.includes('!soundboardOpen && !performanceOpen'));
   assert.ok(app.includes('commitPlacement(placement)'));
-  assert.ok(editor.includes('engine.play(reviewProject('));
+  assert.ok(editor.includes('reviewProject(project, track, preparedTake, marker)'));
+  assert.ok(editor.includes('engine.play(playback,'));
   assert.ok(editor.includes('onKeep(preparedTake, marker)'));
   assert.ok(editor.includes('dialog.showModal()'));
   assert.ok(editor.includes('voice?.close()'));

@@ -23,10 +23,11 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
         detail: 'Enable audio first. Works even with a note, section or toolbar button selected. Text entry and modal dialogs retain their own keys; Enter activates a focused button.'
       },
       { keys: ['Ctrl', 'Space'], action: 'Stop and return to the beginning' },
+      { keys: ['Panic'], action: 'Silence all audio channels without rewinding', detail: 'Cancels an active WAV export. On mobile, find it under Application settings.' },
       { keys: ['Ctrl', '←'], action: 'Switch to Arrangement' },
       { keys: ['Ctrl', '→'], action: 'Switch to Instrument' },
-      { keys: ['Ctrl', 'Z'], action: 'Undo the last edit' },
-      { keys: ['Ctrl', 'Shift', 'Z'], action: 'Redo the last undone edit' },
+      { keys: ['Ctrl', 'Z'], action: 'Undo the last edit', detail: 'Also works in the Soundboard.' },
+      { keys: ['Ctrl', 'Shift', 'Z'], action: 'Redo the last undone edit', detail: 'Also works in the Soundboard.' },
       { keys: ['Loop button'], action: 'Enable or disable looping', detail: 'Desktop only.' },
       { keys: ['View', 'Metronome'], action: 'Enable or disable the audible beat reference', detail: 'Desktop only; not part of the project or exported audio.' }
     ]
@@ -156,14 +157,29 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     ]
   },
   {
+    title: 'Timeline overview',
+    context: 'The strip below the keyboard/drum grid browses the timeline without changing playback position. Arrangement retains Fit and Follow beside zoom.',
+    commands: [
+      { keys: ['Drag overview'], action: 'Browse the full timeline' },
+      { keys: ['Page Up / Page Down'], action: 'Previous / next distinct note start', detail: 'The bracket keys are alternatives.' },
+      { keys: ['Shift', 'Page Up / Page Down'], action: 'Previous / next populated section (skip whole empty bars)' },
+      { keys: ['Fit'], action: 'Fit the occupied bar range, including long compositions' },
+      { keys: ['Follow'], action: 'Resume following the playback marker after browsing' }
+    ]
+  },
+  {
     title: 'Realistic performance',
     context: 'Open Realistic in the Instrument workspace, or from mobile Instrument settings. Takes are not added automatically.',
     commands: [
       { keys: ['Tap or hold'], action: 'Play a key, string position, mallet bar or drum pad' },
       { keys: ['Labeled computer keys'], action: 'Play keyboard, mallet or drum surfaces' },
       { keys: ['Record'], action: 'Capture a temporary take from the current marker' },
+      { keys: ['Count-in'], action: 'Hear one bar of clicks before recording starts' },
+      { keys: ['Backing'], action: 'Record alongside Track, Ghosts or All' },
+      { keys: ['Connect MIDI'], action: 'Play with available MIDI inputs, including velocity and sustain' },
+      { keys: ['Overdub'], action: 'Add another pass to an unaccepted take without modifying the project' },
       { keys: ['Finish recording'], action: 'End the take, including currently held notes' },
-      { keys: ['Listen'], action: 'Review the recorded instrument without other tracks' },
+      { keys: ['Listen'], action: 'Review the take alone or with the chosen backing tracks' },
       { keys: ['Quantize'], action: 'Optionally align the recorded timing to a musical grid' },
       { keys: ['Keep recording'], action: 'Insert the take as one undoable edit' },
       { keys: ['Discard'], action: 'Remove the temporary take without changing the project' }
@@ -178,6 +194,19 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Arrow keys'], action: 'Adjust a focused knob by one step' },
       { keys: ['Click backdrop or X'], action: 'Close the Soundboard without stopping playback' },
       { keys: ['Esc'], action: 'Dismiss the Soundboard' }
+    ]
+  },
+  {
+    title: 'Soundboard automation',
+    context: 'Edit the selected instrument’s controller points in the Automation tab while paused.',
+    commands: [
+      { keys: ['Click'], action: 'Select an existing automation point or add one on empty space' },
+      { keys: ['Shift', 'Click'], action: 'Toggle a control point in the selection' },
+      { keys: ['Shift', 'Drag'], action: 'Add points inside a selection rectangle', detail: 'The Select toggle provides the same selection mode on touchscreens.' },
+      { keys: ['Drag selected points'], action: 'Move the selected group without replacing another point' },
+      { keys: ['Ctrl', 'A'], action: 'Select all points in the current automation lane' },
+      { keys: ['Delete / Backspace'], action: 'Delete selected automation points' },
+      { keys: ['Ctrl', 'Y'], action: 'Redo inside the Soundboard' }
     ]
   },
   {
@@ -201,6 +230,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Undo / Redo icons'], action: 'Undo or redo an edit from the mobile header' },
       { keys: ['Pinch'], action: 'Zoom around the midpoint of two fingers' },
       { keys: ['Tap ruler'], action: 'Set the playback marker' },
+      { keys: ['Arrangement', 'Meter'], action: 'Change the time signature at the marker’s bar; Reset meter removes a change' },
       { keys: ['Long-press note or section'], action: 'Open contextual editing actions' },
       { keys: ['Long-press empty grid'], action: 'Set the marker and open note actions' },
       { keys: ['Actions'], action: 'Show operations for the selected notes or arrangement sections' },
@@ -216,7 +246,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     title: 'Harmony and rhythm',
     context: 'Instrument editor, when playback is paused. Generated notes use the shared editable note model.',
     commands: [
-      { keys: ['Chords'], action: 'Build chords, arpeggios or a progression for the current instrument' },
+      { keys: ['Chords'], action: 'Build chords, arpeggios or a shared progression for one or more instruments' },
       { keys: ['Rhythm'], action: 'Generate a basic beat for a General MIDI drum kit' },
       { keys: ['Use progression'], action: 'Create a chord sequence from a key and progression preset' },
       { keys: ['Insert notes'], action: 'Add generated music at the marker while preserving existing notes' }
@@ -236,8 +266,12 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['+ / − instrument buttons'], action: 'Add or remove an instrument track' },
       { keys: ['Double-click instrument'], action: 'Open its editor' },
       { keys: ['M / S buttons'], action: 'Mute or solo an instrument' },
-      { keys: ['SoundFont libraries'], action: 'Import or manage SF2 instrument libraries' },
+      { keys: ['G button'], action: 'Toggle an instrument as a read-only ghost reference' },
+      { keys: ['Track / Ghosts / All'], action: 'Listen to the selected track, selected plus ghosted tracks, or the normal composition' },
+      { keys: ['Note Actions'], action: 'Set or adjust velocity, quantize starts or humanize selected notes' },
+      { keys: ['SoundFont libraries'], action: 'Import or manage SF2 / SF3 instrument libraries' },
       { keys: ['View'], action: 'Change appearance and view settings' },
+      { keys: ['View', 'About Schreger'], action: 'View version, source link and third-party credits' },
       { keys: ['Book icon'], action: 'Open the searchable music theory reference' },
       { keys: ['Recovery'], action: 'Create or restore local project checkpoints' },
       { keys: ['Offline'], action: 'Check offline assets and local storage' }

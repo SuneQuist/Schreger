@@ -1,6 +1,8 @@
 <script lang="ts">
-  let { totalTicks, measureTicks, beatTicks, position, loop, loopStart, loopEnd,
+  import { measureAt, PPQ, type Project } from '../core/project';
+  let { project, totalTicks, measureTicks, beatTicks, position, loop, loopStart, loopEnd,
     disabled, onSeek, onLoop }: {
+    project?: Project;
     totalTicks: number;
     measureTicks: number;
     beatTicks: number;
@@ -16,8 +18,9 @@
   let seekDraft = $state<number | null>(null);
 
   function positionLabel(tick: number): string {
-    const bar = Math.floor(tick / measureTicks) + 1;
-    const beat = Math.floor(tick % measureTicks / beatTicks) + 1;
+    const measure = project ? measureAt(project, tick) : undefined;
+    const bar = measure ? measure.bar + 1 : Math.floor(tick / measureTicks) + 1;
+    const beat = measure ? Math.floor((tick - measure.start) / (PPQ * 4 / measure.meter[1])) + 1 : Math.floor(tick % measureTicks / beatTicks) + 1;
 
     return tick === totalTicks ? 'End' : `${bar}:${beat}`;
   }

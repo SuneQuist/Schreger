@@ -1,0 +1,31 @@
+Schreger — Privacy and local storage
+
+Schreger's application code has no required account, analytics service,
+advertising service or cloud project storage. The editor, synthesis, MIDI
+recording and supported imports run on your device. The native project and
+preferences are stored in the browser's local storage; recovery checkpoints
+and imported SoundFonts are stored in IndexedDB. Offline installation uses
+Cache Storage. These are associated with the website's origin and your browser
+profile, not an account. They are not encrypted by Schreger.
+
+The site host receives normal web requests for application files, the default
+SoundFont and optional libraries that you explicitly download. The host may
+keep access logs (for example IP addresses and browser information). Review
+its privacy notice. Clicking external source or credit links opens the
+corresponding website. The optional local recognition setup script downloads
+third-party components during installation; the public release omits them.
+
+Clearing site data, changing domain or browser, private browsing restrictions,
+quota errors, browser storage eviction and device loss can remove local work.
+Save a native .music.json copy and keep the original SoundFonts separately.
+Use Recovery for available local checkpoints. Unaccepted performance takes
+are temporary and may be lost if the browser or device terminates.
+
+Web MIDI, where supported, requires browser/device permission. This application
+captures note and supported controller events, not microphone audio. Exported
+files are generated locally. A hosted build should use a dedicated HTTPS origin;
+other applications on the same origin can access its browser storage.
+
+A local-first design is not a guarantee of absolute security or persistence.
+No external source-code or asset website needs to be contacted to compose after
+all necessary offline assets have been successfully cached.

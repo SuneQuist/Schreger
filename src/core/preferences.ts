@@ -30,6 +30,13 @@ function bounded(value: unknown, fallback: number, min: number, max: number): nu
   return Math.round(Math.max(min, Math.min(max, value)));
 }
 
+function timelineZoom(value: unknown, fallback: number, minimum: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    return fallback;
+
+  return Math.max(minimum, Math.min(MAX_ZOOM, Math.round(value * 1000) / 1000));
+}
+
 export function normalizePreferences(value: unknown): Preferences {
   if (typeof value !== 'object' || value === null)
     return { ...DEFAULT_PREFERENCES };
@@ -41,9 +48,9 @@ export function normalizePreferences(value: unknown): Preferences {
 
   return {
     theme,
-    zoom: bounded(input.zoom, DEFAULT_PREFERENCES.zoom, MIN_EDITOR_ZOOM, MAX_ZOOM),
+    zoom: timelineZoom(input.zoom, DEFAULT_PREFERENCES.zoom, MIN_EDITOR_ZOOM),
     scoreZoom: bounded(input.scoreZoom, DEFAULT_PREFERENCES.scoreZoom, MIN_SCORE_ZOOM, MAX_ZOOM),
-    arrangementZoom: bounded(input.arrangementZoom, DEFAULT_PREFERENCES.arrangementZoom, MIN_ARRANGEMENT_ZOOM, MAX_ZOOM),
+    arrangementZoom: timelineZoom(input.arrangementZoom, DEFAULT_PREFERENCES.arrangementZoom, MIN_ARRANGEMENT_ZOOM),
     tracksWidth: bounded(input.tracksWidth, DEFAULT_PREFERENCES.tracksWidth, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH),
     soundWidth: bounded(input.soundWidth, DEFAULT_PREFERENCES.soundWidth, PANEL_MIN_WIDTH, PANEL_MAX_WIDTH)
   };

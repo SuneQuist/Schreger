@@ -7,7 +7,7 @@
   import { touchHold, type TouchPoint } from '../../ui/touch-gestures';
   import { renderMeasure, tickAtX, xAtTick, type ScoreGeometry, type NoteHit } from './renderer';
 
-  let { zoom = 100, tool = 'edit', measure, lastMeasure, clef, signature, meter, engraving, selection, playhead, disabled, seekDisabled,
+  let { zoom = 100, tool = 'edit', measure, lastMeasure, clef, signature, meter, showMeter = false, engraving, selection, playhead, disabled, seekDisabled,
     onSeek, onSelect, onAdd, onMove, onDelete, onKeydown, onContext }: {
     zoom?: number;
     tool?: EditorTool;
@@ -16,6 +16,7 @@
     clef: Clef;
     signature: string;
     meter: [number, number];
+    showMeter?: boolean;
     engraving?: EngravingLayout;
     selection: string[];
     playhead: number | null;
@@ -30,8 +31,8 @@
     onContext: (id?: string, tick?: number) => void;
   } = $props();
 
-  let host: HTMLDivElement;
-  let surface: HTMLDivElement;
+  let host!: HTMLDivElement;
+  let surface!: HTMLDivElement;
   let geometry = $state.raw<ScoreGeometry | null>(null);
   let renderError = $state('');
   let keyboardFocused = $state(false);
@@ -46,6 +47,7 @@
     const currentSignature = signature;
     const currentMeter = meter;
     const currentEngraving = engraving;
+    const displayMeter = showMeter;
     let cancelled = false;
 
     // The full VexFlow npm entry registers its bundled music fonts.
@@ -54,7 +56,7 @@
         return;
 
       try {
-        geometry = renderMeasure(host, currentMeasure, currentClef, currentSignature, currentMeter, currentEngraving);
+        geometry = renderMeasure(host, currentMeasure, currentClef, currentSignature, currentMeter, currentEngraving, displayMeter);
         renderError = '';
       } catch (error) {
         geometry = null;
@@ -278,11 +280,14 @@
 </script>
 
 <section class="score-measure" data-measure-index={measure.index}>
+  <!-- Interactive score surface provides a keyboard cursor and note commands. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div
     class="score-surface"
     use:touchHold={openContext}
     bind:this={surface}
     role="application"
+    aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Enter Shift+Enter Control+Enter Delete Backspace Escape"
     aria-label={`Measure ${measure.index + 1}. Arrow keys move the cursor, Enter adds or selects, Shift Enter toggles, Control Enter seeks.`}
     tabindex="0"
     style:zoom={`${zoom}%`}

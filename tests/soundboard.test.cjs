@@ -156,7 +156,7 @@ test('Soundboard is an on-demand modal with backdrop close and a passive analyze
   assert.ok(engine.includes('silent.gain.value = 0'));
   assert.ok(engine.includes('tap.analyser.connect(silent)'));
   assert.ok(!engine.includes('monitorOutput(this.context, this.limiter)'));
-  assert.ok(readFileSync(path.join(root, 'public/textures/soundboard-wood.webp')).length > 1000);
+  assert.ok(readFileSync(path.join(root, 'public/textures/soundboard-wood.svg')).length > 1000);
 });
 
 test('delete fallback uses full selection IDs, not visible note rows', () => {
@@ -336,7 +336,7 @@ test('analyzer opens once for the track and remains stable through playback and 
   const analyzer = read('src/components/SoundAnalyzer.svelte');
   const panel = read('src/components/SoundPanel.svelte');
   const grid = read('src/editors/GridEditor.svelte');
-  const css = read('src/app.css');
+  const css = ['theme', 'instrument', 'mobile'].map(name => read(`src/styles/${name}.css`)).join('\n');
 
   assert.ok(app.includes('let engine = $state.raw<AudioEngine | undefined>(undefined)'));
   assert.ok(board.includes('untrack(() => track)'));

@@ -1,31 +1,36 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { instrumentFamily, noteName, tuning } from '../core/instruments';
-  import { PPQ, type Patch } from '../core/project';
+  import { PPQ, measureAt, type Project, type Patch, type Track } from '../core/project';
   import {
     CHORD_QUALITIES, PITCH_CLASSES, PROGRESSIONS, chordName, generateBeat,
-    generateHarmony, harmonyOctave, harmonyStyles, progression,
-    type Chord, type ChordQuality, type GeneratedNote, type HarmonyStyle
+    generateHarmonyParts, harmonyOctave, harmonyStyles, progression,
+    type Chord, type ChordQuality, type HarmonyPart, type HarmonyStyle, type HarmonyTarget
   } from '../core/harmony';
 
-  let { instrument, meter, marker, maxTicks, onInsert, onClose }: {
+  let { instrument, tracks, selectedId, meter, project, marker, maxTicks, onInsert, onClose }: {
     instrument: Patch;
+    tracks: Track[];
+    selectedId: string;
     meter: [number, number];
+    project?: Project;
     marker: number;
     maxTicks: number;
-    onInsert: (notes: GeneratedNote[]) => boolean;
+    onInsert: (parts: HarmonyPart[]) => boolean;
     onClose: () => void;
   } = $props();
 
   const STYLE_LABELS: Record<HarmonyStyle, string> = {
     block: 'Together (chords)',
     arpeggio: 'Arpeggio',
-    'root-fifth': 'Root and fifth'
+    'root-fifth': 'Root and fifth',
+    root: 'Root notes'
   };
   const QUALITY_LABELS: Record<ChordQuality, string> = {
     major: 'Major', minor: 'Minor', diminished: 'Diminished',
     augmented: 'Augmented', sus2: 'Suspended 2', sus4: 'Suspended 4',
-    dominant7: 'Dominant seventh', major7: 'Major seventh', minor7: 'Minor seventh'
+    dominant7: 'Dominant seventh', major7: 'Major seventh', minor7: 'Minor seventh',
+    halfDiminished7: 'Half-diminished seventh', diminished7: 'Diminished seventh'
   };
   const qualities = Object.keys(CHORD_QUALITIES) as ChordQuality[];
 
@@ -35,11 +40,26 @@
   let keyRoot = $state(0);
   let presetIndex = $state(0);
   let chords = $state.raw<Chord[]>([{ root: 0, quality: 'major' }]);
-  let octave = $state(untrack(() => harmonyOctave(instrument)));
-  let style = $state<HarmonyStyle>(untrack(() => harmonyStyles(instrument)[0] ?? 'arpeggio'));
-  let styles = $derived(harmonyStyles(instrument));
+  interface TargetOptions {
+    enabled: boolean;
+    style: HarmonyStyle;
+    octave: number;
+    halfTime: boolean;
+  }
+
+  let targetOptions = $state<Record<string, TargetOptions>>(untrack(() => Object.fromEntries(tracks.map(track => [track.id, {
+    enabled: track.id === selectedId,
+    style: harmonyStyles(track.instrument)[0] ?? 'arpeggio',
+    octave: harmonyOctave(track.instrument),
+    halfTime: false
+  } satisfies TargetOptions]))));
+  let eligibleTracks = $derived(tracks.filter(track => !track.instrument.isDrum || !track.instrument.bankId));
+  let targets = $derived(eligibleTracks.filter(track => targetOptions[track.id]?.enabled).map(track => ({
+    track, ...targetOptions[track.id]
+  } satisfies HarmonyTarget)));
   let layout = $derived(instrumentFamily(instrument));
   let measureTicks = $derived(PPQ * 4 * meter[0] / meter[1]);
+  let insertionMeasure = $derived(project ? measureAt(project, marker) : { bar: Math.floor(marker / measureTicks), start: Math.floor(marker / measureTicks) * measureTicks });
   let length = $state('bar');
   let step = $state(PPQ / 2);
   let velocity = $state(100);
@@ -51,20 +71,22 @@
   let duration = $derived(instrument.isDrum ? beatBars * measureTicks : chords.length * ticksPerChord);
   let preview = $derived.by(() => {
     try {
-      const notes = instrument.isDrum
-        ? generateBeat(instrument, beatBars, meter, halfTime)
-        : generateHarmony(instrument, { chords, octave, style, ticksPerChord, step, velocity });
+      const parts = instrument.isDrum
+        ? [{ trackId: selectedId, notes: generateBeat(instrument, beatBars, meter, halfTime) }]
+        : generateHarmonyParts(targets, { chords, ticksPerChord, step, velocity }, meter);
 
       if (marker + duration > maxTicks)
         throw Error('This sequence exceeds the project length limit.');
 
-      return { notes, error: '' };
+      return { parts, error: '' };
     } catch (cause) {
-      return { notes: [] as GeneratedNote[], error: cause instanceof Error ? cause.message : String(cause) };
+      return { parts: [] as HarmonyPart[], error: cause instanceof Error ? cause.message : String(cause) };
     }
   });
 
-  let firstNotes = $derived(preview.notes.filter(note => note.start < (instrument.isDrum ? measureTicks : ticksPerChord)));
+  let noteCount = $derived(preview.parts.reduce((sum, part) => sum + part.notes.length, 0));
+  let firstNotes = $derived((preview.parts.find(part => part.trackId === selectedId)?.notes ?? [])
+    .filter(note => note.start < (instrument.isDrum ? measureTicks : ticksPerChord)));
   let firstPitches = $derived([...new Set(firstNotes.map(note => note.key))].map(noteName));
   let firstFingerings = $derived.by(() => {
     if (layout !== 'strings' && layout !== 'tablature')
@@ -97,10 +119,10 @@
   function insert() {
     insertError = '';
 
-    if (!preview.notes.length || preview.error)
+    if (!noteCount || preview.error)
       return;
 
-    if (onInsert(preview.notes))
+    if (onInsert(preview.parts))
       dialog.close();
     else
       insertError = 'Could not insert these notes. Check the project limits and playback status.';
@@ -131,7 +153,7 @@
       </div>
     {/if}
   {:else}
-    <p>Choose a progression or add your own chords. The notes will be adapted to this instrument's layout and tuning.</p>
+    <p>Choose a progression or add your own chords. Apply it to one or more instruments at the marker; each uses its own tuning and playing style.</p>
     <div class="harmony-fields">
       <label>Key
         <select bind:value={keyRoot}>
@@ -181,16 +203,6 @@
     </div>
 
     <div class="harmony-fields">
-      <label>Play as
-        <select bind:value={style}>
-          {#each styles as option}
-            <option value={option}>{STYLE_LABELS[option]}</option>
-          {/each}
-        </select>
-      </label>
-      <label>Octave
-        <input type="number" min="0" max="8" bind:value={octave} />
-      </label>
       <label>Length per chord
         <select bind:value={length}>
           <option value="bar">1 bar</option>
@@ -199,7 +211,7 @@
           <option value={String(PPQ)}>Quarter note</option>
         </select>
       </label>
-      {#if style !== 'block'}
+      {#if targets.some(target => !target.track.instrument.isDrum && (target.style === 'arpeggio' || target.style === 'root-fifth'))}
         <label>Note spacing
           <select bind:value={step}>
             <option value={PPQ}>1/4</option>
@@ -212,29 +224,53 @@
         <input type="number" min="1" max="127" bind:value={velocity} />
       </label>
     </div>
-    {#if style === 'root-fifth'}
-      <small>Alternate between the root and fifth of each chord for a simple accompaniment or bass line.</small>
-    {:else if !styles.includes('block')}
-      <small>This layout uses one note at a time by default. Arpeggios play chord tones in sequence.</small>
-    {:else if style === 'block' && layout === 'tablature'}
-      <small>Fretted chord shapes use distinct strings and a limited fret span; these are suggested voicings, not a guarantee of playability.</small>
-    {:else if style === 'block'}
-      <small>All chord tones begin together. Change to arpeggio to play those notes one at a time.</small>
-    {/if}
+    <fieldset class="harmony-targets">
+      <legend>Apply to instruments</legend>
+      {#each eligibleTracks as track (track.id)}
+        <div class="harmony-target">
+          <label class="target-name">
+            <input type="checkbox" bind:checked={targetOptions[track.id].enabled} />
+            <span>{track.name}</span>
+          </label>
+          {#if track.instrument.isDrum}
+            <select aria-label={`Rhythm for ${track.name}`} disabled={!targetOptions[track.id].enabled}
+              bind:value={targetOptions[track.id].halfTime}>
+              <option value={false}>Straight beat</option><option value={true}>Half-time beat</option>
+            </select>
+          {:else}
+            <select aria-label={`Playing style for ${track.name}`} disabled={!targetOptions[track.id].enabled}
+              bind:value={targetOptions[track.id].style}>
+              {#each harmonyStyles(track.instrument) as option}
+                <option value={option}>{STYLE_LABELS[option]}</option>
+              {/each}
+            </select>
+            <label class="target-octave">Octave
+              <input aria-label={`Octave for ${track.name}`} type="number" min="0" max="8"
+                disabled={!targetOptions[track.id].enabled} bind:value={targetOptions[track.id].octave} />
+            </label>
+          {/if}
+        </div>
+      {/each}
+      {#if eligibleTracks.length < tracks.length}
+        <small>Custom percussion banks are excluded because their drum mappings can differ.</small>
+      {/if}
+      <small>Chords use simultaneous pitches, arpeggios use sequential pitches, and bass roles use roots or roots and fifths. Fretted voicings are adapted to the tuning.</small>
+    </fieldset>
   {/if}
 
   {#if preview.error}
     <p class="harmony-error" role="status">{preview.error}</p>
   {:else}
     <div class="harmony-preview" aria-live="polite">
-      <strong>{preview.notes.length} notes · {(duration / PPQ).toFixed(2).replace(/\.?0+$/, '')} quarter-note beats</strong>
-      {#if !instrument.isDrum}
+      <strong>{noteCount} notes · {preview.parts.length} {preview.parts.length === 1 ? 'instrument' : 'instruments'} · {(duration / PPQ).toFixed(2).replace(/\.?0+$/, '')} quarter-note beats</strong>
+      {#if !instrument.isDrum && firstNotes.length}
         <small>First chord: {firstPitches.join(' · ')}</small>
         {#if firstFingerings.length}
           <small>{firstFingerings.join(' / ')}</small>
         {/if}
       {/if}
-      <small>Insert at bar {Math.floor(marker / measureTicks) + 1}, beat {((marker % measureTicks) / (PPQ * 4 / meter[1]) + 1).toFixed(2).replace(/\.?0+$/, '')}. Existing notes take priority.</small>
+      <small>Insert at bar {insertionMeasure.bar + 1}, beat {((marker - insertionMeasure.start) / (PPQ * 4 / meter[1]) + 1).toFixed(2).replace(/\.?0+$/, '')}. Existing notes take priority.
+        {#if project?.meterChanges?.length} Generated lengths use the meter at the marker ({meter.join('/')}).{/if}</small>
     </div>
   {/if}
 
@@ -242,13 +278,13 @@
 
   <div class="harmony-actions">
     <button onclick={() => dialog.close()}>Cancel</button>
-    <button class="primary" disabled={Boolean(preview.error) || !preview.notes.length} onclick={insert}>Insert {instrument.isDrum ? 'rhythm' : 'notes'}</button>
+    <button class="primary" disabled={Boolean(preview.error) || !noteCount} onclick={insert}>Insert {instrument.isDrum ? 'rhythm' : 'notes'}</button>
   </div>
 </dialog>
 
 <style>
   .harmony-dialog {
-    width: min(660px, calc(100vw - 24px));
+    width: min(740px, calc(100vw - 24px));
     max-height: calc(100dvh - 24px);
     overflow: auto;
     background: var(--panel);
@@ -316,6 +352,19 @@
 
   .harmony-error {
     color: var(--error);
+  }
+
+  .harmony-targets { border: 1px solid var(--line); margin: 12px 0; padding: 8px; min-width: 0; }
+  .harmony-targets legend { padding: 0 6px; }
+  .harmony-target { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 1fr) auto; align-items: center; gap: 8px; padding: 5px 0; }
+  .target-name { display: flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+  .target-octave { display: flex; align-items: center; gap: 4px; }
+  .target-octave input { width: 52px; }
+  .harmony-targets small { display: block; margin-top: 6px; }
+  @media (max-width: 520px) {
+    .harmony-target { grid-template-columns: minmax(0, 1fr) auto; }
+    .target-name { grid-column: 1 / -1; }
+    .harmony-target select { width: 100%; }
   }
 
   .harmony-actions {

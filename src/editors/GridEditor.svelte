@@ -1,14 +1,16 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
-  import { PPQ, clamp, makeNote, patchId, type Note, type Track } from '../core/project';
-  import { layoutFor, noteName, noteOnRow, rowForNote, rowsFor } from '../core/instruments';
+  import { onMount, tick, untrack } from 'svelte';
+  import { PPQ, clamp, makeNote, patchId, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../core/project';
+  import { layoutFor, noteName, noteOnRow, rowForNote, rowsFor, visibleGhostNotes, type GhostReference } from '../core/instruments';
   import {
     moveSelectedNotes, notesInRectangle, resizeSelectedNotes, resolveNoteEdits,
     resolveSelectedNoteEdits, toggleNote
   } from '../core/composition';
   import { findNoteHit, noteGrips, type NoteHit, type NoteTarget } from '../core/note-geometry';
-  import { gridLabelWidth, gridRegion, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks, type EditorTool } from '../core/timeline';
-  import { timelineViewport } from '../ui/timeline-viewport';
+  import { displaySpacing, measureSnap, gridLabelWidth, gridRegion, notesInView, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks, zoomForRange, type EditorTool, type TimelineRange } from '../core/timeline';
+  import { browseTimeline, timelineViewport } from '../ui/timeline-viewport';
+  import type { WorkspaceView } from '../ui/workspace-views';
+  import TimelineOverview from '../components/TimelineOverview.svelte';
   import { touchHold, type TouchPoint } from '../ui/touch-gestures';
 
   let {
@@ -21,9 +23,14 @@
     tool = 'edit',
     onZoom,
     resetVersion,
+    memory,
     track,
+    ghosts = [],
     totalTicks,
     measureTicks,
+    boundaries,
+    meterChanges = [],
+    meter = [4, 4],
     playhead,
     disabled,
     seekDisabled,
@@ -44,9 +51,14 @@
     tool?: EditorTool;
     onZoom: (zoom: number) => void;
     resetVersion: number;
+    memory?: WorkspaceView;
     track: Track;
+    ghosts?: GhostReference[];
     totalTicks: number;
     measureTicks: number;
+    boundaries?: readonly number[];
+    meter?: [number, number];
+    meterChanges?: readonly MeterChange[];
     playhead: number | null;
     disabled: boolean;
     seekDisabled: boolean;
@@ -78,7 +90,9 @@
 
   const BOX_DRAG_THRESHOLD = 4;
 
-  let rows = $derived(rowsFor(track.instrument, track.notes));
+  let rows = $derived(rowsFor(track.instrument, track.instrument.isDrum
+    ? [...track.notes, ...ghosts.flatMap(reference => reference.track.notes)]
+    : track.notes));
   let layout = $derived(layoutFor(track.instrument));
   let LABEL_WIDTH = $derived(gridLabelWidth(layout, compact, coarsePointer));
   let width = $derived(LABEL_WIDTH + totalTicks * pixelsPerTick);
@@ -87,10 +101,47 @@
   let touchSelection: string[] | null = null;
   let touchSeek: { pointer: number; tick: number } | null = null;
 
-  let scroll: HTMLDivElement;
-  let grid: SVGSVGElement;
+  let scroll!: HTMLDivElement;
+  let grid!: SVGSVGElement;
   let scrollLeft = $state(0);
   let viewportWidth = $state(0);
+  let following = $state(untrack(() => memory?.following ?? true));
+  let observedResetVersion = untrack(() => resetVersion);
+  let overviewLanes = $derived([{ notes: track.notes }]);
+  let visibleTicks = $derived(Math.max(0, viewportWidth - LABEL_WIDTH) / pixelsPerTick);
+  let visibleStart = $derived(scrollLeft / pixelsPerTick);
+
+  $effect(() => {
+    if (resetVersion !== observedResetVersion) {
+      observedResetVersion = resetVersion;
+      following = true;
+    }
+  });
+
+  function browse(tickPosition: number) {
+    following = false;
+    browseTimeline(scroll, tickPosition * pixelsPerTick);
+    scrollLeft = scroll.scrollLeft;
+  }
+
+  function jump(tickPosition: number, note?: Note) {
+    browse(tickPosition);
+
+    if (!note)
+      return;
+
+    const row = rowForNote(rows, note);
+    if (row >= 0)
+      scroll.scrollTop = revealRangeScroll(HEADER_HEIGHT + row * rowHeight, rowHeight,
+        scroll.scrollTop, scroll.clientHeight, HEADER_HEIGHT, scroll.scrollHeight - scroll.clientHeight);
+  }
+
+  async function fit(range: TimelineRange) {
+    following = false;
+    onZoom(zoomForRange(BASE_PIXELS_PER_TICK, viewportWidth - LABEL_WIDTH, range, MIN_EDITOR_ZOOM));
+    await tick();
+    browse(range.start);
+  }
   let lastView = '';
   let keyboardFocused = $state(false);
   let keyboardTick = $state(0);
@@ -133,6 +184,16 @@
 
     return resolveSelectedNoteEdits(track.notes, drafts, track.instrument);
   });
+
+  // Keep the full note array for gestures, collision detection and selection.
+  // Only the rendered tiles are windowed. Include a pixel margin for grips.
+  let visibleNotes = $derived(notesInView(displayed,
+    Math.max(0, (scrollLeft - 512) / pixelsPerTick),
+    (scrollLeft + (viewportWidth || 1200) + 512) / pixelsPerTick));
+
+  let referenceNotes = $derived(visibleGhostNotes(ghosts, rows,
+    Math.max(0, scrollLeft / pixelsPerTick - PPQ),
+    Math.min(totalTicks, (scrollLeft + (viewportWidth || 1200)) / pixelsPerTick + PPQ)));
 
   let cursor = $derived.by(() => {
     if (tool === 'pan')
@@ -179,12 +240,42 @@
     boxGesture && selectionBox ? boxSelection(boxGesture) : selection
   ));
   let stringGrid = $derived(rows[0]?.string !== undefined);
-  let gridLines = $derived(visibleGridTicks(
-    totalTicks, step, pixelsPerTick, LABEL_WIDTH, scrollLeft, viewportWidth || 1200
-  ));
-  let barLines = $derived(visibleGridTicks(
-    totalTicks, measureTicks, pixelsPerTick, LABEL_WIDTH, scrollLeft, viewportWidth || 1200
-  ).filter(tick => tick < totalTicks));
+
+  let visibleBars = $derived.by(() => {
+    if (!boundaries)
+      return visibleGridTicks(totalTicks, displaySpacing(measureTicks, pixelsPerTick, 1), pixelsPerTick, LABEL_WIDTH, scrollLeft, viewportWidth || 1200).filter(tick => tick < totalTicks);
+
+    const first = Math.max(0, boundaryIndex(boundaries, Math.max(0, (scrollLeft - LABEL_WIDTH) / pixelsPerTick)) - 1);
+    const last = Math.min(boundaries.length - 1, boundaryIndex(boundaries, (scrollLeft + (viewportWidth || 1200)) / pixelsPerTick) + 2);
+    return boundaries.slice(first, last);
+  });
+  let gridLines = $derived.by(() => {
+    const spacing = displaySpacing(step, pixelsPerTick, 4);
+    if (!boundaries)
+      return visibleGridTicks(totalTicks, spacing, pixelsPerTick, LABEL_WIDTH, scrollLeft, viewportWidth || 1200);
+
+    const result: number[] = [];
+    for (const start of visibleBars) {
+      const finish = boundaries[boundaryIndex(boundaries, start) + 1];
+      // Avoid drawing dense subdivision lines in an overview-sized view.
+      if ((finish - start) * pixelsPerTick < 4)
+        continue;
+
+      const local = visibleGridTicks(finish - start, spacing, pixelsPerTick, LABEL_WIDTH,
+        scrollLeft - start * pixelsPerTick, viewportWidth || 1200);
+      result.push(...local.filter(tick => tick > 0 && tick < finish - start).map(tick => start + tick));
+    }
+    return result;
+  });
+  let barLines = $derived.by(() => {
+    let last = -Infinity;
+    return visibleBars.filter(start => {
+      if ((start - last) * pixelsPerTick < 44)
+        return false;
+      last = start;
+      return true;
+    });
+  });
 
   $effect(() => {
     const id = track.id + patchId(track.instrument) + layout + (track.instrument.tuning?.join(',') ?? '') + ':' + rowHeight;
@@ -192,6 +283,7 @@
     if (id === lastView)
       return;
 
+    const remembered = untrack(() => Boolean(memory?.position));
     lastView = id;
     cancel();
 
@@ -203,7 +295,10 @@
       const startAtTop = rows[0]?.string !== undefined || track.instrument.isDrum;
 
       keyboardRow = startAtTop ? 0 : Math.max(0, middleRow);
-      keyboardTick = clamp(playhead ?? 0, 0, Math.max(0, totalTicks - step));
+      keyboardTick = clamp(playhead ?? 0, 0, measureSnap(Math.max(0, totalTicks - 1), step, boundaries));
+
+      if (remembered)
+        return;
 
       scroll.scrollTop = startAtTop ? 0 : Math.max(0, HEADER_HEIGHT + middleRow * rowHeight - 48);
 
@@ -217,10 +312,10 @@
   });
 
   $effect(() => {
-    const lastTick = Math.max(0, totalTicks - step);
+    const lastTick = measureSnap(Math.max(0, totalTicks - 1), step, boundaries);
     const lastRow = Math.max(0, rows.length - 1);
 
-    const snappedTick = Math.min(lastTick, Math.floor(keyboardTick / step) * step);
+    const snappedTick = Math.min(lastTick, measureSnap(keyboardTick, step, boundaries));
 
     if (keyboardTick !== snappedTick)
       keyboardTick = snappedTick;
@@ -248,7 +343,7 @@
     scrollLeft = event.currentTarget.scrollLeft;
   }
 
-  const snap = (ticks: number) => Math.floor(ticks / step + 1e-8) * step;
+  const snap = (ticks: number) => measureSnap(ticks, step, boundaries);
 
   function boxPoint(point: Point): Point {
     const bottom = Math.max(HEADER_HEIGHT, height - 0.001);
@@ -395,7 +490,7 @@
       if (!seekDisabled) {
         const tick = snap((x - LABEL_WIDTH) / pixelsPerTick);
 
-        keyboardTick = clamp(tick, 0, Math.max(0, totalTicks - step));
+        keyboardTick = clamp(tick, 0, measureSnap(Math.max(0, totalTicks - 1), step, boundaries));
 
         const position = clamp(tick, 0, totalTicks);
 
@@ -431,7 +526,7 @@
     }
 
     keyboardRow = rowIndex;
-    keyboardTick = clamp(snap((x - LABEL_WIDTH) / pixelsPerTick), 0, Math.max(0, totalTicks - step));
+    keyboardTick = clamp(snap((x - LABEL_WIDTH) / pixelsPerTick), 0, measureSnap(Math.max(0, totalTicks - 1), step, boundaries));
 
     const target = event.button === 0 && !additive && tool === 'edit' ? hitTarget(x, y) : null;
     const existing = target
@@ -577,7 +672,7 @@
     }
 
     if (activeGesture.mode === 'create') {
-      const target = Math.round(pointerTick / step) * step;
+      const target = measureSnap(pointerTick, step, boundaries, true);
       const remaining = totalTicks - note.start;
       const duration = target <= note.start + step
         ? note.duration
@@ -780,9 +875,10 @@
       event.preventDefault();
 
       if (key === 'ArrowLeft' || key === 'ArrowRight') {
-        const offset = key === 'ArrowLeft' ? -step : step;
+        const target = key === 'ArrowLeft' ? snap(keyboardTick - 1)
+          : boundaries ? Math.min(keyboardTick + step, boundaries[boundaryIndex(boundaries, keyboardTick) + 1]) : keyboardTick + step;
 
-        keyboardTick = clamp(keyboardTick + offset, 0, Math.max(0, totalTicks - step));
+        keyboardTick = clamp(target, 0, measureSnap(Math.max(0, totalTicks - 1), step, boundaries));
       } else {
         const offset = key === 'ArrowUp' ? -1 : 1;
 
@@ -887,11 +983,12 @@
     minimum: MIN_EDITOR_ZOOM,
     onZoom,
     panEnabled: tool === 'pan',
+    followEnabled: following,
     scale: pixelsPerTick,
     origin: LABEL_WIDTH,
     pinnedLeft: LABEL_WIDTH,
     markerTick: playhead,
-    resetVersion
+    resetVersion, memory
   }}
   onscroll={syncScroll}
 >
@@ -928,7 +1025,7 @@
             fill="var(--grid-header-text)"
             font-size={compact ? 13 : 11}
           >
-            {Math.floor(barStart / measureTicks) + 1}
+            {(boundaries ? boundaryIndex(boundaries, barStart) : Math.floor(barStart / measureTicks)) + 1}
           </text>
         {/each}
 
@@ -971,6 +1068,8 @@
       {/each}
     </div>
 
+    <!-- Custom application surface implements keyboard navigation and note editing. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <svg
       bind:this={grid}
       class="grid-notes"
@@ -979,6 +1078,7 @@
       height={height - HEADER_HEIGHT}
       viewBox={`${LABEL_WIDTH} ${HEADER_HEIGHT} ${width - LABEL_WIDTH} ${height - HEADER_HEIGHT}`}
       role="application"
+      aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Enter Shift+Enter Control+Enter Delete Backspace Escape"
       aria-label="Note editor. Drag either edge to resize; selected edits trim intersecting notes. Arrow keys move the cursor, Enter adds or selects, Shift Enter toggles selection, Control Enter seeks, Delete removes selected notes."
       onfocus={() => keyboardFocused = true}
       onblur={() => keyboardFocused = false}
@@ -1021,11 +1121,28 @@
           x2={LABEL_WIDTH + tickPosition * pixelsPerTick}
           y1={HEADER_HEIGHT}
           y2={height}
-          stroke={tickPosition % measureTicks === 0 ? 'var(--grid-measure)' : tickPosition % PPQ === 0 ? 'var(--grid-beat)' : 'var(--grid-subdivision)'}
+          stroke={(boundaries ? (tickPosition - boundaries[boundaryIndex(boundaries, tickPosition)]) % (PPQ * 4 / meterForBar({ timeSignature: meter, meterChanges }, boundaryIndex(boundaries, tickPosition))[1]) === 0 : tickPosition % PPQ === 0) ? 'var(--grid-beat)' : 'var(--grid-subdivision)'}
         ></line>
       {/each}
 
-      {#each displayed as note (note.id)}
+      {#each (visibleBars.length > 1 && (visibleBars[1] - visibleBars[0]) * pixelsPerTick < 4 ? barLines : visibleBars) as barStart (barStart)}
+        <line x1={LABEL_WIDTH + barStart * pixelsPerTick} x2={LABEL_WIDTH + barStart * pixelsPerTick}
+          y1={HEADER_HEIGHT} y2={height} stroke="var(--grid-measure)" pointer-events="none" />
+      {/each}
+
+      <g aria-hidden="true" pointer-events="none" class="ghost-notes">
+        {#each referenceNotes as reference (reference.id)}
+          <rect x={noteLeft(reference.note)} y={HEADER_HEIGHT + reference.row * rowHeight + 3}
+            width={noteWidth(reference.note)} height={rowHeight - 6} rx="3"
+            fill={reference.color} fill-opacity="0.13" stroke={reference.color} stroke-opacity="0.45" />
+          {#if stringGrid && reference.note.duration * pixelsPerTick > 25}
+            <text x={noteLeft(reference.note) + 4} y={HEADER_HEIGHT + reference.row * rowHeight + rowHeight / 2 + 4}
+              fill={reference.color} opacity="0.65" font-size="10">{noteName(reference.note.key)}</text>
+          {/if}
+        {/each}
+      </g>
+
+      {#each visibleNotes as note (note.id)}
         {@const rowIndex = rowForNote(rows, note)}
 
         {#if rowIndex >= 0}
@@ -1054,7 +1171,7 @@
       {/each}
 
       <!-- Grips are drawn above every note body, matching the hit-test order. -->
-      {#each displayed as note (note.id)}
+      {#each visibleNotes as note (note.id)}
         {@const rowIndex = rowForNote(rows, note)}
         {@const selected = selectedIds.has(note.id)}
 
@@ -1126,3 +1243,6 @@
 {#if keyboardFocused}
   <span class="sr-only" aria-live="polite">{rows[keyboardRow]?.label ?? 'Note'}, tick {Math.round(keyboardTick)}</span>
 {/if}
+
+<TimelineOverview {boundaries} lanes={overviewLanes} total={totalTicks} measure={measureTicks} start={visibleStart} span={visibleTicks} precision={1 / pixelsPerTick}
+  {following} onBrowse={browse} onJump={jump} onFit={fit} onFollow={() => following = !following} />

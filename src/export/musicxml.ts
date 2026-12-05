@@ -1,4 +1,5 @@
-import { PPQ, barTicks, type Note, type Project, type Track } from '../core/project';
+import { sampledAutomation } from '../core/automation';
+import { PPQ, barTicks, barBoundaries, meterForBar, type Note, type Project, type Track } from '../core/project';
 import { buildScore, DURATIONS, type ScoreSegment } from '../core/notation/measure';
 import { clefFor, drumSpelling, KEY_SIGNATURES, spellPitch } from '../core/notation/pitch';
 import { TempoMap } from '../core/tempo';
@@ -34,6 +35,7 @@ function partDefinition(track: Track, partId: string, index: number): string {
   const patch = track.instrument;
   const instruments: string[] = [];
   const midi: string[] = [];
+  const sound = `<volume>${track.sound.volume}</volume><pan>${track.sound.pan * .9}</pan>`;
 
   if (patch.isDrum) {
     const keys = [...new Set(track.notes.map(note => note.key))];
@@ -42,7 +44,7 @@ function partDefinition(track: Track, partId: string, index: number): string {
       const id = drumId(partId, key);
 
       instruments.push(`<score-instrument id="${id}"><instrument-name>Drum ${key}</instrument-name></score-instrument>`);
-      midi.push(`<midi-instrument id="${id}"><midi-channel>10</midi-channel><midi-unpitched>${key + 1}</midi-unpitched></midi-instrument>`);
+      midi.push(`<midi-instrument id="${id}"><midi-channel>10</midi-channel><midi-unpitched>${key + 1}</midi-unpitched>${sound}</midi-instrument>`);
     }
   } else {
     const id = `${partId}-I1`;
@@ -50,7 +52,7 @@ function partDefinition(track: Track, partId: string, index: number): string {
     const bank = patch.bankMSB * 128 + patch.bankLSB + 1;
 
     instruments.push(`<score-instrument id="${id}"><instrument-name>${escapeXml(patch.name)}</instrument-name></score-instrument>`);
-    midi.push(`<midi-instrument id="${id}"><midi-channel>${channel}</midi-channel><midi-bank>${bank}</midi-bank><midi-program>${patch.program + 1}</midi-program></midi-instrument>`);
+    midi.push(`<midi-instrument id="${id}"><midi-channel>${channel}</midi-channel><midi-bank>${bank}</midi-bank><midi-program>${patch.program + 1}</midi-program>${sound}</midi-instrument>`);
   }
 
   return `<score-part id="${partId}"><part-name>${name}</part-name>${instruments.join('')}${midi.join('')}</score-part>`;
@@ -105,22 +107,35 @@ export function exportMusicXml(project: Project): string {
   const tempo = new TempoMap(project);
   const measureTicks = barTicks(project);
   const signature = project.keySignature ?? 'C';
-  const [numerator, denominator] = project.timeSignature;
+  const boundaries = barBoundaries(project, project.bars);
+  const meterBars = new Set((project.meterChanges ?? []).map(change => change.bar));
   const parts: string[] = [];
   const definitions: string[] = [];
 
   project.tracks.forEach((track, index) => {
     const partId = `P${index + 1}`;
-    const score = buildScore(track.notes, measureTicks, project.bars);
+    const score = buildScore(track.notes, measureTicks, project.bars, boundaries);
     const measures: string[] = [];
 
     definitions.push(partDefinition(track, partId, index));
 
+    const controls = sampledAutomation({ ...track, automation: track.automation?.filter(point => point.parameter === 'volume' || point.parameter === 'pan') }, tempo, boundaries.at(-1) ?? 0);
+    let controlIndex = 0;
+    const instrumentIds = track.instrument.isDrum
+      ? [...new Set(track.notes.map(note => drumId(partId, note.key)))]
+      : [`${partId}-I1`];
+
     for (const measure of score.measures) {
       const contents: string[] = [];
 
+      const [numerator, denominator] = meterForBar(project, measure.index);
+
       if (measure.index === 0) {
         contents.push(`<attributes><divisions>${PPQ}</divisions><key><fifths>${fifths(signature)}</fifths></key><time><beats>${numerator}</beats><beat-type>${denominator}</beat-type></time><clef>${clefXml(track)}</clef></attributes>`);
+      }
+
+      else if (meterBars.has(measure.index)) {
+        contents.push(`<attributes><time><beats>${numerator}</beats><beat-type>${denominator}</beat-type></time></attributes>`);
       }
 
       // Tempo directions are measured from the beginning of each measure.
@@ -130,6 +145,16 @@ export function exportMusicXml(project: Project): string {
 
           contents.push(`<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${point.bpm}</per-minute></metronome></direction-type><offset>${offset}</offset><sound tempo="${point.bpm}"/></direction>`);
         }
+      }
+
+      while (controlIndex < controls.length && controls[controlIndex].tick < measure.start + measure.duration) {
+        const point = controls[controlIndex++];
+        if (point.tick < measure.start || !instrumentIds.length)
+          continue;
+        const tag = point.parameter === 'volume' ? 'volume' : 'pan';
+        const value = point.parameter === 'volume' ? point.value : point.value * .9;
+        const instruments = instrumentIds.map(id => `<midi-instrument id="${id}"><${tag}>${Number(value.toFixed(5))}</${tag}></midi-instrument>`).join('');
+        contents.push(`<sound>${instruments}<offset>${point.tick - measure.start}</offset></sound>`);
       }
 
       measure.voices.forEach((segments, voiceIndex) => {

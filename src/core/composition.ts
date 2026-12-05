@@ -535,3 +535,170 @@ export function splitSelectedNotes(notes: readonly Note[], selectedIds: Readonly
     ];
   });
 }
+
+export type NoteAdjustment =
+  | { kind: 'set-velocity' | 'adjust-velocity'; value: number }
+  | { kind: 'quantize'; step: number }
+  | { kind: 'humanize'; timingMs: number; velocity: number; keepChords: boolean };
+
+export interface AdjustmentResult {
+  notes: Note[];
+  changed: number;
+  blocked: number;
+}
+
+interface NoteClock {
+  secondsAt(tick: number): number;
+  tickAt(seconds: number): number;
+}
+
+function firstNoteAt(notes: readonly Note[], tick: number): number {
+  let low = 0;
+  let high = notes.length;
+
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+
+    if (notes[middle].start < tick)
+      low = middle + 1;
+    else
+      high = middle;
+  }
+
+  return low;
+}
+
+// Unlike explicit drag edits, these batch tools never shorten or erase another
+// note. Move a whole simultaneous group only when its new position is free.
+export function adjustNotes(
+  notes: readonly Note[], ids: ReadonlySet<string>, instrument: Patch,
+  adjustment: NoteAdjustment, clock: NoteClock, totalTicks: number,
+  random: () => number = Math.random
+): AdjustmentResult {
+  const selected = notes.filter(note => ids.has(note.id));
+  const replacements = new Map<string, Note>();
+  let blocked = 0;
+
+  if (!Number.isSafeInteger(totalTicks) || totalTicks < 1)
+    throw Error('Invalid editor length.');
+
+  function setVelocity(note: Note, value: number) {
+    const velocity = clamp(Math.round(value), 1, 127);
+
+    if (velocity !== note.velocity)
+      replacements.set(note.id, { ...note, velocity });
+  }
+
+  if (adjustment.kind === 'set-velocity' || adjustment.kind === 'adjust-velocity') {
+    if (!Number.isFinite(adjustment.value))
+      throw Error('Choose a valid velocity.');
+
+    for (const note of selected)
+      setVelocity(note, adjustment.kind === 'set-velocity' ? adjustment.value : note.velocity + adjustment.value);
+  } else {
+    const human = adjustment.kind === 'humanize' ? adjustment : null;
+
+    if (adjustment.kind === 'quantize' && (!Number.isSafeInteger(adjustment.step) || adjustment.step < 1))
+      throw Error('Choose a valid quantization grid.');
+
+    if (human && (!Number.isFinite(human.timingMs) || human.timingMs < 0 || human.timingMs > 50 ||
+      !Number.isFinite(human.velocity) || human.velocity < 0 || human.velocity > 30))
+      throw Error('Choose timing from 0–50 ms and velocity variation from 0–30.');
+
+    const laneFor = laneResolver(instrument);
+    const lanes = new Map<string, Note[]>();
+    const longest = new Map<string, number>();
+
+    for (const note of [...notes].sort((a, b) => a.start - b.start)) {
+      const lane = laneFor(note);
+      const entries = lanes.get(lane) ?? [];
+
+      entries.push(note);
+      lanes.set(lane, entries);
+      longest.set(lane, Math.max(longest.get(lane) ?? 0, note.duration));
+    }
+
+    const groups = new Map<number | string, Note[]>();
+
+    for (const note of selected) {
+      const key = !human || human.keepChords ? note.start : note.id;
+      const group = groups.get(key) ?? [];
+      group.push(note);
+      groups.set(key, group);
+
+      if (human?.velocity)
+        setVelocity(note, note.velocity + (random() * 2 - 1) * human.velocity);
+    }
+
+    const moves = [...groups.values()].map(group => {
+      const start = group[0].start;
+      const end = Math.max(...group.map(note => note.start + note.duration));
+      const destination = adjustment.kind === 'quantize'
+        ? Math.round(start / adjustment.step) * adjustment.step
+        : human?.timingMs
+          ? Math.round(clock.tickAt(clock.secondsAt(start) + (random() * 2 - 1) * human.timingMs / 1000))
+          : start;
+      const requested = destination - start;
+      const delta = clamp(requested, -start, Math.max(0, totalTicks - end));
+
+      // Quantization must not move to a non-grid position at the last bar.
+      if (adjustment.kind === 'quantize' && delta !== requested) {
+        blocked += group.length;
+        return { group, delta: 0 };
+      }
+
+      return { group, delta };
+    });
+
+    // Negative moves go left-to-right, positive moves right-to-left. This
+    // frees adjacent slots before moving into them when several notes align.
+    moves.sort((a, b) => {
+      const direction = Number(a.delta >= 0) - Number(b.delta >= 0);
+      return direction || (a.delta < 0 ? a.group[0].start - b.group[0].start : b.group[0].start - a.group[0].start);
+    });
+
+    for (const { group, delta } of moves) {
+      if (!delta)
+        continue;
+
+      const members = new Set(group.map(note => note.id));
+      const collision = group.some(note => {
+        const lane = laneFor(note);
+        const entries = lanes.get(lane)!;
+        const start = note.start + delta;
+        const end = start + note.duration;
+        const first = firstNoteAt(entries, start - (longest.get(lane) ?? 0));
+
+        for (let index = first; index < entries.length && entries[index].start < end; index++) {
+          const other = entries[index];
+
+          if (!members.has(other.id) && other.start + other.duration > start)
+            return true;
+        }
+
+        return false;
+      });
+
+      if (collision) {
+        blocked += group.length;
+        continue;
+      }
+
+      for (const note of group) {
+        const entries = lanes.get(laneFor(note))!;
+        const original = firstNoteAt(entries, note.start);
+        let index = original;
+
+        while (index < entries.length && entries[index].id !== note.id)
+          index++;
+
+        entries.splice(index, 1);
+        const moved = { ...(replacements.get(note.id) ?? note), start: note.start + delta };
+        entries.splice(firstNoteAt(entries, moved.start), 0, moved);
+        replacements.set(note.id, moved);
+      }
+    }
+  }
+
+  return { notes: notes.map(note => replacements.get(note.id) ?? note), changed: replacements.size, blocked };
+}

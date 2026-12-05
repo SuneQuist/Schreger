@@ -1,4 +1,4 @@
-import { MAX_ZOOM } from '../core/timeline';
+import { MAX_ZOOM, roundedZoom } from '../core/timeline';
 
 export interface TouchPoint {
   clientX: number;
@@ -21,7 +21,7 @@ export function touchPair(first: TouchPoint, second: TouchPoint): TouchPair {
 }
 
 export function pinchZoom(initialZoom: number, initialDistance: number, distance: number, minimum: number): number {
-  return Math.max(minimum, Math.min(MAX_ZOOM, Math.round(initialZoom * distance / Math.max(1, initialDistance))));
+  return Math.max(minimum, Math.min(MAX_ZOOM, roundedZoom(initialZoom * distance / Math.max(1, initialDistance))));
 }
 
 // Keep the content beneath the initial midpoint beneath the moving midpoint.

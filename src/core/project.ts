@@ -1,3 +1,5 @@
+import { additionalSoundDefaults, readAutomation, MAX_AUTOMATION_POINTS, type AutomationPoint } from './automation';
+
 export const PPQ = 960;
 export const MAX_PROJECT_BARS = 4096;
 export const MIN_BPM = 4;
@@ -53,6 +55,14 @@ export interface SoundSettings {
   echo: number;
   pitch: number;
   tone: number;
+  chorus: number;
+  resonance: number;
+  attack: number;
+  decay: number;
+  release: number;
+  glide: number;
+  portamento: number;
+  softPedal: number;
   repetition: Repetition;
 }
 
@@ -74,6 +84,7 @@ export interface Track {
   // User-requested minimum editor length, independent of occupied sections.
   editorBars?: number;
   sound: SoundSettings;
+  automation?: AutomationPoint[];
   muted: boolean;
   solo: boolean;
 }
@@ -91,11 +102,23 @@ export interface TempoChange {
   bpm: number;
 }
 
+export type Meter = [number, number];
+
+// Zero-based bar indices, not note positions. Editing a signature changes
+// bar boundaries; note and tempo event ticks remain absolute.
+export interface MeterChange {
+  bar: number;
+  timeSignature: Meter;
+}
+
+type MeterMap = { timeSignature: Meter; meterChanges?: readonly MeterChange[] };
+
 export interface Project {
   version: 1;
   name: string;
   bpm: number;
-  timeSignature: [number, number];
+  timeSignature: Meter;
+  meterChanges?: MeterChange[];
   keySignature?: string;
   tempoChanges?: TempoChange[];
   bars: number;
@@ -122,9 +145,166 @@ export const copyPatch = (patch: Patch): Patch => ({
   ...(patch.tuning ? { tuning: [...patch.tuning] } : {})
 });
 
-export const barTicks = (project: Project) => PPQ * 4 * project.timeSignature[0] / project.timeSignature[1];
+export const meterTicks = (meter: Meter) => PPQ * 4 * meter[0] / meter[1];
 
-export const songTicks = (project: Project) => project.bars * barTicks(project);
+// Initial meter length, retained for callers that intentionally use one meter.
+export const barTicks = (project: Project) => meterTicks(project.timeSignature);
+
+export function meterForBar(project: MeterMap, bar: number): Meter {
+  let meter = project.timeSignature;
+
+  for (const change of project.meterChanges ?? []) {
+    if (change.bar > bar)
+      break;
+
+    meter = change.timeSignature;
+  }
+
+  return meter;
+}
+
+export function ticksForBars(project: MeterMap, bars: number): number {
+  let tick = 0;
+  let bar = 0;
+  let meter = project.timeSignature;
+
+  for (const change of project.meterChanges ?? []) {
+    if (change.bar >= bars)
+      break;
+
+    tick += (change.bar - bar) * meterTicks(meter);
+    bar = change.bar;
+    meter = change.timeSignature;
+  }
+
+  return tick + (Math.max(0, bars) - bar) * meterTicks(meter);
+}
+
+export function barBoundaries(project: MeterMap, bars: number): number[] {
+  const boundaries = [0];
+  const changes = project.meterChanges ?? [];
+  let meter = project.timeSignature;
+  let cursor = 0;
+
+  for (let bar = 0; bar < bars; bar++) {
+    if (changes[cursor]?.bar === bar)
+      meter = changes[cursor++].timeSignature;
+
+    boundaries.push(boundaries[bar] + meterTicks(meter));
+  }
+
+  return boundaries;
+}
+
+// Musical positions can extend beyond the written ending during editing.
+// Locate a bar in O(number of meter changes), independent of song length.
+export function measureAt(project: MeterMap, position: number) {
+  const tick = Math.max(0, position);
+  let bar = 0;
+  let start = 0;
+  let meter = project.timeSignature;
+
+  for (const change of project.meterChanges ?? []) {
+    const next = start + (change.bar - bar) * meterTicks(meter);
+
+    if (tick < next)
+      break;
+
+    start = next;
+    bar = change.bar;
+    meter = change.timeSignature;
+  }
+
+  const duration = meterTicks(meter);
+  const offset = Math.floor((tick - start) / duration);
+  start += offset * duration;
+
+  return { bar: bar + offset, start, end: start + duration, meter };
+}
+
+export function barsForTicks(project: MeterMap, ticks: number): number {
+  const measure = measureAt(project, ticks);
+
+  return measure.bar + Number(ticks - measure.start > 1e-6);
+}
+
+// Find the containing bar in a precomputed boundary array. The last boundary
+// is exclusive; clamp positions at the end to the final real measure.
+export function boundaryIndex(boundaries: readonly number[], tick: number): number {
+  let lower = 0;
+  let upper = boundaries.length - 1;
+
+  while (lower + 1 < upper) {
+    const middle = Math.floor((lower + upper) / 2);
+    if (boundaries[middle] <= tick) lower = middle;
+    else upper = middle;
+  }
+
+  return lower;
+}
+
+export function measureRange(start: number, end: number, measure: number, total: number, boundaries?: readonly number[]) {
+  if (!boundaries || boundaries.length < 2)
+    return { start: Math.max(0, Math.floor(start / measure) * measure), end: Math.min(total, Math.ceil(end / measure) * measure) };
+
+  const first = boundaryIndex(boundaries, start);
+  const last = boundaryIndex(boundaries, Math.max(start, end - 1e-6));
+  return { start: boundaries[first], end: Math.min(total, boundaries[last + 1]) };
+}
+
+export const songTicks = (project: Project) => ticksForBars(project, project.bars);
+
+export function setMeterAtBar(project: Project, bar: number, meter: Meter | null): Project {
+  if (!Number.isInteger(bar) || bar < 0 || bar >= project.bars)
+    throw Error('Meter change must be inside the arrangement.');
+
+  if (meter && (!Number.isInteger(meter[0]) || meter[0] < 1 || meter[0] > 12 || ![2, 4, 8, 16].includes(meter[1])))
+    throw Error('Unsupported time signature.');
+
+  const changes = (project.meterChanges ?? []).filter(change => change.bar !== bar);
+  const initial = bar === 0 && meter ? meter : project.timeSignature;
+
+  if (bar > 0 && meter)
+    changes.push({ bar, timeSignature: meter });
+
+  changes.sort((left, right) => left.bar - right.bar);
+  let previous = initial;
+  const meterChanges = changes.filter(change => {
+    const changed = change.timeSignature.join('/') !== previous.join('/');
+    previous = change.timeSignature;
+    return changed;
+  });
+
+  return { ...project, timeSignature: initial, meterChanges };
+}
+
+// Translate source tick-based events to supported whole-measure changes.
+// Never shift notes to force an off-boundary event onto a bar line.
+export function importedMeterMap(initial: Meter, events: readonly { tick: number; timeSignature: Meter }[], end: number) {
+  const meterChanges: MeterChange[] = [];
+  let bar = 0;
+  let tick = 0;
+  let meter = initial;
+  let ignored = 0;
+
+  for (const event of [...events].sort((a, b) => a.tick - b.tick)) {
+    if (event.tick <= 0 || event.tick >= end || event.timeSignature.join('/') === meter.join('/'))
+      continue;
+
+    const count = (event.tick - tick) / meterTicks(meter);
+    if (!Number.isInteger(count) || count <= 0 || bar + count >= MAX_PROJECT_BARS) {
+      ignored++;
+      continue;
+    }
+
+    bar += count;
+    tick = event.tick;
+    meter = event.timeSignature;
+    meterChanges.push({ bar, timeSignature: meter });
+  }
+
+  return { meterChanges, ignored };
+}
 
 export const ticksToSeconds = (ticks: number, bpm: number) => ticks * 60 / (PPQ * bpm);
 
@@ -137,6 +317,7 @@ export const defaultSound = (): SoundSettings => ({
   echo: 0,
   pitch: 0,
   tone: 50,
+  ...additionalSoundDefaults,
   repetition: { voices: 1, offsetMs: 0, random: false }
 });
 
@@ -293,6 +474,25 @@ export function parseProject(text: string): Project {
     project.keySignature = signature;
   }
 
+  if (data.meterChanges !== undefined) {
+    project.meterChanges = readArray(data.meterChanges, MAX_PROJECT_BARS - 1).map(raw => {
+      const change = readObject(raw);
+      const signature = readArray(change.timeSignature, 2);
+      if (signature.length !== 2)
+        throw Error('Invalid meter change.');
+
+      const beats = readNumber(signature[0], 1, 12, true);
+      const type = readNumber(signature[1], 2, 16, true);
+      if (![2, 4, 8, 16].includes(type))
+        throw Error('Invalid meter change.');
+
+      return { bar: readNumber(change.bar, 1, project.bars - 1, true), timeSignature: [beats, type] as Meter };
+    });
+
+    if (project.meterChanges.some((change, index, changes) => index > 0 && change.bar <= changes[index - 1].bar))
+      throw Error('Meter changes must have unique, increasing bar positions.');
+  }
+
   const end = songTicks(project);
 
   if (data.tempoChanges !== undefined) {
@@ -313,6 +513,7 @@ export function parseProject(text: string): Project {
 
   const ids = new Set<string>();
   let noteCount = 0;
+  let automationCount = 0;
 
   const readId = (value: unknown) => {
     const identifier = readString(value);
@@ -383,6 +584,14 @@ export function parseProject(text: string): Project {
         echo: readNumber(sound.echo, 0, 100),
         pitch: readNumber(sound.pitch, -12, 12),
         tone: readNumber(sound.tone, 0, 100),
+        chorus: readNumber(sound.chorus === undefined ? 0 : sound.chorus, 0, 100),
+        resonance: readNumber(sound.resonance === undefined ? 0 : sound.resonance, -100, 100),
+        attack: readNumber(sound.attack === undefined ? 0 : sound.attack, -100, 100),
+        decay: readNumber(sound.decay === undefined ? 0 : sound.decay, -100, 100),
+        release: readNumber(sound.release === undefined ? 0 : sound.release, -100, 100),
+        glide: readNumber(sound.glide === undefined ? 0 : sound.glide, 0, 100),
+        portamento: readNumber(sound.portamento === undefined ? 0 : sound.portamento, 0, 100),
+        softPedal: readNumber(sound.softPedal === undefined ? 0 : sound.softPedal, 0, 100),
         repetition: {
           voices: readNumber(repetition.voices, 1, 16, true),
           offsetMs: readNumber(repetition.offsetMs, 0, 200),
@@ -391,6 +600,16 @@ export function parseProject(text: string): Project {
       },
       notes: []
     };
+
+    if (![0, 100].includes(track.sound.portamento) || ![0, 100].includes(track.sound.softPedal))
+      throw Error('Invalid sound switch setting.');
+
+    if (trackData.automation !== undefined) {
+      track.automation = readAutomation(trackData.automation, end);
+      automationCount += track.automation.length;
+      if (automationCount > MAX_AUTOMATION_POINTS)
+        throw Error('Project automation point limit reached.');
+    }
 
     if (instrument.bankId !== undefined) {
       const bankId = readString(instrument.bankId);

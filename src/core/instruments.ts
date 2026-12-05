@@ -1,4 +1,4 @@
-import type { EditorLayout, Note, Patch } from './project';
+import type { EditorLayout, Note, Patch, Track } from './project';
 
 export interface Row {
   label: string;
@@ -181,4 +181,56 @@ export function noteOnRow(row: Row, offset: number): Pick<Note, 'key' | 'fingeri
     return null;
 
   return row.string === undefined ? { key: row.key, fingering: undefined } : { key: row.key + offset, fingering: { string: row.string } };
+}
+
+// Pitched MIDI keys cannot describe unpitched drum hits. Custom percussion
+// banks are only interchangeable with the same bank and preset mapping.
+export function ghostTracks(tracks: readonly Track[], active: Track, ids: ReadonlySet<string>): Track[] {
+  return tracks.filter(track => {
+    if (track.id === active.id || !ids.has(track.id) || track.instrument.isDrum !== active.instrument.isDrum)
+      return false;
+
+    const source = track.instrument;
+    const target = active.instrument;
+
+    return !source.isDrum || (!source.bankId && !target.bankId) ||
+      (source.bankId === target.bankId && source.program === target.program &&
+        source.bankMSB === target.bankMSB && source.bankLSB === target.bankLSB);
+  });
+}
+
+export interface GhostReference {
+  track: Track;
+  color: string;
+}
+
+export interface GhostNote {
+  note: Note;
+  color: string;
+  row: number;
+  id: string;
+}
+
+// Only the visible horizontal span creates SVG elements. These references
+// never enter the editor's editable note list, hit tests or collision logic.
+export function visibleGhostNotes(references: readonly GhostReference[], rows: Row[], start: number, end: number): GhostNote[] {
+  const result: GhostNote[] = [];
+  const stringGrid = rows[0]?.string !== undefined;
+  const byKey = new Map(rows.map((row, index) => [row.key, index]));
+
+  for (const { track, color } of references) {
+    for (const note of track.notes) {
+      if (note.start >= end || note.start + note.duration <= start)
+        continue;
+
+      const row = stringGrid ? rowForNote(rows, { ...note, fingering: undefined }) : byKey.get(note.key) ?? -1;
+
+      if (row < 0 || rows[row].key < 0)
+        continue;
+
+      result.push({ note, color, row, id: `${track.id}:${note.id}` });
+    }
+  }
+
+  return result;
 }

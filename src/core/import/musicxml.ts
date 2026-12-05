@@ -1,4 +1,5 @@
-import { clamp, makeNote, PPQ, MIN_BPM, MAX_BPM, MAX_PROJECT_BARS, MAX_PROJECT_TICKS, type Note, type TempoChange } from '../project';
+import { importedControls, limitValue, MAX_AUTOMATION_POINTS, sortedPoints, type AutomationPoint, type ImportedSound } from '../automation';
+import { importedMeterMap, clamp, makeNote, PPQ, MIN_BPM, MAX_BPM, MAX_PROJECT_BARS, MAX_PROJECT_TICKS, type Note, type TempoChange } from '../project';
 import { pitchFromSpelling, signatureFromFifths } from '../notation/pitch';
 import { repeatOrder, type RepeatMeasure } from './repeats';
 import { MAX_IMPORT_NOTES, MAX_IMPORT_PARTS, MAX_XML_BYTES, type ImportedScore, type ImportedPart } from './types';
@@ -68,7 +69,21 @@ interface PartDefinition {
   name: string;
   drumKeys: Map<string, number>;
   program?: number;
+  bankMSB?: number;
+  bankLSB?: number;
   percussion: boolean;
+  sound?: ImportedSound;
+}
+
+function instrumentSound(instrument: Element): ImportedSound {
+  const result: ImportedSound = {};
+  const volume = child(instrument, 'volume');
+  const pan = child(instrument, 'pan');
+  if (volume && text(volume) && Number.isFinite(Number(text(volume))))
+    result.volume = limitValue('volume', Number(text(volume)));
+  if (pan && text(pan) && Number.isFinite(Number(text(pan))))
+    result.pan = limitValue('pan', Number(text(pan)) * 100 / 90);
+  return result;
 }
 
 function readDefinitions(root: Element): Map<string, PartDefinition> {
@@ -87,6 +102,8 @@ function readDefinitions(root: Element): Map<string, PartDefinition> {
     };
 
     for (const instrument of children(part, 'midi-instrument')) {
+      const settings = instrumentSound(instrument);
+      definition.sound = { ...settings, ...definition.sound };
       const key = readNumber(child(instrument, 'midi-unpitched'), 0) - 1;
       const channel = readNumber(child(instrument, 'midi-channel'), 0);
       const program = readNumber(child(instrument, 'midi-program'), 0) - 1;
@@ -99,8 +116,14 @@ function readDefinitions(root: Element): Map<string, PartDefinition> {
       if (channel === 10)
         definition.percussion = true;
 
-      if (Number.isInteger(program) && program >= 0 && program <= 127)
-        definition.program ??= program;
+      if (definition.program === undefined && Number.isInteger(program) && program >= 0 && program <= 127) {
+        definition.program = program;
+        const bank = readNumber(child(instrument, 'midi-bank'), 0) - 1;
+        if (Number.isInteger(bank) && bank >= 0 && bank <= 16383) {
+          definition.bankMSB = bank >> 7;
+          definition.bankLSB = bank & 127;
+        }
+      }
     }
 
     definitions.set(id, definition);
@@ -174,6 +197,7 @@ function writtenMeasures(measures: readonly Element[]) {
 
   return measures.map((measure, index) => {
     const initial = { ...state, staffTranspose: new Map(state.staffTranspose) };
+    let meterAtStart = state.meter;
     let cursor = 0;
     let chordStart = 0;
     let furthest = 0;
@@ -183,6 +207,7 @@ function writtenMeasures(measures: readonly Element[]) {
 
       if (tag === 'attributes') {
         readAttributes(element, state);
+        if (cursor === 0 && furthest === 0) meterAtStart = state.meter;
       } else if (tag === 'backup' || tag === 'forward') {
         const duration = readNumber(child(element, 'duration'), 0) * PPQ / state.divisions;
         cursor = Math.max(0, cursor + (tag === 'backup' ? -duration : duration));
@@ -205,7 +230,7 @@ function writtenMeasures(measures: readonly Element[]) {
     const pickup = measure.getAttribute('implicit') === 'yes' ||
       (index === 0 && furthest > 0 && furthest < expected);
 
-    return { initial, length: measureLength(furthest, state.meter, pickup) };
+    return { initial, meterAtStart, length: measureLength(furthest, state.meter, pickup) };
   });
 }
 
@@ -391,15 +416,17 @@ export function parseMusicXml(xml: string, options: MusicXmlOptions = {}): Impor
     warnings.add('Parts with short measures were aligned to the longest matching written measure.');
 
   let sourceDuration = 0;
+  let automationCount = 0;
 
   for (const [partIndex, scorePart] of scoreParts.entries()) {
     const id = scorePart.getAttribute('id') ?? '';
-    const definition = definitions.get(id) ?? { name: id || 'Part', drumKeys: new Map<string, number>(), percussion: false, program: undefined };
+    const definition: PartDefinition = definitions.get(id) ?? { name: id || 'Part', drumKeys: new Map<string, number>(), percussion: false, program: undefined };
     const notes: Note[] = [];
     const activeTies = new Map<string, Note>();
     let measureStart = 0;
     const tempos: TempoChange[] = [];
     const dynamics: DynamicMark[] = [];
+    const automation: AutomationPoint[] = [];
     const noteDynamics = new Map<string, { staff: string; velocity?: number }>();
     const snapshots = new Map<number, number>();
     let previousIndex = -1;
@@ -423,6 +450,13 @@ export function parseMusicXml(xml: string, options: MusicXmlOptions = {}): Impor
           tempos.push({ tick: Math.round(measureStart), bpm: previous?.bpm ?? 120 });
         }
 
+        for (const parameter of ['volume', 'pan'] as const) {
+          const previous = automation.filter(point => point.parameter === parameter && point.tick <= snapshot).at(-1);
+          if (automation.some(point => point.parameter === parameter)) {
+            if (++automationCount > MAX_AUTOMATION_POINTS) throw Error('MusicXML exceeds the automation point limit (20,000).');
+            automation.push({ parameter, tick: Math.round(measureStart), value: previous?.value ?? definition.sound?.[parameter] ?? (parameter === 'volume' ? 80 : 0), curve: 'step' });
+          }
+        }
         const before = dynamics.filter(mark => mark.tick <= snapshot).sort((a, b) => a.tick - b.tick);
         const current = new Map<string, number>();
         for (const mark of before) {
@@ -437,8 +471,13 @@ export function parseMusicXml(xml: string, options: MusicXmlOptions = {}): Impor
         snapshots.set(measureIndex, Math.round(measureStart));
       }
 
+      const jumped = previousIndex >= 0 && measureIndex !== previousIndex + 1;
       previousIndex = measureIndex;
-      const initial = written[partIndex][measureIndex].initial;
+      const writtenMeasure = written[partIndex][measureIndex];
+      const initial = writtenMeasure.initial;
+      const startTick = Math.round(measureStart);
+      if (jumped && writtenMeasure.meterAtStart && !meterByTick.has(startTick))
+        meterByTick.set(startTick, writtenMeasure.meterAtStart);
       const state = { ...initial, staffTranspose: new Map(initial.staffTranspose) };
       let cursor = 0;
       let furthest = 0;
@@ -507,6 +546,26 @@ export function parseMusicXml(xml: string, options: MusicXmlOptions = {}): Impor
             children(element, 'direction-type').map(markedVelocity).find(value => value !== undefined);
           if (velocity !== undefined)
             dynamics.push({ tick, staff: text(child(element, 'staff')), velocity });
+
+          if (sound) {
+            // Playback changes declared on a part's MIDI instrument. Multiple
+            // independent instruments inside one part remain a track-level approximation.
+            const instruments = children(sound, 'midi-instrument');
+            const change: ImportedSound = instruments.length ? instrumentSound(instruments[0]) : {};
+            const legacyPan = sound.getAttribute('pan');
+            if (change.pan === undefined && legacyPan !== null && legacyPan.trim() && Number.isFinite(Number(legacyPan)))
+              change.pan = limitValue('pan', Number(legacyPan) * 100 / 90);
+            for (const parameter of ['volume', 'pan'] as const) {
+              const value = change[parameter];
+              if (value !== undefined) {
+                automation.push({ parameter, tick, value, curve: 'step' });
+                if (++automationCount > MAX_AUTOMATION_POINTS)
+                  throw Error('MusicXML exceeds the automation point limit (20,000).');
+              }
+            }
+            if (instruments.length > 1)
+              warnings.add('Multiple MIDI-instrument sound changes in one part use the first instrument.');
+          }
 
           if (sound && ['dacapo', 'dalsegno', 'tocoda', 'fine'].some(name => sound.hasAttribute(name)))
             warnings.add('Da capo, dal segno, coda and fine jumps are not expanded.');
@@ -643,12 +702,15 @@ export function parseMusicXml(xml: string, options: MusicXmlOptions = {}): Impor
     notes.sort((left, right) => left.start - right.start);
 
     if (notes.length) {
+      const settings = importedControls(sortedPoints(automation), definition.sound);
       parts.push({
+        ...settings,
         name: definition.name,
         notes,
         percussion: unpitched || (!pitched && definition.percussion),
         program: definition.program,
-        duration: Math.round(measureStart)
+        ...(definition.bankMSB !== undefined ? { bankMSB: definition.bankMSB, bankLSB: definition.bankLSB } : {}),
+        duration: Math.max(Math.round(measureStart), ...settings.automation.map(point => point.tick + 1))
       });
     }
   }
@@ -663,8 +725,9 @@ export function parseMusicXml(xml: string, options: MusicXmlOptions = {}): Impor
   const keySignature = keyByTick.get(0);
   if (meter && (sharedLengths?.[0] ?? 0) > 0 && (sharedLengths?.[0] ?? 0) < PPQ * 4 * meter[0] / meter[1])
     warnings.add('The score starts with a pickup. Its sounding timing is retained, but the project uses full-length bars.');
-  if ([...meterByTick.values()].some(value => value.join('/') !== meter?.join('/')))
-    warnings.add('Later meter changes preserve note timing but are not displayed as changing bar lengths.');
+  const { meterChanges, ignored } = importedMeterMap(meter ?? [4, 4], [...meterByTick].map(([tick, timeSignature]) => ({ tick, timeSignature })), sourceDuration);
+  if (ignored)
+    warnings.add('Some time signatures do not align with supported full-measure boundaries. Their note timing is preserved; verify the bar lines.');
   if ([...keyByTick.values()].some(value => value !== keySignature))
     warnings.add('Later key signature changes are not displayed; sounding pitches are preserved.');
 
@@ -673,6 +736,7 @@ export function parseMusicXml(xml: string, options: MusicXmlOptions = {}): Impor
     parts,
     warnings: [...warnings],
     meter,
+    meterChanges,
     keySignature,
     tempos: [...tempoByTick].map(([tick, bpm]) => ({ tick, bpm })).sort((left, right) => left.tick - right.tick),
     duration: sourceDuration

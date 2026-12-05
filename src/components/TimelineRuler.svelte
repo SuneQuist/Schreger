@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { clamp } from '../core/project';
+  import { clamp, measureAt, PPQ, type Project, type MeterChange } from '../core/project';
   import { rulerMarks } from '../core/timeline';
 
-  let { bars, totalTicks, beatTicks, position, loop, loopStart, loopEnd, pixelWidth,
+  let { project, bars, boundaries, meterChanges = [], totalTicks, beatTicks, position, loop, loopStart, loopEnd, pixelWidth,
     disabled, onSeek, onLoop, allowLoop = true }: {
+    project?: Project;
     bars: number;
+    boundaries?: readonly number[];
+    meterChanges?: readonly MeterChange[];
     totalTicks: number;
     pixelWidth: number;
     beatTicks: number;
@@ -52,10 +55,15 @@
   }
 
   function snapRegion(first: number, last: number): [number, number] {
-    const start = Math.floor(Math.min(first, last) / beatTicks) * beatTicks;
-    const end = Math.ceil(Math.max(first, last) / beatTicks) * beatTicks;
-
-    return [clamp(start, 0, totalTicks - beatTicks), clamp(end, start + beatTicks, totalTicks)];
+    const low = clamp(Math.min(first, last), 0, totalTicks - 1);
+    const high = clamp(Math.max(first, last), 0, totalTicks);
+    const left = project ? measureAt(project, low) : { start: 0, meter: undefined, end: totalTicks };
+    const right = project ? measureAt(project, Math.min(high, totalTicks - 1)) : { start: 0, meter: undefined, end: totalTicks };
+    const leftBeat = left.meter ? PPQ * 4 / left.meter[1] : beatTicks;
+    const rightBeat = right.meter ? PPQ * 4 / right.meter[1] : beatTicks;
+    const start = left.start + Math.floor((low - left.start) / leftBeat) * leftBeat;
+    const end = Math.min(right.end, right.start + Math.ceil((high - right.start) / rightBeat) * rightBeat);
+    return [start, clamp(Math.max(start + leftBeat, end), start + 1, totalTicks)];
   }
 
   let previewRegion = $derived(allowLoop && drag && Math.abs(drag.end - drag.start) >= beatTicks / 4
@@ -96,9 +104,16 @@
   onclick={(event) => { if (event.detail === 0) onSeek(0); }}>
   <span class="bar-ruler">
     {#each marks as mark (mark.bar)}
-      <span style:flex={`0 0 ${mark.length / bars * 100}%`}>{mark.bar + 1}</span>
+      {@const width = boundaries ? (boundaries[mark.bar + mark.length] - boundaries[mark.bar]) / totalTicks : mark.length / bars}
+      <span style:flex={`0 0 ${width * 100}%`}>{mark.bar + 1}</span>
     {/each}
   </span>
+
+  {#each meterChanges as change (change.bar)}
+    {#if boundaries && change.bar < bars}
+      <span class="meter-marker" style:left={`${percent(boundaries[change.bar])}%`} title={`Bar ${change.bar + 1}: ${change.timeSignature.join('/')}`}>{change.timeSignature.join('/')}</span>
+    {/if}
+  {/each}
 
   {#if allowLoop && (loop || previewRegion)}
     {@const start = previewRegion?.[0] ?? loopStart}
@@ -110,3 +125,7 @@
 
   <span class="ruler-position" style:left={`min(${percent(position)}%, calc(100% - 2px))`}></span>
 </button>
+
+<style>
+  .meter-marker { position: absolute; z-index: 1; top: 0; height: 100%; padding: 2px 3px; border-left: 1px solid currentColor; background: var(--control); color: var(--text); font-size: 10px; pointer-events: none; overflow: hidden; max-width: 36px; }
+</style>

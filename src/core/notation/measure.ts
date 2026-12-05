@@ -66,8 +66,8 @@ function splitDuration(start: number, end: number, notes: Note[], chord?: Chord)
   return segments;
 }
 
-export function buildScore(notes: Note[], measureTicks: number, bars: number): ScoreResult {
-  const end = measureTicks * bars;
+export function buildScore(notes: Note[], measureTicks: number, bars: number, boundaries?: readonly number[]): ScoreResult {
+  const end = boundaries?.[bars] ?? measureTicks * bars;
   const chords: Chord[] = [];
   const chordGroups = new Map<string, Chord[]>();
   let roundedCount = 0;
@@ -121,8 +121,8 @@ export function buildScore(notes: Note[], measureTicks: number, bars: number): S
   const voiceCursors = voices.map(() => 0);
 
   for (let index = 0; index < bars; index++) {
-    const start = index * measureTicks;
-    const finish = start + measureTicks;
+    const start = boundaries?.[index] ?? index * measureTicks;
+    const finish = boundaries?.[index + 1] ?? start + measureTicks;
     const measureVoices: ScoreSegment[][] = [];
     const voiceNumbers: number[] = [];
 
@@ -166,7 +166,7 @@ export function buildScore(notes: Note[], measureTicks: number, bars: number): S
       voiceNumbers.push(1);
     }
 
-    measures.push({ index, start, duration: measureTicks, voices: measureVoices, voiceNumbers });
+    measures.push({ index, start, duration: finish - start, voices: measureVoices, voiceNumbers });
   }
 
   return { measures, roundedCount };

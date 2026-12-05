@@ -2,11 +2,12 @@
   import { MIN_EDITOR_ZOOM, MIN_ARRANGEMENT_ZOOM, MIN_SCORE_ZOOM, MAX_ZOOM } from '../core/timeline';
   import { DEFAULT_PREFERENCES, type Preferences, type Theme } from '../core/preferences';
 
-  let { preferences, onChange, metronome = false, metronomeDisabled = false, onMetronome }: {
+  let { preferences, onChange, metronome = false, metronomeDisabled = false, onMetronome, onAbout }: {
     preferences: Preferences;
     metronome?: boolean;
     metronomeDisabled?: boolean;
     onMetronome?: (value: boolean) => void;
+    onAbout?: () => void;
     onChange: (preferences: Preferences) => void;
   } = $props();
 </script>
@@ -52,5 +53,6 @@
     </label>
 
     <button onclick={() => onChange({ ...DEFAULT_PREFERENCES })}>Reset view</button>
+    {#if onAbout}<button aria-haspopup="dialog" onclick={onAbout}>About Schreger</button>{/if}
   </div>
 </details>

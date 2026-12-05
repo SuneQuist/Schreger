@@ -1,4 +1,4 @@
-import type { EditorLayout } from './project';
+import { boundaryIndex, measureRange, type EditorLayout } from './project';
 
 export interface RulerMark {
   bar: number;
@@ -50,6 +50,12 @@ export function visibleGridTicks(
   return ticks;
 }
 
+// Paint only notes intersecting the visible time window, including notes that
+// started earlier and sustain across it. Editing continues to use the full list.
+export function notesInView<T extends TimelineSpan>(notes: readonly T[], start: number, end: number): T[] {
+  return notes.filter(note => note.start < end && note.start + note.duration > start);
+}
+
 // Wider lanes leave room for percussion names without wasting space on pitches.
 export function gridLabelWidth(layout: EditorLayout, compact: boolean, coarsePointer: boolean): number {
   if (layout === 'percussion')
@@ -63,9 +69,9 @@ export function gridLabelWidth(layout: EditorLayout, compact: boolean, coarsePoi
 
 export const DEFAULT_ZOOM = 100;
 export const MAX_ZOOM = 400;
-export const MIN_EDITOR_ZOOM = 50;
+export const MIN_EDITOR_ZOOM = .001;
 export const MIN_SCORE_ZOOM = 25;
-export const MIN_ARRANGEMENT_ZOOM = 25;
+export const MIN_ARRANGEMENT_ZOOM = .001;
 
 export function stepZoom(zoom: number, direction: number, minimum: number): number {
   if (!direction)
@@ -73,7 +79,8 @@ export function stepZoom(zoom: number, direction: number, minimum: number): numb
 
   // Multiplicative steps feel consistent at both low and high magnification.
   const factor = direction > 0 ? 1.25 : 1 / 1.25;
-  const next = Math.round(zoom * factor);
+  const rounded = roundedZoom(zoom * factor);
+  const next = rounded === zoom ? zoom + (direction > 0 ? .001 : -.001) : rounded;
 
   return Math.max(minimum, Math.min(MAX_ZOOM, next));
 }
@@ -219,3 +226,93 @@ export function arrangementShortcut(
 // Explicit tools make modifier-key and right-click operations available to
 // touch users without inventing a second set of editing commands.
 export type EditorTool = 'edit' | 'select' | 'pan' | 'seek' | 'erase';
+
+export interface TimelineSpan {
+  start: number;
+  duration: number;
+}
+
+export interface TimelineRange {
+  start: number;
+  end: number;
+}
+
+// A passage consists of consecutive occupied bars. A sustained note also
+// occupies the bars it crosses; a full silent bar separates two passages.
+export function occupiedPassages(notes: readonly TimelineSpan[], measure: number, total: number, boundaries?: readonly number[]): TimelineRange[] {
+  const ranges = notes.filter(note => note.duration > 0 && note.start < total && note.start + note.duration > 0)
+    .map(note => measureRange(note.start, note.start + note.duration, measure, total, boundaries)).sort((left, right) => left.start - right.start);
+  const passages: TimelineRange[] = [];
+
+  for (const range of ranges) {
+    const last = passages.at(-1);
+
+    if (last && range.start <= last.end)
+      last.end = Math.max(last.end, range.end);
+    else
+      passages.push(range);
+  }
+
+  return passages;
+}
+
+export function adjacentPosition(positions: readonly number[], tick: number, direction: -1 | 1): number | undefined {
+  // Use a tiny tolerance to avoid returning the same tick after fractional
+  // pixel rounding, not a whole snap interval (short notes are navigable).
+  if (direction > 0)
+    return positions.find(position => position > tick + .001);
+
+  for (let index = positions.length - 1; index >= 0; index--) {
+    if (positions[index] < tick - .001)
+      return positions[index];
+  }
+
+  return undefined;
+}
+
+export function notePositions(notes: readonly TimelineSpan[]): number[] {
+  return [...new Set(notes.filter(note => note.duration > 0).map(note => note.start))].sort((a, b) => a - b);
+}
+
+export function overviewStart(position: number, span: number, total: number): number {
+  return Math.max(0, Math.min(Math.max(0, total - span), position));
+}
+
+// Coarsen only the painted grid; editing and note timing retain their snap.
+export function displaySpacing(spacing: number, scale: number, minimumPixels: number): number {
+  if (scale <= 0 || spacing <= 0)
+    return spacing;
+
+  while (spacing * scale < minimumPixels)
+    spacing *= 2;
+
+  return spacing;
+}
+
+export function zoomForRange(baseScale: number, viewport: number, range: TimelineRange, minimum: number): number {
+  const zoom = 100 * Math.max(1, viewport - 4) / Math.max(1, (range.end - range.start) * baseScale);
+
+  return Math.max(minimum, Math.min(MAX_ZOOM, Math.floor(zoom * 1000) / 1000));
+}
+
+export function roundedZoom(value: number): number {
+  return value >= 10 ? Math.round(value) : Math.round(value * 1000) / 1000;
+}
+
+// Snap within a measure so odd meters never shift their bar starts off the
+// editing grid. The right edge is also a valid endpoint for resizing.
+export function measureSnap(tick: number, step: number, boundaries?: readonly number[], nearest = false): number {
+  if (!boundaries || boundaries.length < 2)
+    return (nearest ? Math.round(tick / step) : Math.floor(tick / step + 1e-8)) * step;
+
+  const bar = boundaryIndex(boundaries, tick);
+  const start = boundaries[bar];
+  const end = boundaries[bar + 1];
+  const offset = (tick - start) / step;
+  const snapped = Math.max(start, start + (nearest ? Math.round(offset) : Math.floor(offset + 1e-8)) * step);
+
+  if (tick >= end || nearest && end - tick <= Math.abs(tick - snapped))
+    return end;
+
+  return Math.min(end, snapped);
+}

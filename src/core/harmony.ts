@@ -1,5 +1,6 @@
 import { instrumentFamily, tuning } from './instruments';
-import { PPQ, type Note, type Patch } from './project';
+import { PPQ, makeNote, type Note, type Patch, type Track } from './project';
+import { placeCopies, type CopyPlacement } from './composition';
 
 export const PITCH_CLASSES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'] as const;
 
@@ -12,11 +13,13 @@ export const CHORD_QUALITIES = {
   sus4: [0, 5, 7],
   dominant7: [0, 4, 7, 10],
   major7: [0, 4, 7, 11],
-  minor7: [0, 3, 7, 10]
+  minor7: [0, 3, 7, 10],
+  halfDiminished7: [0, 3, 6, 10],
+  diminished7: [0, 3, 6, 9]
 } as const;
 
 export type ChordQuality = keyof typeof CHORD_QUALITIES;
-export type HarmonyStyle = 'block' | 'arpeggio' | 'root-fifth';
+export type HarmonyStyle = 'block' | 'arpeggio' | 'root-fifth' | 'root';
 export type ScaleMode = 'major' | 'minor';
 export type GeneratedNote = Omit<Note, 'id'>;
 
@@ -29,6 +32,7 @@ export interface ProgressionPreset {
   name: string;
   mode: ScaleMode;
   degrees: number[];
+  qualities?: ChordQuality[];
 }
 
 export const PROGRESSIONS: readonly ProgressionPreset[] = [
@@ -38,12 +42,23 @@ export const PROGRESSIONS: readonly ProgressionPreset[] = [
   { name: 'vi – IV – I – V', mode: 'major', degrees: [5, 3, 0, 4] },
   { name: 'i – VI – III – VII', mode: 'minor', degrees: [0, 5, 2, 6] },
   { name: 'i – iv – v – i', mode: 'minor', degrees: [0, 3, 4, 0] },
-  { name: 'i – VII – VI – VII', mode: 'minor', degrees: [0, 6, 5, 6] }
+  { name: 'i – VII – VI – VII', mode: 'minor', degrees: [0, 6, 5, 6] },
+  { name: 'ii7 – V7 – Imaj7', mode: 'major', degrees: [1, 4, 0], qualities: ['minor7', 'dominant7', 'major7'] },
+  { name: 'ii° – V – i', mode: 'minor', degrees: [1, 4, 0], qualities: ['diminished', 'major', 'minor'] },
+  { name: 'iiø7 – V7 – i', mode: 'minor', degrees: [1, 4, 0], qualities: ['halfDiminished7', 'dominant7', 'minor'] },
+  { name: 'iiø7 – V7 – i7', mode: 'minor', degrees: [1, 4, 0], qualities: ['halfDiminished7', 'dominant7', 'minor7'] },
+  { name: 'Imaj7 – vi7 – ii7 – V7', mode: 'major', degrees: [0, 5, 1, 4], qualities: ['major7', 'minor7', 'minor7', 'dominant7'] },
+  { name: 'I – vi – IV – V', mode: 'major', degrees: [0, 5, 3, 4] },
+  { name: 'iii7 – vi7 – ii7 – V7 – Imaj7', mode: 'major', degrees: [2, 5, 1, 4, 0], qualities: ['minor7', 'minor7', 'minor7', 'dominant7', 'major7'] },
+  { name: 'i – iv – V – i', mode: 'minor', degrees: [0, 3, 4, 0], qualities: ['minor', 'minor', 'major', 'minor'] },
+  { name: 'i – VII – VI – V', mode: 'minor', degrees: [0, 6, 5, 4], qualities: ['minor', 'major', 'major', 'major'] },
+  { name: '12-bar blues', mode: 'major', degrees: [0, 0, 0, 0, 3, 3, 0, 0, 4, 3, 0, 4], qualities: Array<ChordQuality>(12).fill('dominant7') }
 ];
 
 const QUALITY_LABELS: Record<ChordQuality, string> = {
   major: '', minor: 'm', diminished: 'dim', augmented: 'aug',
-  sus2: 'sus2', sus4: 'sus4', dominant7: '7', major7: 'maj7', minor7: 'm7'
+  sus2: 'sus2', sus4: 'sus4', dominant7: '7', major7: 'maj7', minor7: 'm7',
+  halfDiminished7: 'm7♭5', diminished7: 'dim7'
 };
 
 export function chordName(chord: Chord): string {
@@ -58,9 +73,9 @@ export function progression(root: number, preset: ProgressionPreset): Chord[] {
     ? ['major', 'minor', 'minor', 'major', 'major', 'minor', 'diminished']
     : ['minor', 'diminished', 'major', 'minor', 'minor', 'major', 'major'];
 
-  return preset.degrees.map(degree => ({
+  return preset.degrees.map((degree, index) => ({
     root: (root + scale[degree]) % 12,
-    quality: qualities[degree]
+    quality: preset.qualities?.[index] ?? qualities[degree]
   }));
 }
 
@@ -72,13 +87,13 @@ export function harmonyStyles(instrument: Patch): HarmonyStyle[] {
 
   if (!instrument.bankId && instrument.program >= 32 && instrument.program <= 39)
     return layout === 'strings' || layout === 'melodic'
-      ? ['root-fifth', 'arpeggio']
-      : ['root-fifth', 'arpeggio', 'block'];
+      ? ['root-fifth', 'arpeggio', 'root']
+      : ['root-fifth', 'arpeggio', 'block', 'root'];
 
   if (layout === 'strings' || layout === 'melodic')
-    return ['arpeggio', 'root-fifth'];
+    return ['arpeggio', 'root-fifth', 'root'];
 
-  return ['block', 'arpeggio', 'root-fifth'];
+  return ['block', 'arpeggio', 'root-fifth', 'root'];
 }
 
 export function harmonyOctave(instrument: Patch): number {
@@ -171,7 +186,7 @@ function voicesFor(chord: Chord, octave: number, instrument: Patch, style: Harmo
   const root = (octave + 1) * 12 + chord.root;
   const intervals = CHORD_QUALITIES[chord.quality];
   // Use the chord's actual fifth (diminished and augmented chords included).
-  const steps = style === 'root-fifth' ? [0, intervals[2]] : intervals;
+  const steps = style === 'root' ? [0] : style === 'root-fifth' ? [0, intervals[2]] : intervals;
   const keys = steps.map(interval => root + interval);
 
   if (keys.some(key => key < 0 || key > 127))
@@ -229,7 +244,7 @@ export function generateHarmony(instrument: Patch, options: HarmonyOptions): Gen
     const voices = voicesFor(chord, octave, instrument, style);
     const start = index * ticksPerChord;
 
-    if (style === 'block') {
+    if (style === 'block' || style === 'root') {
       for (const voice of voices)
         notes.push({ ...voice, start, duration: ticksPerChord, velocity });
 
@@ -282,4 +297,116 @@ export function generateBeat(instrument: Patch, bars: number, meter: [number, nu
   }
 
   return notes;
+}
+
+export interface HarmonyTarget {
+  track: Track;
+  style: HarmonyStyle;
+  octave: number;
+  halfTime?: boolean;
+}
+
+export interface HarmonyPart {
+  trackId: string;
+  notes: GeneratedNote[];
+}
+
+// Generate one common timeline, with an instrument-specific role per target.
+// A drum accompaniment follows the exact duration, including partial bars.
+export function generateHarmonyParts(
+  targets: readonly HarmonyTarget[],
+  options: Omit<HarmonyOptions, 'style' | 'octave'>,
+  meter: [number, number]
+): HarmonyPart[] {
+  const measureTicks = PPQ * 4 * meter[0] / meter[1];
+  const duration = options.chords.length * options.ticksPerChord;
+
+  if (!targets.length || targets.length > 64 || !options.chords.length || !Number.isSafeInteger(duration) || duration <= 0 ||
+      options.chords.length > 32 || !Number.isInteger(options.ticksPerChord) || options.ticksPerChord < PPQ / 8 || options.ticksPerChord > 48 * PPQ ||
+      !Number.isInteger(options.step) || options.step < PPQ / 8 || options.step > 4 * PPQ ||
+      !Number.isInteger(options.velocity) || options.velocity < 1 || options.velocity > 127 ||
+      options.chords.some(chord => !Number.isInteger(chord.root) || chord.root < 0 || chord.root > 11 || !Object.hasOwn(CHORD_QUALITIES, chord.quality)) ||
+      !Number.isInteger(meter[0]) || meter[0] < 1 || meter[0] > 12 || ![2, 4, 8, 16].includes(meter[1]))
+    throw Error('Choose instruments and a valid progression first.');
+
+  if (new Set(targets.map(target => target.track.id)).size !== targets.length)
+    throw Error('Each instrument may only appear once.');
+
+  let noteCount = 0;
+
+  function part(track: Track, notes: GeneratedNote[]): HarmonyPart {
+    noteCount += notes.length;
+
+    if (noteCount > 20000)
+      throw Error('This progression exceeds the 20,000-note project limit. Choose fewer instruments or a shorter sequence.');
+
+    return { trackId: track.id, notes };
+  }
+
+  return targets.map(({ track, style, octave, halfTime }) => {
+    try {
+      if (!track.instrument.isDrum)
+        return part(track, generateHarmony(track.instrument, { ...options, style, octave }));
+
+      const notes: GeneratedNote[] = [];
+      const bars = Math.ceil(duration / measureTicks);
+
+      for (let bar = 0; bar < bars; bar += 32) {
+        const beat = generateBeat(track.instrument, Math.min(32, bars - bar), meter, Boolean(halfTime));
+
+        for (const note of beat) {
+          const start = note.start + bar * measureTicks;
+
+          if (start < duration)
+            notes.push({ ...note, start, duration: Math.min(note.duration, duration - start) });
+        }
+      }
+
+      return part(track, notes);
+    } catch (cause) {
+      throw Error(`${track.name}: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  });
+}
+
+export interface HarmonyPlacement {
+  tracks: Track[];
+  placements: Map<string, CopyPlacement>;
+}
+
+// Construct the entire edit before committing. A failure in any target cannot
+// leave the other tracks partially changed or create separate undo entries.
+export function placeHarmonyParts(
+  tracks: readonly Track[], parts: readonly HarmonyPart[], marker: number, maxTicks: number
+): HarmonyPlacement {
+  const placements = new Map<string, CopyPlacement>();
+
+  if (!Number.isSafeInteger(marker) || marker < 0 || !Number.isSafeInteger(maxTicks))
+    throw Error('Invalid insertion position.');
+
+  for (const part of parts) {
+    const track = tracks.find(candidate => candidate.id === part.trackId);
+
+    if (!track || placements.has(part.trackId))
+      throw Error('The harmony target is no longer available.');
+
+    const copies = part.notes.map(note => ({
+      ...makeNote(note.key, marker + note.start, note.duration, note.velocity),
+      ...(note.fingering ? { fingering: { ...note.fingering } } : {})
+    }));
+
+    if (copies.some(note => note.start < 0 || note.start + note.duration > maxTicks))
+      throw Error('The sequence exceeds the project length limit.');
+
+    placements.set(track.id, placeCopies(track.notes, copies, track.instrument));
+  }
+
+  return {
+    tracks: tracks.map(track => {
+      const placement = placements.get(track.id);
+
+      return placement?.inserted.length ? { ...track, notes: placement.notes } : track;
+    }),
+    placements
+  };
 }

@@ -1,73 +1,82 @@
 <script lang="ts">
   import { defaultSound, type SoundSettings } from '../core/project';
+  import { AUTOMATION_PARAMETERS, baseValue } from '../core/automation';
   import SoundKnob from './SoundKnob.svelte';
 
-  let { settings, disabled, repetitionDisabled = disabled, onChange, onPreview }: {
+  let { settings, disabled, repetitionDisabled = disabled, shaping = false, onChange, onPreview }: {
     settings: SoundSettings;
     disabled: boolean;
     repetitionDisabled?: boolean;
+    shaping?: boolean;
     onPreview?: (settings: SoundSettings) => void;
     onChange: (settings: SoundSettings) => void;
   } = $props();
 
   type SoundKey = Exclude<keyof SoundSettings, 'repetition'>;
 
-  interface Control {
-    key: SoundKey;
-    label: string;
-    min: number;
-    max: number;
-    step: number;
-    unit: string;
-    bipolar?: boolean;
-  }
-
-  const groups: { name: string; controls: Control[] }[] = [
-    {
-      name: 'Output',
-      controls: [
-        { key: 'volume', label: 'Volume', min: 0, max: 100, step: 1, unit: '%' },
-        { key: 'pan', label: 'Pan', min: -100, max: 100, step: 1, unit: '', bipolar: true }
-      ]
-    },
-    {
-      name: 'Character',
-      controls: [
-        { key: 'pitch', label: 'Pitch', min: -12, max: 12, step: .1, unit: ' st' },
-        { key: 'tone', label: 'Tone', min: 0, max: 100, step: 1, unit: '%' }
-      ]
-    },
-    {
-      name: 'Space',
-      controls: [
-        { key: 'reverb', label: 'Reverb', min: 0, max: 100, step: 1, unit: '%' },
-        { key: 'echo', label: 'Echo', min: 0, max: 100, step: 1, unit: '%' }
-      ]
-    }
+  const soundGroups: { name: string; controls: SoundKey[] }[] = [
+    { name: 'Output', controls: ['volume', 'pan', 'pitch'] },
+    { name: 'Space', controls: ['reverb', 'chorus', 'echo'] }
   ];
+  const shapingGroups: { name: string; controls: SoundKey[] }[] = [
+    { name: 'Envelope', controls: ['attack', 'decay', 'release'] },
+    { name: 'Filter', controls: ['tone', 'resonance'] },
+    { name: 'Portamento', controls: ['glide'] }
+  ];
+  let groups = $derived(shaping ? shapingGroups : soundGroups);
 
   function reset() {
     const defaults = defaultSound();
-    onChange(repetitionDisabled ? { ...defaults, repetition: settings.repetition } : defaults);
+    const next = { ...settings };
+    for (const key of soundGroups.flatMap(group => group.controls))
+      next[key] = defaults[key];
+    if (!repetitionDisabled) next.repetition = defaults.repetition;
+    onChange(next);
+  }
+
+  function resetShaping() {
+    const defaults = defaultSound();
+    const next = { ...settings };
+    for (const key of shapingGroups.flatMap(group => group.controls))
+      next[key] = defaults[key];
+    next.portamento = defaults.portamento;
+    next.softPedal = defaults.softPedal;
+    onChange(next);
   }
 </script>
 
-<div class="hardware-modules">
+<div class="hardware-modules" class:shaping>
   {#each groups as group (group.name)}
     <section class="hardware-module" aria-label={group.name}>
       <h3>{group.name}</h3>
       <div class="module-knobs">
-        {#each group.controls as control (control.key)}
-          <SoundKnob label={control.label} value={settings[control.key]} min={control.min} max={control.max}
-            step={control.step} unit={control.unit} bipolar={control.bipolar} {disabled}
-            onPreview={(value) => onPreview?.({ ...settings, [control.key]: value })}
-            onChange={(value) => onChange({ ...settings, [control.key]: value })} />
+        {#each group.controls as key (key)}
+          {@const control = AUTOMATION_PARAMETERS[key]}
+          <SoundKnob label={control.label} value={baseValue(settings, key)} min={key === 'pitch' ? -12 : control.min} max={key === 'pitch' ? 12 : control.max}
+            step={key === 'pitch' ? .1 : control.step} unit={control.unit} bipolar={key === 'pan'} {disabled}
+            onPreview={(value) => onPreview?.({ ...settings, [key]: value })}
+            onChange={(value) => onChange({ ...settings, [key]: value })} />
         {/each}
       </div>
     </section>
   {/each}
 </div>
 
+{#if shaping}
+<section class="hardware-module shaping-switches" aria-label="Performance settings">
+  <div class="repetition-header">
+    <h3>Performance</h3>
+    <button onclick={resetShaping} {disabled}>Reset shaping</button>
+  </div>
+  <div class="shaping-toggles">
+    <label><input type="checkbox" checked={baseValue(settings, 'portamento') > 0} {disabled}
+      onchange={event => onChange({ ...settings, portamento: event.currentTarget.checked ? 100 : 0 })} /> Glide enabled</label>
+    <label><input type="checkbox" checked={baseValue(settings, 'softPedal') > 0} {disabled}
+      onchange={event => onChange({ ...settings, softPedal: event.currentTarget.checked ? 100 : 0 })} /> Soft pedal</label>
+  </div>
+  <small>Envelope and resonance are relative to the selected preset: 0 is unchanged. Glide follows the synthesizer's previous-note behavior.</small>
+</section>
+{:else}
 <section class="hardware-module repetition-module" aria-label="Repetition">
   <div class="repetition-header">
     <h3>Repetition</h3>
@@ -93,9 +102,14 @@
     </label>
   </div>
 </section>
+{/if}
 
 <style>
-  .hardware-modules { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .hardware-modules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .hardware-modules.shaping { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .shaping-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+  .shaping-toggles label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+  .shaping-switches small { display: block; margin-top: 8px; line-height: 1.4; }
   .hardware-module { background: #222; border: 1px solid #333; box-shadow: inset 0 1px 0 #ffffff06; padding: 12px; min-width: 0; }
   h3 { font-weight: 500; font-size: 12px; color: #c6c6c6; margin: 0 0 12px; }
   .module-knobs { display: flex; gap: 10px; justify-content: space-evenly; }
@@ -108,7 +122,7 @@
   .repetition-controls input[type=range] { width: 100%; }
   output { color: #f9f9f9; font-variant-numeric: tabular-nums; }
   @media (max-width: 560px) {
-    .hardware-modules { grid-template-columns: 1fr; }
+    .hardware-modules, .hardware-modules.shaping { grid-template-columns: 1fr; }
     .hardware-module { padding: 9px; }
     .module-knobs { gap: 14px; }
     .repetition-controls { grid-template-columns: 1fr; gap: 8px; }

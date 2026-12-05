@@ -49,8 +49,8 @@ test('piano generates ordinary simultaneous triads and seventh chords', () => {
 
 test('mallets can use stacked pitches; melodic and bowed layouts default to sequential notes', () => {
   assert.equal(harmonyStyles(gm(11, 'Vibraphone'))[0], 'block');
-  assert.deepEqual(harmonyStyles(flute), ['arpeggio', 'root-fifth']);
-  assert.deepEqual(harmonyStyles(cello), ['arpeggio', 'root-fifth']);
+  assert.deepEqual(harmonyStyles(flute), ['arpeggio', 'root-fifth', 'root']);
+  assert.deepEqual(harmonyStyles(cello), ['arpeggio', 'root-fifth', 'root']);
   assert.equal(harmonyStyles(bass)[0], 'root-fifth');
   assert.equal(harmonyStyles(gm(39, 'Synth Bass'))[0], 'root-fifth');
   assert.throws(() => generateHarmony(flute, settings()), /playing style/);

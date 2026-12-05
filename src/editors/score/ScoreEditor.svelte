@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { PPQ, clamp, makeNote, type Note, type Track } from '../../core/project';
+  import { PPQ, clamp, makeNote, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../../core/project';
   import { noteName, rowsFor } from '../../core/instruments';
   import { buildScore, DURATIONS } from '../../core/notation/measure';
   import {
@@ -14,11 +14,12 @@
     fitPaperScale, paginateScore, pageForMeasure, PAPER_WIDTH, PAPER_HEIGHT,
     PAPER_VIEW_PADDING, PAPER_MARGIN, PAPER_HEADER, PAPER_FOOTER, SYSTEM_GAP, MEASURE_GAP
   } from '../../core/notation/page';
+  import type { WorkspaceView } from '../../ui/workspace-views';
   import { timelineViewport } from '../../ui/timeline-viewport';
 
   let { compact = false, length = $bindable(PPQ), velocity = $bindable(100),
     accidental = $bindable<Accidental>(''), drumKey = $bindable(36), manualClef = $bindable<Clef | 'auto'>('auto'),
-    zoom = 100, tool = 'edit', onZoom, resetVersion, track, projectName, totalTicks, measureTicks, meter, signature, playhead, disabled, seekDisabled,
+    zoom = 100, tool = 'edit', onZoom, resetVersion, memory, track, projectName, totalTicks, measureTicks, boundaries, meter, meterChanges = [], signature, playhead, disabled, seekDisabled,
     selection, onSeek, onSelection, onSignature, onChange, onEditSelection, onPreview, onContext }: {
     compact?: boolean;
     length?: number;
@@ -30,10 +31,13 @@
     tool?: EditorTool;
     onZoom: (zoom: number) => void;
     resetVersion: number;
+    memory?: WorkspaceView;
     track: Track;
     projectName: string;
     totalTicks: number;
     measureTicks: number;
+    boundaries?: readonly number[];
+    meterChanges?: readonly MeterChange[];
     meter: [number, number];
     signature: string;
     playhead: number | null;
@@ -49,12 +53,12 @@
     onContext: () => void;
   } = $props();
 
-  let page = $state(0);
+  let page = $state(untrack(() => memory?.page ?? 0));
 
   let clef = $derived(track.instrument.isDrum ? 'percussion' :
     manualClef === 'auto' ? clefFor(track.instrument) : manualClef);
-  let bars = $derived(Math.round(totalTicks / measureTicks));
-  let score = $derived(buildScore(track.notes, measureTicks, bars));
+  let bars = $derived(boundaries ? boundaries.length - 1 : Math.round(totalTicks / measureTicks));
+  let score = $derived(buildScore(track.notes, measureTicks, bars, boundaries));
   let pages = $derived(paginateScore(score.measures, clef, signature));
   let pageCount = $derived(pages.length);
   let picked = $derived(selection.length === 1
@@ -62,7 +66,7 @@
     : undefined);
   let drums = $derived(track.instrument.isDrum ? rowsFor(track.instrument, track.notes) : []);
   let currentPage = $derived(pages[page]);
-  let scroll: HTMLDivElement;
+  let scroll!: HTMLDivElement;
   let viewportWidth = $state(0);
   let viewportHeight = $state(0);
 
@@ -74,23 +78,32 @@
   });
 
   let markerMeasure = $derived(playhead === null ? null :
-    clamp(Math.floor(playhead / measureTicks), 0, bars - 1));
+    clamp((boundaries ? boundaryIndex(boundaries, playhead) : Math.floor(playhead / measureTicks)), 0, bars - 1));
 
   let observedResetVersion: number | undefined;
 
   $effect(() => {
     const position = playhead;
     const markerPage = position === null ? 0 :
-      untrack(() => pageForMeasure(pages, clamp(Math.floor(position / measureTicks), 0, bars - 1)));
+      untrack(() => pageForMeasure(pages, clamp((boundaries ? boundaryIndex(boundaries, position) : Math.floor(position / measureTicks)), 0, bars - 1)));
 
     const rewound = observedResetVersion !== undefined && resetVersion !== observedResetVersion;
 
+    const first = observedResetVersion === undefined;
     observedResetVersion = resetVersion;
+
+    if (first && untrack(() => memory?.page !== undefined))
+      return;
 
     // Depend on the exact position, not just the measure, so a seek within
     // the same bar also returns from a manually browsed score page.
     if (rewound || !untrack(() => tool === 'pan'))
       page = rewound ? 0 : markerPage;
+  });
+
+  $effect(() => {
+    if (memory)
+      memory.page = page;
   });
 
   function goToPage(index: number) {
@@ -312,7 +325,7 @@
     markerTick: playhead,
     markerSelector: '.score-playhead',
     fallbackSelector: markerMeasure === null ? undefined : `[data-measure-index="${markerMeasure}"]`,
-    resetVersion, vertical: true
+    resetVersion, vertical: true, memory
   }}
 >
   {#if currentPage}
@@ -329,7 +342,7 @@
             {#each system.measures as entry (entry.measure.index)}
               <div class="paper-measure" style:width={`${entry.width}px`}>
                 <ScoreMeasure zoom={entry.scale * 100} engraving={entry.engraving} measure={entry.measure} lastMeasure={entry.measure.index === bars - 1}
-                  {clef} {signature} {meter} {selection} {playhead} {disabled} {seekDisabled} {tool}
+                  {clef} {signature} meter={meterForBar({ timeSignature: meter, meterChanges }, entry.measure.index)} showMeter={meterChanges.some(change => change.bar === entry.measure.index)} {selection} {playhead} {disabled} {seekDisabled} {tool}
                   {onSeek} onSelect={selectNote} onAdd={addNote} onMove={moveNote} onDelete={deleteNote} onKeydown={keydown} onContext={noteContext} />
               </div>
             {/each}

@@ -1,5 +1,5 @@
-import { barTicks, songTicks, clamp, type Project, PPQ } from '../core/project';
-import type { Event, PlaybackPlan } from './plan';
+import { barBoundaries, measureAt, songTicks, clamp, type Project, PPQ } from '../core/project';
+import { eventOrder, type Event, type PlaybackPlan } from './plan';
 import { TempoMap } from '../core/tempo';
 
 export interface TransportOptions {
@@ -9,6 +9,12 @@ export interface TransportOptions {
   loopStart?: number;
   loopEnd?: number;
   tailSeconds?: number;
+  allowSilence?: boolean;
+  // Only Realistic mode uses these options; ordinary playback and exports
+  // always close the audition channel and begin without a count-in.
+  keepPerformance?: boolean;
+  countIn?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface Click {
@@ -20,19 +26,42 @@ export function songSeconds(project: Project): number {
   return new TempoMap(project).duration;
 }
 
-export function buildClicks(project: Project): Click[] {
-  const [numerator, denominator] = project.timeSignature;
+// One bar at the tempo in effect at the recording marker. Compound meters
+// use dotted-quarter beats, matching the normal metronome.
+export function countInClicks(project: Project, marker: number): { duration: number; clicks: Click[] } {
+  const [numerator, denominator] = measureAt(project, marker).meter;
   const compound = denominator === 8 && numerator >= 6 && numerator % 3 === 0;
+  const count = compound ? numerator / 3 : numerator;
   const beatTicks = PPQ * 4 / denominator * (compound ? 3 : 1);
-  const measureTicks = barTicks(project);
+  const tempo = new TempoMap(project);
+  const bpm = tempo.points.filter(point => point.tick <= marker).at(-1)?.bpm ?? project.bpm;
+  const beatSeconds = beatTicks / PPQ * 60 / bpm;
+
+  return {
+    duration: count * beatSeconds,
+    clicks: Array.from({ length: count }, (_, index) => ({ time: index * beatSeconds, accent: index === 0 }))
+  };
+}
+
+export function buildClicks(project: Project): Click[] {
   const clicks: Click[] = [];
   const tempo = new TempoMap(project);
+  const boundaries = barBoundaries(project, project.bars);
+  const changes = project.meterChanges ?? [];
+  let meter = project.timeSignature;
+  let index = 0;
 
-  for (let tick = 0; tick < songTicks(project); tick += beatTicks) {
-    clicks.push({
-      time: tempo.secondsAt(tick),
-      accent: tick % measureTicks === 0
-    });
+  for (let bar = 0; bar < project.bars; bar++) {
+    if (changes[index]?.bar === bar)
+      meter = changes[index++].timeSignature;
+
+    const [numerator, denominator] = meter;
+    const compound = denominator === 8 && numerator >= 6 && numerator % 3 === 0;
+    const beat = PPQ * 4 / denominator * (compound ? 3 : 1);
+    const start = boundaries[bar];
+
+    for (let tick = start; tick < boundaries[bar + 1]; tick += beat)
+      clicks.push({ time: tempo.secondsAt(tick), accent: tick === start });
   }
 
   return clicks;
@@ -45,6 +74,11 @@ export function clipLoop(plan: PlaybackPlan, duration: number): PlaybackPlan {
   const active = new Set<string>();
 
   for (const event of plan.events) {
+    if (event.control) {
+      if (event.time < duration)
+        events.push({ ...event });
+      continue;
+    }
     const identity = `${event.lane}:${event.key}`;
 
     if (event.on) {
@@ -58,7 +92,7 @@ export function clipLoop(plan: PlaybackPlan, duration: number): PlaybackPlan {
     }
   }
 
-  events.sort((left, right) => left.time - right.time || Number(left.on) - Number(right.on));
+  events.sort((left, right) => left.time - right.time || eventOrder(left) - eventOrder(right));
 
   return { ...plan, events, end: duration };
 }
@@ -122,10 +156,13 @@ export function playbackWindow(project: Project, options: TransportOptions, plan
 // This also gives a loop a clean boundary even when layered voices are delayed.
 export function windowEvents(events: readonly Event[], start: number, end: number): Event[] {
   const active = new Map<string, Event>();
+  const controllers = new Map<string, Event>();
   const result: Event[] = [];
   let initialized = false;
 
   function includeHeldNotes() {
+    for (const event of controllers.values())
+      result.push({ ...event, time: 0 });
     for (const event of active.values())
       result.push({ ...event, time: 0 });
 
@@ -135,6 +172,17 @@ export function windowEvents(events: readonly Event[], start: number, end: numbe
   for (const event of events) {
     if (event.time >= end)
       break;
+
+    if (event.control) {
+      if (event.time < start) {
+        controllers.set(`${event.lane}:${event.control.parameter}`, event);
+      } else {
+        if (!initialized)
+          includeHeldNotes();
+        result.push({ ...event, time: event.time - start });
+      }
+      continue;
+    }
 
     const identity = `${event.lane}:${event.key}`;
 
@@ -156,7 +204,7 @@ export function windowEvents(events: readonly Event[], start: number, end: numbe
   for (const event of active.values())
     result.push({ ...event, time: end - start, on: false, velocity: 0 });
 
-  return result.sort((left, right) => left.time - right.time || Number(left.on) - Number(right.on));
+  return result.sort((left, right) => left.time - right.time || eventOrder(left) - eventOrder(right));
 }
 
 export function windowClicks(clicks: readonly Click[], start: number, end: number): Click[] {

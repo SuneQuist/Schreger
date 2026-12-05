@@ -1,0 +1,183 @@
+/* Scoresheet viewport, notation overlays and A4 paper layout. */
+
+/* Score surfaces use a light paper background, independently of the studio theme. */
+.score-scroll {
+  flex: 1;
+  min-height: 220px;
+  overflow: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px;
+  background: var(--score-bg);
+}
+
+.score-measure {
+  flex: 0 0 auto;
+  margin: 0;
+}
+
+.measure-caption {
+  font-size: 11px;
+  color: var(--measure-label);
+  padding: 4px 0 8px;
+}
+
+.score-surface {
+  position: relative;
+  background: #faf8f2;
+  color: #222;
+  outline-offset: 3px;
+  user-select: none;
+  touch-action: none;
+  cursor: crosshair;
+  border-radius: 3px;
+}
+
+.score-surface svg {
+  display: block;
+}
+
+.score-selected {
+  position: absolute;
+  width: 18px;
+  height: 14px;
+  border: 2px solid #6554bb;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.score-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #c3792d;
+  pointer-events: none;
+}
+
+.score-selection {
+  background: var(--score-selection);
+}
+
+.score-error {
+  max-width: 360px;
+  color: var(--error);
+  padding: 12px;
+}
+
+.score-cursor {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 2px dashed #925811;
+  pointer-events: none;
+}
+
+/* A4 portrait paper at the reference CSS resolution. Only the current page
+   is engraved, keeping long scores inexpensive even at high zoom levels. */
+.score-scroll.paper-scroll {
+  display: block;
+  flex: none;
+  height: clamp(320px, 66vh, 960px);
+  padding: 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.score-paper {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 794px;
+  height: 1123px;
+  margin: 0 auto;
+  color: #242424;
+  background: #fff;
+  color-scheme: light;
+  box-shadow: 0 2px 12px #0003;
+  overflow: hidden;
+}
+
+.paper-heading {
+  flex: 0 0 auto;
+  text-align: center;
+  overflow: hidden;
+}
+
+.paper-heading h2 {
+  font-family: Georgia, serif;
+  font-size: 22px;
+  font-weight: 500;
+  margin: 0 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paper-heading p {
+  margin: 0;
+  color: #575757;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paper-systems {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.paper-system {
+  display: flex;
+  align-items: flex-start;
+  flex-shrink: 0;
+}
+
+.paper-measure {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.score-paper .score-measure {
+  width: 100%;
+}
+
+.score-paper .measure-caption {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0;
+  color: #555;
+  font-size: 10px;
+  pointer-events: none;
+}
+
+.score-paper .score-surface {
+  width: max-content;
+  background: transparent;
+  border-radius: 0;
+}
+
+.score-paper .paper-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 0;
+  color: #555;
+  background: transparent;
+  border: 0;
+  font-size: 11px;
+}
+
+.paper-panning,
+.paper-panning * {
+  cursor: grabbing !important;
+  user-select: none;
+}

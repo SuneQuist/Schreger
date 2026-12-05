@@ -1,4 +1,5 @@
-import { PPQ, songTicks, audibleTracks, type Note, type Project, type Track } from '../core/project';
+import { AUTOMATION_PARAMETERS, baseValue, soundControlParameters, controlMessage, ccFromValue, sampledAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS } from '../core/automation';
+import { PPQ, songTicks, ticksForBars, audibleTracks, type Note, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
 
 interface MidiEvent {
@@ -62,6 +63,11 @@ function conductor(project: Project): MidiEvent[] {
     { tick: 0, order: 2, bytes: meta(0x59, [key & 255, 0]) }
   ];
 
+  for (const change of project.meterChanges ?? []) {
+    const [beats, type] = change.timeSignature;
+    events.push({ tick: ticksForBars(project, change.bar), order: 1, bytes: meta(0x58, [beats, Math.log2(type), 24, 8]) });
+  }
+
   for (const point of tempo.points) {
     const microseconds = Math.round(60000000 / point.bpm);
 
@@ -75,7 +81,7 @@ function controller(value: number): number {
   return Math.round(Math.max(0, Math.min(100, value)) * 127 / 100);
 }
 
-function instrumentEvents(track: Track, notes: Note[], port: number, channel: number, audible: boolean): MidiEvent[] {
+function instrumentEvents(track: Track, notes: Note[], port: number, channel: number, audible: boolean, tempo: TempoMap, end: number): MidiEvent[] {
   const patch = track.instrument;
   const sound = track.sound;
   const events: MidiEvent[] = [
@@ -87,10 +93,8 @@ function instrumentEvents(track: Track, notes: Note[], port: number, channel: nu
     [0, patch.bankMSB],
     [32, patch.bankLSB],
     [7, audible ? controller(sound.volume) : 0],
-    [10, Math.round((sound.pan + 100) * 127 / 200)],
-    [91, controller(sound.reverb)],
-    [94, controller(sound.echo)],
-    [74, controller(sound.tone)]
+    [10, ccFromValue('pan', sound.pan)],
+    ...soundControlParameters.map(parameter => [AUTOMATION_PARAMETERS[parameter].cc, ccFromValue(parameter, baseValue(sound, parameter))])
   ];
 
   for (const [control, value] of settings)
@@ -98,8 +102,31 @@ function instrumentEvents(track: Track, notes: Note[], port: number, channel: nu
 
   events.push({ tick: 0, order: 3, bytes: [0xc0 | channel, patch.program] });
 
+  const automation = sampledAutomation(track, tempo, end);
+  const pitchValues = automation.filter(point => point.parameter === 'pitch').map(point => Math.abs(point.value));
+  const bendRange = Math.max(2, Math.ceil(pitchValues.reduce((maximum, value) => Math.max(maximum, value), Math.abs(sound.pitch))));
+  if (pitchValues.length || sound.pitch) {
+    // Set Registered Parameter 0 (pitch sensitivity) before sending a wheel
+    // value. Null the selection so a later Data Entry cannot alter it.
+    for (const [cc, value] of [[101, 0], [100, 0], [6, bendRange], [38, 0], [101, 127], [100, 127]])
+      events.push({ tick: 0, order: 2, bytes: [0xb0 | channel, cc, value] });
+    const bend = wheelFromPitch(sound.pitch, bendRange);
+    events.push({ tick: 0, order: 3, bytes: [0xe0 | channel, bend & 127, bend >> 7] });
+  }
+
+  for (const point of automation) {
+    if (point.parameter === 'pitch') {
+      const bend = wheelFromPitch(point.value, bendRange);
+      events.push({ tick: point.tick, order: 5, bytes: [0xe0 | channel, bend & 127, bend >> 7] });
+    } else {
+      const value = point.parameter === 'volume' && !audible ? 0 : point.value;
+      const [status, ...data] = controlMessage(point.parameter, value);
+      events.push({ tick: point.tick, order: 5, bytes: [status | channel, ...data] });
+    }
+  }
+
   for (const note of notes) {
-    events.push({ tick: note.start, order: 5, bytes: [0x90 | channel, note.key, note.velocity] });
+    events.push({ tick: note.start, order: 6, bytes: [0x90 | channel, note.key, note.velocity] });
     events.push({ tick: note.start + note.duration, order: 4, bytes: [0x80 | channel, note.key, 0] });
   }
 
@@ -157,17 +184,22 @@ function allocateMidiChannel(ports: Set<number>[], percussion: boolean) {
 }
 
 // Keep the written score editable. MIDI does not embed SoundFonts or the
-// studio-specific repetition and tuning engine.
+// studio-specific repetition engine. Pitch and supported controllers are exported.
 export function exportMidi(project: Project): Uint8Array<ArrayBuffer> {
   const end = songTicks(project);
   const tracks = [trackChunk(conductor(project), end)];
+  const tempo = new TempoMap(project);
+  let count = 0;
   const ports: Set<number>[] = [];
   const audibleIds = new Set(audibleTracks(project).map(track => track.id));
 
   for (const track of project.tracks) {
     for (const lane of splitOverlaps(track.notes)) {
       const { port, channel } = allocateMidiChannel(ports, track.instrument.isDrum);
-      const events = instrumentEvents(track, lane.notes, port, channel, audibleIds.has(track.id));
+      const events = instrumentEvents(track, lane.notes, port, channel, audibleIds.has(track.id), tempo, end);
+      count += events.length;
+      if (count > MAX_AUTOMATION_EVENTS)
+        throw Error('MIDI export event limit exceeded. Reduce automation density or overlaps.');
 
       tracks.push(trackChunk(events, end));
     }

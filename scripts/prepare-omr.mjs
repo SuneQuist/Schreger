@@ -125,6 +125,9 @@ export function readerAssets(worker, libraryScript) {
   const sizes = new Map([...worker.matchAll(/\[MODELS\[(\d+)\]\]\s*:\s*(\d+)/g)].map(match => [Number(match[1]), Number(match[2])]));
   const libraries = [...libraryScript.matchAll(/"([0-9a-f]{64}) ((?:onnxruntime-web|pdfjs-dist)@[\w.-]+\/[\w./-]+)"/g)]
     .map(match => ({ hash: match[1], path: match[2] }));
+  if (libraries.some(library => library.path.split('/').some(part => part === '..' || part === '.')))
+    throw Error('Unsafe recognition library path.');
+
   const pdfModule = libraries.find(library => /\/pdf\.min\.mjs$/.test(library.path));
   const pdfWorker = libraries.find(library => /\/pdf\.worker\.min\.mjs$/.test(library.path));
   const ort = libraries.find(library => /\/ort\.webgpu\.min\.mjs$/.test(library.path));
@@ -206,7 +209,7 @@ async function prepare() {
     };
 
     await writeAsset(staging, 'reader.json', JSON.stringify(manifest, null, 2));
-    await writeAsset(staging, 'SOURCE.txt', `Unmodified Partsong reader; AGPL-3.0.\nSource: ${manifest.source}\nUpstream checkout: ${checkout}\nSee LICENSE and upstream third-party notices.\n`);
+    await writeAsset(staging, 'SOURCE.txt', `Unmodified Partsong reader; AGPL-3.0.\nSource: ${manifest.source}\nSee LICENSE and upstream third-party notices.\n`);
 
     // Only replace the installed module once every required asset is ready.
     const previous = `${destination}.previous`;

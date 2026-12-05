@@ -1,4 +1,5 @@
 import { anchorScroll, followScroll, stepZoom, DEFAULT_ZOOM } from '../core/timeline';
+import { restoredScroll, type WorkspaceView } from './workspace-views';
 import { attachTouchGestures, pinchScroll, pinchZoom, type TouchPair } from './touch-gestures';
 
 export interface ViewportOptions {
@@ -16,6 +17,8 @@ export interface ViewportOptions {
   resetVersion: number;
   vertical?: boolean;
   panEnabled?: boolean;
+  followEnabled?: boolean;
+  memory?: WorkspaceView;
 }
 
 interface ZoomAnchor {
@@ -34,7 +37,8 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
   let frame: number | null = null;
   let lastScrollLeft = node.scrollLeft;
   let lastScrollTop = node.scrollTop;
-  let reveal = true;
+  let restore = initial.memory?.position;
+  let reveal = !restore;
   let rewind = false;
   let pan: { pointer: number; x: number; y: number; left: number; top: number } | null = null;
   let suppressPanClick = false;
@@ -90,6 +94,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
     const maxScroll = Math.max(0, node.scrollWidth - node.clientWidth);
 
     if (rewind) {
+      restore = undefined;
       node.scrollLeft = 0;
 
       if (options.vertical)
@@ -99,6 +104,13 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       pendingPinch = null;
       pinch = null;
       rewind = false;
+    } else if (restore) {
+      const position = restoredScroll(restore, options.scale, Boolean(options.vertical));
+      node.scrollLeft = position.left;
+      node.scrollTop = position.top;
+      restore = undefined;
+      anchor = null;
+      reveal = false;
     } else if (pendingPinch) {
       const gesture = pendingPinch;
       const bounds = node.getBoundingClientRect();
@@ -146,7 +158,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       anchor = null;
     }
 
-    if (reveal && !options.panEnabled && !pan && !pinch && !pendingPinch) {
+    if (reveal && options.followEnabled !== false && !options.panEnabled && !pan && !pinch && !pendingPinch) {
       const marker = markerPosition();
 
       if (marker !== null) {
@@ -167,6 +179,14 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
 
     lastScrollLeft = node.scrollLeft;
     lastScrollTop = node.scrollTop;
+    rememberPosition();
+  }
+
+  function rememberPosition() {
+    if (options.memory && !restore && options.scale > 0) {
+      options.memory.position = { left: node.scrollLeft, top: node.scrollTop, scale: options.scale };
+      options.memory.following = options.followEnabled;
+    }
   }
 
   function schedule() {
@@ -233,9 +253,20 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
     changeZoom(zoom, horizontalCenter());
   }
 
+  function browse(event: Event) {
+    const left = (event as CustomEvent<number>).detail;
+    anchor = null;
+    reveal = false;
+    pendingPinch = null;
+    node.scrollLeft = left;
+    lastScrollLeft = node.scrollLeft;
+    rememberPosition();
+  }
+
   function scrolled() {
     lastScrollLeft = node.scrollLeft;
     lastScrollTop = node.scrollTop;
+    rememberPosition();
   }
 
   function beginPan(event: PointerEvent) {
@@ -347,6 +378,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
   node.addEventListener('wheel', wheel, { passive: false });
   node.addEventListener('keydown', keydown);
   node.addEventListener('scroll', scrolled);
+  node.addEventListener('timeline-browse', browse);
   node.addEventListener('pointerdown', beginPan, true);
   node.addEventListener('pointermove', movePan, true);
   node.addEventListener('pointerup', finishPan, true);
@@ -376,21 +408,31 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
 
       // Browsing in Pan mode must not snap back to a stationary marker
       // when returning to Edit. A subsequent playback tick resumes following.
-      if (next.panEnabled && !rewind)
+      if (next.followEnabled === true && options.followEnabled === false)
+        reveal = true;
+
+      if ((next.panEnabled || next.followEnabled === false) && !rewind)
         reveal = false;
 
       options = next;
+      if (options.memory)
+        options.memory.following = options.followEnabled;
 
       if (anchor || reveal || rewind || pendingPinch)
         schedule();
     },
     destroy() {
+      // Scroll events retain the position even when a keyed parent removes the node.
+      // Detached elements report zero geometry, so do not overwrite that snapshot.
+      if (node.isConnected !== false)
+        rememberPosition();
       detachTouch();
       node.removeEventListener('click', cancelPanClick, true);
       node.removeEventListener('dblclick', cancelPanClick, true);
       node.removeEventListener('wheel', wheel);
       node.removeEventListener('keydown', keydown);
       node.removeEventListener('scroll', scrolled);
+      node.removeEventListener('timeline-browse', browse);
       node.removeEventListener('pointerdown', beginPan, true);
       node.removeEventListener('pointermove', movePan, true);
       node.removeEventListener('pointerup', finishPan, true);
@@ -406,4 +448,9 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
         cancelAnimationFrame(frame);
     }
   };
+}
+
+// Cancel a pending zoom anchor before applying an explicit browse position.
+export function browseTimeline(node: HTMLElement, scrollLeft: number) {
+  node.dispatchEvent(new CustomEvent('timeline-browse', { detail: scrollLeft }));
 }

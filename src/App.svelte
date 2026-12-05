@@ -1,10 +1,12 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
+  import { MAX_AUTOMATION_POINTS, soundControlParameters, baseValue, sortedPoints, type AutomationPoint } from './core/automation';
   import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
   import { DURATIONS } from './core/notation/measure';
   import { KEY_SIGNATURES, pitchFromSpelling, spellPitch, spellingAtStep, staffStep, type Accidental, type Clef } from './core/notation/pitch';
   import { registerOffline } from './storage/offline';
   import { AudioEngine } from './audio/engine';
+  import { listeningProject, type ListeningMode } from './audio/plan';
   import demoXml from '../examples/import-demo.musicxml?raw';
   import { catalogOptions, type CatalogBank } from './core/catalog';
   import { inspectImportedBank, loadDefaultCatalog } from './storage/catalog';
@@ -12,13 +14,19 @@
   import { instrumentGlyph } from './ui/branding';
   import {
     barTicks,
+    barBoundaries,
+    barsForTicks,
+    measureAt,
+    ticksForBars,
+    setMeterAtBar,
+    type Meter,
     clamp,
     copyPatch,
     createProject,
+    defaultSound,
     demoProject,
     gm,
     makeTrack,
-    makeNote,
     MAX_PROJECT_BARS,
     MIN_BPM,
     MAX_BPM,
@@ -39,7 +47,7 @@
   import { loadLocal, saveLocal, downloadProject } from './storage/projects';
   import GridEditor from './editors/GridEditor.svelte';
   import PerformanceEditor from './editors/PerformanceEditor.svelte';
-  import type { Take } from './core/performance';
+  import { mergeRecordedAutomation, type Take } from './core/performance';
   import ScoreEditor from './editors/score/ScoreEditor.svelte';
   import Soundboard from './components/Soundboard.svelte';
   import ArrangementEditor from './components/ArrangementEditor.svelte';
@@ -55,6 +63,7 @@
   import { downloadFile } from './export/download';
   import InstrumentLibrary from './components/InstrumentLibrary.svelte';
   import {
+    adjustNotes,
     capturePattern,
     duplicateNotes,
     pasteAtMarker,
@@ -62,10 +71,11 @@
     resolveNoteEdits,
     resolveSelectedNoteEdits,
     splitSelectedNotes,
-    type CopyPlacement
+    type CopyPlacement,
+    type NoteAdjustment
   } from './core/composition';
-  import { layoutFor, rowsFor } from './core/instruments';
-  import { readSoundFont, MAX_IMPORTED_BANKS, MAX_LIBRARY_BYTES, type SoundFontFile } from './core/soundfont';
+  import { ghostTracks, layoutFor, rowsFor } from './core/instruments';
+  import { readSoundFont, checkSoundFontCapacity, downloadMuseScoreGeneral, MUSESCORE_GENERAL, isSoundFontFilename, type SoundFontFile } from './core/soundfont';
   import { loadSoundFonts, saveSoundFont, deleteSoundFont } from './storage/library';
   import { DEFAULT_PREFERENCES, normalizePreferences, type Preferences } from './core/preferences';
   import { loadPreferences, savePreferences } from './storage/preferences';
@@ -77,11 +87,13 @@
   import OfflinePanel from './components/OfflinePanel.svelte';
   import ScoreImport from './components/ScoreImport.svelte';
   import CommandReference from './components/CommandReference.svelte';
+  import About from './components/About.svelte';
   import TheoryReference from './components/TheoryReference.svelte';
   import NoteActions from './components/NoteActions.svelte';
   import HarmonyPanel from './components/HarmonyPanel.svelte';
-  import type { GeneratedNote } from './core/harmony';
+  import { placeHarmonyParts, type HarmonyPart } from './core/harmony';
   import { attachFileDrop } from './ui/file-drop';
+  import { WorkspaceViews } from './ui/workspace-views';
   import { attachTransportKeys } from './ui/transport-keys';
   import { selectScoreFile } from './import/score-file';
   import type { ScorePlacement } from './core/import/placement';
@@ -96,6 +108,8 @@
 
   let preferences = $state.raw<Preferences>({ ...DEFAULT_PREFERENCES });
   let preferencesLoaded = $state(false);
+  let views = $state.raw(new WorkspaceViews());
+  let arrangementView = $derived(views.get('arrangement'));
   let backups = $state.raw<Backup[]>([]);
   let recoveryBusy = $state(false);
 
@@ -129,15 +143,30 @@
 
   let selectedId = $state(initialProject.tracks[0].id);
   let selected = $derived(project.tracks.find(track => track.id === selectedId) ?? project.tracks[0]);
+  // Temporary audition and reference settings never enter Project or history.
+  let ghostIds = $state.raw<Set<string>>(new Set());
+  let listeningMode = $state<ListeningMode>('all');
+  let ghosts = $derived(ghostTracks(project.tracks, selected, ghostIds).map(track => ({
+    track, color: colors[project.tracks.indexOf(track) % colors.length]
+  })));
   let totalTicks = $derived(songTicks(project));
   let editorBars = $derived(trackEditorBars(project, selected));
-  let editorTicks = $derived(editorBars * barTicks(project));
+  let editorTicks = $derived(ticksForBars(project, editorBars));
+  // Reference notes may extend the visible grid without changing the saved
+  // instrument length or the duration field in its settings.
+  let gridTicks = $derived(Math.max(editorTicks, ...ghosts.map(reference => {
+    const end = reference.track.notes.reduce((last, note) => Math.max(last, note.start + note.duration), 0);
+    return ticksForBars(project, barsForTicks(project, end));
+  })));
+  let workingTicks = $derived(editorMode === 'simplified' ? gridTicks : editorTicks);
   let tempo = $derived(new TempoMap(project));
-  let editorPlayhead = $derived(positionTick <= editorTicks ? positionTick : null);
+  let editorPlayhead = $derived(positionTick <= workingTicks ? positionTick : null);
   let draggedTrackId = $state('');
-  let beatTicks = $derived(PPQ * 4 / project.timeSignature[1]);
+  let markerMeasure = $derived(measureAt(project, Math.min(positionTick, Math.max(0, totalTicks - 1))));
+  let gridBoundaries = $derived(barBoundaries(project, barsForTicks(project, gridTicks)));
+  let scoreBoundaries = $derived(barBoundaries(project, editorBars));
   let loopEnd = $derived(clamp(requestedLoopEnd ?? totalTicks, 1, totalTicks));
-  let loopStart = $derived(clamp(requestedLoopStart, 0, Math.max(0, loopEnd - beatTicks)));
+  let loopStart = $derived(clamp(requestedLoopStart, 0, Math.max(0, loopEnd - 1)));
 
   let selectionIds = $state.raw<string[]>([]);
   let selectionTrack = $state('');
@@ -153,6 +182,7 @@
   let compositionNotice = $state('');
   let scoreImportOpen = $state(false);
   let commandReferenceOpen = $state(false);
+  let aboutOpen = $state(false);
   let theoryOpen = $state(false);
   let noteActionsOpen = $state(false);
   let soundboardOpen = $state(false);
@@ -168,6 +198,17 @@
   let referencedBanks = $derived(project.tracks.flatMap(track =>
     track.instrument.bankId ? [track.instrument.bankId] : []));
   let selectedLayout = $derived(layoutFor(selected.instrument));
+  let viewKey = $derived(`${selected.id}:${patchId(selected.instrument)}:${selectedLayout}:${selected.instrument.tuning?.join(',') ?? ''}`);
+  let gridView = $derived(views.get(`grid:${viewKey}`, preferences.zoom));
+  let scoreView = $derived(views.get(`score:${viewKey}`, preferences.scoreZoom));
+  let gridZoom = $derived.by(() => {
+    const fallback = preferences.zoom;
+    return gridView.zoom ?? fallback;
+  });
+  let scoreZoom = $derived.by(() => {
+    const fallback = preferences.scoreZoom;
+    return scoreView.zoom ?? fallback;
+  });
   let selectedColor = $derived(colors[Math.max(0, project.tracks.findIndex(track => track.id === selected.id)) % colors.length]);
 
   let presets = $derived(banks.flatMap(bank => bank.presets));
@@ -180,9 +221,12 @@
   let starting = $state(false);
   let loaded = $state(false);
   let storageError = $state('');
+  let autosaveStatus = $state<'pending' | 'saved' | 'failed'>('pending');
+  let noteCount = $derived(project.tracks.reduce((count, track) => count + track.notes.length, 0));
   let error = $state('');
   let exporting = $state(false);
   let exportProgress = $state(0);
+  let exportCancelling = $state(false);
   let exportAbort: AbortController | undefined;
   let transportLocked = $derived(starting || libraryBusy || loading || exporting);
   let busy = $derived(playing || transportLocked);
@@ -200,6 +244,11 @@
     if (next.tracks.reduce((sum, track) => sum + track.notes.length, 0) > 20000) {
       error = "Project note limit reached (20,000).";
 
+      return false;
+    }
+
+    if (next.tracks.reduce((sum, track) => sum + (track.automation?.length ?? 0), 0) > MAX_AUTOMATION_POINTS) {
+      error = 'Project automation point limit reached (20,000).';
       return false;
     }
 
@@ -294,6 +343,9 @@
     if (project !== previous || !commit(next))
       return false;
 
+    views = new WorkspaceViews();
+    ghostIds = new Set();
+    listeningMode = 'all';
     selectTrack(next.tracks[0].id);
     setSelection([]);
 
@@ -312,7 +364,7 @@
   }
 
   function selectTrack(id: string) {
-    if (id === selectedId && selectionTrack === id)
+    if (transportLocked || (id === selectedId && selectionTrack === id))
       return;
 
     compositionNotice = '';
@@ -322,10 +374,59 @@
     selectionTrack = id;
     selectionIds = [];
     positionTick = clamp(positionTick, 0, markerLimit());
+
+    if (listeningMode !== 'all')
+      restartListening();
   }
 
-  function openTrack(id: string) {
+  function toggleGhost(id: string) {
+    if (transportLocked)
+      return;
+
+    const next = new Set(ghostIds);
+
+    if (next.has(id))
+      next.delete(id);
+    else
+      next.add(id);
+
+    ghostIds = next;
+
+    if (listeningMode === 'ghosts' && id !== selected.id)
+      restartListening();
+    else if (!playing)
+      positionTick = clamp(positionTick, 0, markerLimit());
+  }
+
+  function changeListeningMode(mode: ListeningMode) {
+    if (transportLocked || mode === listeningMode)
+      return;
+
+    listeningMode = mode;
+    restartListening();
+  }
+
+  function restartListening() {
+    if (!playing)
+      return;
+
+    // Rebuild only the playback snapshot at the current marker. The original
+    // song, mute/solo settings and export plan are untouched. Held notes may
+    // retrigger as they do after seeking; never jump back to the beginning.
+    pause();
+
+    if (positionTick < totalTicks)
+      void play(true);
+  }
+
+  function openTrack(id: string, fromSection = false) {
     selectTrack(id);
+
+    if (fromSection) {
+      views.forgetPosition(`grid:${viewKey}`);
+      views.forgetPosition(`score:${viewKey}`);
+    }
+
     switchWorkspace('editor');
   }
 
@@ -382,11 +483,25 @@
     commitNotes(notes);
   }
 
-  function changeSelectedVelocity(velocity: number) {
-    if (busy)
-      return;
+  function adjustSelection(adjustment: NoteAdjustment): boolean {
+    if (busy || !selectedNotes.length)
+      return false;
 
-    changeSelectedNotes(selectedNotes.map(note => ({ ...note, velocity: clamp(velocity, 1, 127) })));
+    try {
+      const result = adjustNotes(selected.notes, new Set(selection), selected.instrument,
+        adjustment, tempo, workingTicks);
+
+      if (result.changed && !changeTrack(selected.id, track => ({ ...track, notes: result.notes })))
+        return false;
+
+      compositionNotice = `${result.changed} notes adjusted${result.blocked ? ` · ${result.blocked} timing changes blocked to protect other notes` : ''}`;
+      error = '';
+
+      return true;
+    } catch (cause) {
+      error = message(cause);
+      return false;
+    }
   }
 
   function copySelection() {
@@ -446,34 +561,33 @@
     }
   }
 
-  function insertHarmony(generated: GeneratedNote[]): boolean {
-    if (busy || !generated.length)
+  function insertHarmony(parts: HarmonyPart[]): boolean {
+    if (busy || !parts.length)
       return false;
 
-    const marker = Math.round(positionTick);
-    const maximum = MAX_PROJECT_BARS * barTicks(project);
-    const copies = generated.map(note => ({
-      ...makeNote(note.key, marker + note.start, note.duration, note.velocity),
-      ...(note.fingering ? { fingering: { ...note.fingering } } : {})
-    }));
+    try {
+      const result = placeHarmonyParts(project.tracks, parts, Math.round(positionTick), ticksForBars(project, MAX_PROJECT_BARS));
+      const placements = [...result.placements.values()];
+      const inserted = placements.reduce((sum, placement) => sum + placement.inserted.length, 0);
+      const trimmed = placements.reduce((sum, placement) => sum + placement.trimmedCopies, 0);
+      const skipped = placements.reduce((sum, placement) => sum + placement.skippedCopies, 0);
+      const count = placements.filter(placement => placement.inserted.length > 0).length;
 
-    if (copies.some(note => note.start < 0 || note.start + note.duration > maximum)) {
-      error = 'The sequence exceeds the project length limit.';
-      return false;
-    }
+      if (inserted) {
+        if (!commit({ ...project, tracks: result.tracks }))
+          return false;
 
-    const placement = placeCopies(selected.notes, copies, selected.instrument);
+        setSelection(result.placements.get(selected.id)?.inserted.map(note => note.id) ?? []);
+      }
 
-    if (!placement.inserted.length) {
-      // Closing lets the existing collision notice explain why nothing fit.
-      compositionNotice = placementSummary(placement);
+      compositionNotice = `${inserted} notes inserted across ${count} instruments${trimmed ? ` · ${trimmed} shortened` : ''}${skipped ? ` · ${skipped} blocked or too short` : ''}`;
+      error = '';
+
       return true;
+    } catch (cause) {
+      error = message(cause);
+      return false;
     }
-
-    const previous = project;
-    commitPlacement(placement);
-
-    return project !== previous;
   }
 
   function pastePattern(pattern: Pattern) {
@@ -485,7 +599,7 @@
         selected.notes,
         pattern,
         positionTick,
-        editorTicks,
+        workingTicks,
         selected.instrument
       );
 
@@ -500,7 +614,7 @@
       return;
 
     try {
-      const copies = duplicateNotes(selectedNotes, editorTicks, true);
+      const copies = duplicateNotes(selectedNotes, workingTicks, true);
       const placement = placeCopies(
         selected.notes,
         copies,
@@ -516,17 +630,6 @@
   function refreshLibrary() {
     if (engine)
       banks = engine.library;
-  }
-
-  function checkLibraryCapacity(file: SoundFontFile) {
-    const imported = banks.filter(bank => bank.id !== 'generaluser');
-    const totalBytes = imported.reduce((sum, bank) => sum + bank.size, 0);
-
-    if (imported.length >= MAX_IMPORTED_BANKS)
-      throw Error('The current library supports four additional SoundFonts.');
-
-    if (totalBytes + file.data.size > MAX_LIBRARY_BYTES)
-      throw Error('SoundFont library memory limit exceeded.');
   }
 
   async function initializeCatalog() {
@@ -549,7 +652,7 @@
           return;
 
         try {
-          checkLibraryCapacity(file);
+          checkSoundFontCapacity(banks, file.data.size);
           const bank = await inspectImportedBank(file);
 
           if (destroyed)
@@ -595,7 +698,7 @@
       storageError = `Some SoundFonts could not be loaded for playback: ${failures.join('; ')}`;
   }
 
-  async function importBank(file: File) {
+  async function addBank(load: () => Promise<SoundFontFile>) {
     if (catalogLoading || busy)
       return;
 
@@ -603,21 +706,25 @@
     error = '';
 
     try {
-      const soundfont = await readSoundFont(file);
+      const soundfont = await load();
 
       if (destroyed || banks.some(bank => bank.id === soundfont.id))
         return;
 
-      checkLibraryCapacity(soundfont);
+      checkSoundFontCapacity(banks, soundfont.data.size);
       const bank = await inspectImportedBank(soundfont);
 
       if (destroyed)
         return;
 
-      // A catalog can be added before playback is enabled. Keep the file
-      // in memory for this session even if IndexedDB storage fails.
+      // Use the same byte identity and storage path for optional downloads
+      // and local imports. Projects never depend on the download URL.
       if (engine && ready) {
         await engine.importSoundFont(soundfont);
+
+        if (destroyed)
+          return;
+
         refreshLibrary();
       } else {
         banks = [...banks, bank];
@@ -635,6 +742,21 @@
     } finally {
       libraryBusy = false;
     }
+  }
+
+  function importBank(file: File) {
+    return addBank(() => readSoundFont(file));
+  }
+
+  function addMuseScoreGeneral() {
+    if (banks.some(bank => bank.id === MUSESCORE_GENERAL.id))
+      return;
+
+    return addBank(() => {
+      checkSoundFontCapacity(banks, MUSESCORE_GENERAL.size);
+
+      return downloadMuseScoreGeneral(import.meta.env.BASE_URL);
+    });
   }
 
   async function removeBank(id: string) {
@@ -662,16 +784,24 @@
     preferences = normalizePreferences(next);
   }
 
+  function applyViewPreferences(next: Preferences) {
+    gridView.zoom = next.zoom;
+    scoreView.zoom = next.scoreZoom;
+    changePreferences(next);
+  }
+
   function zoomArrangement(zoom: number) {
     changePreferences({ ...preferences, arrangementZoom: zoom });
   }
 
   function zoomEditor(zoom: number) {
+    gridView.zoom = zoom;
     changePreferences({ ...preferences, zoom });
   }
 
-  function zoomScore(scoreZoom: number) {
-    changePreferences({ ...preferences, scoreZoom });
+  function zoomScore(zoom: number) {
+    scoreView.zoom = zoom;
+    changePreferences({ ...preferences, scoreZoom: zoom });
   }
 
   async function refreshBackups() {
@@ -729,6 +859,7 @@
   onMount(() => {
     preferences = loadPreferences();
     preferencesLoaded = true;
+    views = new WorkspaceViews();
 
     void initializeCatalog();
 
@@ -745,6 +876,7 @@
       if (saved)
         void checkpoint(saved);
     } catch (cause) {
+      autosaveStatus = 'failed';
       storageError = `Autosave could not be restored: ${message(cause)}. Use Open to recover a file; autosave resumes after an edit.`;
     }
 
@@ -778,7 +910,9 @@
 
     try {
       saveLocal(snapshot);
+      autosaveStatus = 'saved';
     } catch (cause) {
+      autosaveStatus = 'failed';
       storageError = `Autosave failed: ${message(cause)}. Download a project file.`;
     }
   });
@@ -851,7 +985,7 @@
     cancelAnimationFrame(frame);
   }
 
-  async function play() {
+  async function play(allowSilence = false) {
     if (!engine || !ready || busy)
       return;
 
@@ -865,7 +999,7 @@
     error = '';
 
     try {
-      const started = await engine.play(project, () => {
+      const started = await engine.play(listeningProject(project, listeningMode, selected.id, ghostIds), () => {
         if (!loop)
           positionTick = totalTicks;
 
@@ -875,7 +1009,8 @@
         metronome: !compact && metronome,
         startTick: positionTick,
         loopStart,
-        loopEnd
+        loopEnd,
+        allowSilence: allowSilence || listeningMode !== 'all'
       });
 
       if (started && !destroyed) {
@@ -908,8 +1043,19 @@
     finish();
 
     positionTick = 0;
+    views.rewind();
     rewindVersion++;
     compositionNotice = '';
+  }
+
+  function panic() {
+    // Unlike Stop, this does not reposition the marker or change the score.
+    if (playing && engine)
+      positionTick = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
+
+    exportAbort?.abort();
+    engine?.panic();
+    finish();
   }
 
   function seek(tick: number) {
@@ -991,6 +1137,11 @@
       engine?.setTrackSound(selected.id, sound);
   }
 
+  function changeAutomation(points: AutomationPoint[]) {
+    if (busy) return false;
+    return changeTrack(selected.id, track => ({ ...track, automation: sortedPoints(points) }));
+  }
+
   function changeMaster(volume: number) {
     if (commit({ ...project, masterVolume: volume }, true))
       engine?.setMaster(volume);
@@ -1007,6 +1158,10 @@
 
         downloadFile(blob, project.name, 'mid');
       } else {
+        const defaults = defaultSound();
+        if (project.tracks.some(track => track.sound.pitch !== 0 || soundControlParameters.some(parameter => baseValue(track.sound, parameter) !== baseValue(defaults, parameter)) || track.automation?.some(point => point.parameter !== 'volume' && point.parameter !== 'pan')) &&
+          !window.confirm('MusicXML preserves volume and pan, but not pitch bends, other sound shaping or effect automation. Export anyway? Use MIDI or a Schreger project to retain these changes.'))
+          return;
         const xml = exportMusicXml(project);
         const blob = new Blob([xml], { type: 'application/vnd.recordare.musicxml+xml' });
 
@@ -1028,6 +1183,7 @@
 
     exporting = true;
     exportProgress = 0;
+    exportCancelling = false;
     exportAbort = controller;
     error = '';
 
@@ -1043,8 +1199,14 @@
         error = `WAV export failed: ${message(cause)}`;
     } finally {
       exporting = false;
+      exportCancelling = false;
       exportAbort = undefined;
     }
+  }
+
+  function cancelExport() {
+    exportCancelling = true;
+    exportAbort?.abort();
   }
 
   function preview(key: number, velocity: number) {
@@ -1097,9 +1259,14 @@
 
     const tracks = project.tracks.filter(track => track.id !== selected.id);
 
-    commit({ ...project, tracks });
+    const removed = selected.id;
 
-    selectTrack(tracks[0].id);
+    if (commit({ ...project, tracks })) {
+      const next = new Set(ghostIds);
+      next.delete(removed);
+      ghostIds = next;
+      selectTrack(tracks[0].id);
+    }
   }
 
   function setInstrument(preset: Patch) {
@@ -1134,8 +1301,13 @@
     }));
   }
 
-  function setLength(bars: number, signature: [number, number] = project.timeSignature) {
-    const next = { ...project, bars, timeSignature: signature };
+  function setLength(bars: number) {
+    if ((project.meterChanges ?? []).some(change => change.bar >= bars)) {
+      error = 'Remove meter changes beyond the new arrangement length first.';
+      return;
+    }
+
+    const next = { ...project, bars };
     const arrangementEnd = songTicks(next);
     const wouldRemoveTempo = (project.tempoChanges ?? []).some(change => change.tick >= arrangementEnd);
 
@@ -1147,11 +1319,12 @@
 
     const wouldTruncate = project.tracks.some(track =>
       track.notes.some(note => note.start + note.duration > arrangementEnd) ||
-      (track.sections ?? []).some(section => section.start + section.duration > arrangementEnd)
+      (track.sections ?? []).some(section => section.start + section.duration > arrangementEnd) ||
+      (track.automation ?? []).some(point => point.tick >= arrangementEnd)
     );
 
     if (wouldTruncate) {
-      error = 'The shorter arrangement would cut off existing notes or sections. Move or shorten them first.';
+      error = 'The shorter arrangement would cut off notes, sections or automation. Move or shorten them first.';
 
       return;
     }
@@ -1159,6 +1332,22 @@
     error = '';
 
     commit(next);
+  }
+
+  function changeMeter(meter: Meter | null) {
+    if (busy)
+      return;
+
+    try {
+      const next = setMeterAtBar(project, markerMeasure.bar, meter);
+      // A meter edit moves bar lines, never notes or tempo events. Extend the
+      // arrangement if the shorter bars would otherwise cut off music.
+      const tempoEnd = Math.max(0, ...(next.tempoChanges ?? []).map(change => change.tick + 1));
+      next.bars = Math.max(next.bars, barsForTicks(next, tempoEnd));
+      commit(fitArrangement(next));
+    } catch (cause) {
+      error = message(cause);
+    }
   }
 
   function changeDurationBars(bars: number, view = workspaceView) {
@@ -1181,7 +1370,7 @@
   function durationFor(view: 'arrangement' | 'editor'): string {
     const bars = view === 'arrangement' ? project.bars : editorBars;
 
-    return formatDuration(tempo.secondsAt(bars * barTicks(project)));
+    return formatDuration(tempo.secondsAt(ticksForBars(project, bars)));
   }
 
   function changeDurationText(value: string, view = workspaceView) {
@@ -1281,13 +1470,18 @@
   }
 
   function receiveDroppedScore(files: File[]) {
-    if (commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen) {
+    if (commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen || aboutOpen) {
       error = 'Close the current dialog before importing a score.';
       return;
     }
 
     if (busy || catalogLoading) {
       error = 'Pause playback or finish the current operation before importing a score.';
+      return;
+    }
+
+    if (!scoreImportOpen && files.length === 1 && isSoundFontFilename(files[0].name)) {
+      void importBank(files[0]);
       return;
     }
 
@@ -1305,14 +1499,14 @@
   }
 
   onMount(() => attachFileDrop(window, {
-    canDrop: () => !busy && !catalogLoading && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !soundboardOpen && !performanceOpen,
+    canDrop: () => !busy && !catalogLoading && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !soundboardOpen && !performanceOpen && !aboutOpen,
     onActive: active => fileDragActive = active,
     onFiles: receiveDroppedScore
   }));
 
   // A focused section, note control or toolbar button must not consume Space.
   onMount(() => attachTransportKeys(window, {
-    isBlocked: () => scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen ||
+    isBlocked: () => scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen || aboutOpen ||
       Boolean(document.querySelector('dialog[open]')),
     onToggle: () => {
       if (playing) {
@@ -1325,7 +1519,7 @@
   }));
 
   function keyboard(event: KeyboardEvent) {
-    if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen)
+    if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen || aboutOpen)
       return;
 
     const target = event.target instanceof Element ? event.target : null;
@@ -1401,7 +1595,7 @@
       return false;
 
     const copies = take.notes.map(note => ({ ...note, start: marker + note.start }));
-    const maximum = MAX_PROJECT_BARS * barTicks(project);
+    const maximum = ticksForBars(project, MAX_PROJECT_BARS);
 
     if (copies.some(note => note.start < 0 || note.start + note.duration > maximum))
       return false;
@@ -1413,11 +1607,12 @@
     if (!placement.inserted.length)
       return false;
 
-    const previous = project;
-    commitPlacement(placement);
-
-    if (previous === project)
+    const end = ticksForBars(project, Math.max(project.bars, barsForTicks(project, marker + take.duration)));
+    const automation = mergeRecordedAutomation(selected, take, marker, end);
+    if (!changeTrack(selected.id, track => ({ ...track, notes: placement.notes, automation })))
       return false;
+    setSelection(placement.inserted.map(note => note.id));
+    compositionNotice = placementSummary(placement);
 
     editorMode = 'simplified';
     positionTick = marker;
@@ -1483,7 +1678,8 @@
     if (transportLocked)
       return;
 
-    // Rewind also resets the scroll position of every editor.
+    // Rewind also resets remembered scroll positions without changing zoom.
+    views.rewind();
     rewindVersion++;
     seek(0);
   }
@@ -1505,6 +1701,11 @@
       switchWorkspace('editor');
 
     harmonyOpen = true;
+  }
+
+  function showAbout() {
+    closeMobileSettings();
+    aboutOpen = true;
   }
 
   function showCommands() {
@@ -1614,11 +1815,14 @@
 {/snippet}
 
 {#snippet applicationSettings()}
-  <ViewSettings {preferences} onChange={changePreferences}
-    {metronome} onMetronome={compact ? undefined : (value) => metronome = value} metronomeDisabled={busy} />
+  <ViewSettings preferences={{ ...preferences, zoom: gridZoom, scoreZoom }} onChange={applyViewPreferences}
+    {metronome} onMetronome={compact ? undefined : (value) => metronome = value} metronomeDisabled={busy} onAbout={showAbout} />
   <RecoveryPanel {backups} disabled={busy} busy={recoveryBusy} canBackup={loaded}
     onRefresh={refreshBackups} onBackup={() => void checkpoint(project, true)} onRestore={restoreCheckpoint} />
   <OfflinePanel />
+  {#if compact}
+    <button disabled={!ready} onclick={panic}>Panic · Silence audio</button>
+  {/if}
 {/snippet}
 
 {#snippet importExport()}
@@ -1737,24 +1941,29 @@
   </label>
 
   <label>
-    Meter
+    <span class="meter-label" title="Change the meter from the bar containing the playback marker; existing note timing stays fixed">Meter · {markerMeasure.bar + 1}</span>
 
     <select
-      value={project.timeSignature.join('/')}
+      aria-label={`Time signature at bar ${markerMeasure.bar + 1}`}
+      value={markerMeasure.meter.join('/')}
       disabled={busy}
       onchange={(event) => {
         const [numerator, denominator] = event.currentTarget.value.split('/').map(Number);
 
-        setLength(project.bars, [numerator, denominator]);
+        changeMeter([numerator, denominator]);
       }}
     >
       {#each [
-        ...new Set(['3/4', '4/4', '5/4', '6/8', project.timeSignature.join('/')])
+        ...new Set(['2/4', '3/4', '4/4', '5/4', '7/4', '3/8', '5/8', '6/8', '7/8', '9/8', '12/8', markerMeasure.meter.join('/')])
       ] as meter}
         <option value={meter}>{meter}</option>
       {/each}
     </select>
   </label>
+
+  {#if project.meterChanges?.length}
+    <button title="Remove the meter change at this bar" disabled={busy || !project.meterChanges.some(change => change.bar === markerMeasure.bar)} onclick={() => changeMeter(null)}>Reset meter</button>
+  {/if}
 
   {@render durationFields(view)}
 
@@ -1789,7 +1998,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v0.22">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.1">Schreger</div>
 
       <input
         class="project-name"
@@ -1858,6 +2067,7 @@
           <span class="desktop-label">{playing ? 'Ⅱ Pause' : positionTick > 0 && positionTick < totalTicks ? '▶ Resume' : '▶ Play'}</span>
           <span class="compact-label" aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span>
         </button>
+        <button onclick={panic} title="Immediately silence audio without moving the marker" aria-label="Panic: silence audio" class="panic-control">Panic</button>
         <button disabled={exporting} onclick={stop} title="Stop and return to start (Ctrl+Space)" aria-label="Stop"><span class="desktop-label">■ Stop</span><span class="compact-label" aria-hidden="true">■</span></button>
       {/if}
 
@@ -1890,7 +2100,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v0.22">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.1">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -1950,13 +2160,21 @@
       </div>
       <div class="mobile-track-bar">
         <span class="track-symbol" aria-hidden="true" data-glyph={instrumentGlyph(selected.instrument)} style:--track-color={selectedColor}></span>
-        <select class="mobile-track-select" aria-label="Active instrument track" value={selected.id} onchange={(event) => selectTrack(event.currentTarget.value)}>
+        <select class="mobile-track-select" disabled={transportLocked} aria-label="Active instrument track" value={selected.id} onchange={(event) => selectTrack(event.currentTarget.value)}>
           {#each project.tracks as track (track.id)}
             <option value={track.id}>{track.name}</option>
           {/each}
         </select>
         <button class="mini" class:engaged={selected.muted} aria-label="Mute selected instrument" aria-pressed={selected.muted} disabled={busy} onclick={() => changeTrack(selected.id, track => ({ ...track, muted: !track.muted }))}>M</button>
+        <button class="mini ghost-toggle" class:engaged={ghostIds.has(selected.id)} aria-label="Ghost selected instrument" aria-pressed={ghostIds.has(selected.id)} disabled={transportLocked} title="Show reference notes" onclick={() => toggleGhost(selected.id)}>G</button>
         <button class="mini" class:engaged={selected.solo} aria-label="Solo selected instrument" aria-pressed={selected.solo} disabled={busy} onclick={() => changeTrack(selected.id, track => ({ ...track, solo: !track.solo }))}>S</button>
+      </div>
+      <div class="mobile-track-bar mobile-listening">
+        <label for="mobile-listening-mode">Listen</label>
+        <select id="mobile-listening-mode" class="mobile-track-select" disabled={transportLocked} value={listeningMode}
+          onchange={(event) => changeListeningMode(event.currentTarget.value as ListeningMode)}>
+          <option value="track">Track</option><option value="ghosts">Ghosts</option><option value="all">All</option>
+        </select>
         <button class="mini" aria-label="Add track" disabled={busy || project.tracks.length >= 64} onclick={addTrack}>+</button>
         <button class="mini" aria-label="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={deleteTrack}>−</button>
       </div>
@@ -1965,9 +2183,10 @@
 
   {#if exporting}
     <div class="export-progress" role="status">
-      <span>Recording mixed WAV audio in real time. Keep this tab open.</span>
-      <progress max="1" value={exportProgress}></progress>
-      <button onclick={() => exportAbort?.abort()}>Cancel export</button>
+      <span>{exportCancelling ? 'Cancelling WAV export…' : exportProgress === 0 ? 'Preparing WAV export…' : 'Recording WAV in real time · keep this tab open'}</span>
+      <progress aria-label="WAV export progress" max="1" value={exportProgress}></progress>
+      <span class="export-percent">{Math.round(exportProgress * 100)}%</span>
+      <button disabled={exportCancelling} onclick={cancelExport}>Cancel export</button>
     </div>
   {/if}
 
@@ -2002,6 +2221,12 @@
         </div>
       </div>
 
+      <div class="segmented-controls listening-modes" role="group" aria-label="Listen to instruments">
+        {#each [{ id: 'track', label: 'Track', title: 'Only the selected instrument' }, { id: 'ghosts', label: 'Ghosts', title: 'Selected and ghosted instruments' }, { id: 'all', label: 'All', title: 'Whole composition, respecting Mute and Solo' }] as mode}
+          <button class:engaged={listeningMode === mode.id} aria-pressed={listeningMode === mode.id}
+            disabled={transportLocked} title={mode.title} onclick={() => changeListeningMode(mode.id as ListeningMode)}>{mode.label}</button>
+        {/each}
+      </div>
       {#each project.tracks as track, index (track.id)}
         <div
           class="track"
@@ -2009,6 +2234,7 @@
         >
           <button
             class="track-select"
+            disabled={transportLocked}
             draggable={!busy && workspaceView === 'arrangement'}
             title={workspaceView === 'arrangement' ? 'Drag onto this instrument’s timeline lane to place a section' : 'Select instrument'}
             ondragstart={(event) => beginTrackDrag(event, track)}
@@ -2037,6 +2263,10 @@
             M
           </button>
 
+          <button class="mini ghost-toggle" class:engaged={ghostIds.has(track.id)} disabled={transportLocked}
+            title="Show reference notes" aria-label={`Ghost ${track.name}`} aria-pressed={ghostIds.has(track.id)}
+            onclick={() => toggleGhost(track.id)}>G</button>
+
           <button
             class:engaged={track.solo}
             class="mini"
@@ -2052,7 +2282,7 @@
       {/each}
 
       <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading}
-        onImport={importBank} onRemove={removeBank} />
+        onImport={importBank} onRemove={removeBank} onAddMuseScore={addMuseScoreGeneral} />
     </aside>
 
     <PanelResize label="Instruments panel" width={preferences.tracksWidth}
@@ -2061,15 +2291,17 @@
 
     <main class="center">
       {#if workspaceView === 'arrangement'}
-        <ArrangementEditor
-          {project} {compact} bind:sectionMenuOpen={arrangementActionsOpen} tool={editorTool} selectedId={selected.id} zoom={preferences.arrangementZoom} resetVersion={rewindVersion}
-          position={positionTick} {loop} {loopStart} {loopEnd} {colors}
-          disabled={busy} seekDisabled={transportLocked} onZoom={zoomArrangement}
-          onSeek={seek} onLoop={setLoopRegion} onSelectTrack={selectTrack} onOpenTrack={openTrack}
-          onChangeTrack={(track) => changeTrack(track.id, () => track)} onChangeTracks={changeArrangementTracks}
-          {draggedTrackId} onDropComplete={() => draggedTrackId = ''} onTempo={changeTempo}
-          onError={(message) => error = message}
-        />
+        {#key arrangementView}
+          <ArrangementEditor
+            {project} {compact} bind:sectionMenuOpen={arrangementActionsOpen} tool={editorTool} selectedId={selected.id} zoom={preferences.arrangementZoom} resetVersion={rewindVersion} memory={arrangementView}
+            position={positionTick} {loop} {loopStart} {loopEnd} {colors}
+            disabled={busy} seekDisabled={transportLocked} onZoom={zoomArrangement}
+            onSeek={seek} onLoop={setLoopRegion} onSelectTrack={selectTrack} onOpenTrack={(id) => openTrack(id, true)}
+            onChangeTrack={(track) => changeTrack(track.id, () => track)} onChangeTracks={changeArrangementTracks}
+            {draggedTrackId} onDropComplete={() => draggedTrackId = ''} onTempo={changeTempo}
+            onError={(message) => error = message}
+          />
+        {/key}
       {:else}
         {#if !compact}
         <div class="editor-heading">
@@ -2094,10 +2326,10 @@
 
           <div class="editor-zoom">
             {#if editorMode === 'score'}
-              <ZoomControls label="scoresheet" zoom={preferences.scoreZoom}
+              <ZoomControls label="scoresheet" zoom={scoreZoom}
                 minimum={MIN_SCORE_ZOOM} onZoom={zoomScore} fitPage={true} />
             {:else}
-              <ZoomControls label="editor" zoom={preferences.zoom}
+              <ZoomControls label="editor" zoom={gridZoom}
                 minimum={MIN_EDITOR_ZOOM} onZoom={zoomEditor} />
             {/if}
           </div>
@@ -2109,40 +2341,43 @@
         {/if}
 
         {#if editorMode === 'simplified'}
-          <GridEditor
-            {compact} bind:step={gridStep} bind:length={gridLength} bind:velocity={gridVelocity} bind:fret={gridFret}
-            tool={editorTool}
-            zoom={preferences.zoom}
-            onZoom={zoomEditor}
-            resetVersion={rewindVersion}
-            track={selected}
-            totalTicks={editorTicks}
-            measureTicks={barTicks(project)}
-            playhead={editorPlayhead}
-            disabled={busy}
-            {selection}
-            onSeek={seek}
-            seekDisabled={transportLocked}
-            onSelection={setSelection}
-            onChange={changeNotes}
-            onEditSelection={changeSelectedNotes}
-            onPreview={preview}
-            onContext={showNoteActions}
-          />
+          {#key gridView}
+            <GridEditor
+              {compact} bind:step={gridStep} bind:length={gridLength} bind:velocity={gridVelocity} bind:fret={gridFret}
+              tool={editorTool}
+              zoom={gridZoom}
+              onZoom={zoomEditor}
+              resetVersion={rewindVersion} memory={gridView}
+              track={selected}
+              {ghosts}
+              totalTicks={gridTicks}
+              measureTicks={barTicks(project)} boundaries={gridBoundaries} meter={project.timeSignature} meterChanges={project.meterChanges}
+              playhead={editorPlayhead}
+              disabled={busy}
+              {selection}
+              onSeek={seek}
+              seekDisabled={transportLocked}
+              onSelection={setSelection}
+              onChange={changeNotes}
+              onEditSelection={changeSelectedNotes}
+              onPreview={preview}
+              onContext={showNoteActions}
+            />
+          {/key}
         {:else}
-          {#key selected.id + patchId(selected.instrument)}
+          {#key scoreView}
             <ScoreEditor
               {compact} bind:length={scoreLength} bind:velocity={scoreVelocity} bind:manualClef={scoreClef}
               bind:accidental={scoreAccidental} bind:drumKey={scoreDrumKey}
               tool={editorTool}
-              zoom={preferences.scoreZoom}
+              zoom={scoreZoom}
               onZoom={zoomScore}
-              resetVersion={rewindVersion}
+              resetVersion={rewindVersion} memory={scoreView}
               track={selected}
               projectName={project.name}
               totalTicks={editorTicks}
-              measureTicks={barTicks(project)}
-              meter={project.timeSignature}
+              measureTicks={barTicks(project)} boundaries={scoreBoundaries}
+              meter={project.timeSignature} meterChanges={project.meterChanges}
               signature={project.keySignature ?? 'C'}
               playhead={editorPlayhead}
               disabled={busy}
@@ -2167,7 +2402,7 @@
   {#if !compact}
   <footer>
     <div class="footer-status">
-      <span>Local project</span>
+      <span class="autosave-status" class:save-failed={autosaveStatus === 'failed'} role="status" title="Local browser autosave is not a downloaded backup">{autosaveStatus === 'saved' ? 'Saved locally' : autosaveStatus === 'failed' ? 'Autosave failed · Save a file' : 'Local project'}</span>
       <span aria-hidden="true">·</span>
       <button
         class="quiet demo"
@@ -2177,7 +2412,7 @@
         Load demo
       </button>
 
-      <span class="status">
+      <span class="status" title={`${project.tracks.length} instruments · ${noteCount.toLocaleString()} notes · ${project.bars} bars · ${formatDuration(tempo.secondsAt(totalTicks))}`}>
         {exporting
           ? `Exporting WAV · ${Math.round(exportProgress * 100)}%`
           : libraryBusy
@@ -2198,11 +2433,11 @@
   {/if}
 </div>
 
-{#if fileDragActive && !scoreImportOpen && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !soundboardOpen && !performanceOpen && !busy && !catalogLoading}
+{#if fileDragActive && !scoreImportOpen && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !soundboardOpen && !performanceOpen && !aboutOpen && !busy && !catalogLoading}
   <div class="workspace-file-drop" aria-hidden="true">
     <div>
-      <strong>Drop a score to import</strong>
-      <small>MIDI, MusicXML, MXL, PDF or image</small>
+      <strong>Drop a score or SoundFont to import</strong>
+      <small>{import.meta.env.VITE_PUBLIC_RELEASE === '1' ? 'MIDI, MusicXML, MXL, SF2 or SF3' : 'MIDI, MusicXML, MXL, PDF, image, SF2 or SF3'}</small>
     </div>
   </div>
 {/if}
@@ -2222,13 +2457,17 @@
 {/if}
 
 
+{#if aboutOpen}
+  <About onClose={() => aboutOpen = false} />
+{/if}
+
 {#if commandReferenceOpen}
   <CommandReference onClose={() => commandReferenceOpen = false} />
 {/if}
 
 {#if harmonyOpen}
-  <HarmonyPanel instrument={selected.instrument} meter={project.timeSignature}
-    marker={Math.round(positionTick)} maxTicks={MAX_PROJECT_BARS * barTicks(project)}
+  <HarmonyPanel {project} instrument={selected.instrument} tracks={project.tracks} selectedId={selected.id} meter={markerMeasure.meter}
+    marker={Math.round(positionTick)} maxTicks={ticksForBars(project, MAX_PROJECT_BARS)}
     onInsert={insertHarmony} onClose={() => harmonyOpen = false} />
 {/if}
 
@@ -2240,7 +2479,7 @@
   <NoteActions notes={selectedNotes} marker={positionTick} canPaste={Boolean(clipboard)}
     onCopy={copySelection} onCut={cutSelection} onPaste={() => clipboard && pastePattern(clipboard)}
     onDuplicate={duplicateSelection} onSplit={splitNotes} onDelete={deleteSelection}
-    onClear={() => setSelection([])} onAll={selectAll} onVelocity={changeSelectedVelocity}
+    onClear={() => setSelection([])} onAll={selectAll} defaultStep={gridStep} onAdjust={adjustSelection}
     onClose={() => noteActionsOpen = false} />
 {/if}
 
@@ -2252,6 +2491,8 @@
         <input aria-label="Project name" maxlength="200" value={project.name} disabled={busy}
           onchange={(event) => commit({ ...project, name: event.currentTarget.value.trim() || 'Untitled' })} />
       </label>
+      <small class="autosave-status" class:save-failed={autosaveStatus === 'failed'}>{autosaveStatus === 'saved' ? 'Saved locally' : autosaveStatus === 'failed' ? 'Autosave failed · Save a file' : 'Local project'}</small>
+      <small>{project.tracks.length} instruments · {noteCount.toLocaleString()} notes · {project.bars} bars · {formatDuration(tempo.secondsAt(totalTicks))}</small>
       <div class="settings-buttons">{@render projectFiles()}</div>
       <div class="settings-buttons">{@render importExport()}</div>
       <div class="settings-buttons">
@@ -2340,7 +2581,7 @@
         {selected.instrument.isDrum ? 'Rhythm' : 'Chords / progressions'}
       </button>
       <button disabled={busy} onclick={() => { closeMobileSettings(); if (workspaceView !== 'editor') switchWorkspace('editor'); showNoteActions(); }}>Note actions</button>
-      <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading} onImport={importBank} onRemove={removeBank} />
+      <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading} onImport={importBank} onRemove={removeBank} onAddMuseScore={addMuseScoreGeneral} />
     {:else if mobileCategory === 'sound'}
       <button onclick={openSoundboard}>Open Soundboard</button>
     {:else if mobileCategory === 'application'}
@@ -2351,7 +2592,8 @@
 {/if}
 
 {#if soundboardOpen}
-  <Soundboard name={selected.name} trackId={selected.id} track={selected} settings={selected.sound}
+  <Soundboard name={selected.name} trackId={selected.id} track={selected} {project} marker={positionTick} settings={selected.sound}
+    onAutomation={changeAutomation} onUndo={undo} onRedo={redo} canUndo={past.length > 0} canRedo={future.length > 0}
     engine={ready ? engine : undefined} {playing} disabled={transportLocked} repetitionDisabled={busy}
     canEnable={!transportLocked && !catalogLoading} notice={error || storageError}
     onEnable={() => void initialize()} onAudition={auditionSound}
@@ -2364,6 +2606,6 @@
 {#if performanceOpen}
   <PerformanceEditor {project} track={selected} marker={performanceMarker}
     engine={ready ? engine : undefined} canEnable={!transportLocked && !catalogLoading}
-    notice={error || storageError} onEnable={initialize} onKeep={keepPerformance}
+    {listeningMode} {ghostIds} notice={error || storageError} onEnable={initialize} onKeep={keepPerformance}
     onClose={() => performanceOpen = false} />
 {/if}

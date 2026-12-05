@@ -1,0 +1,62 @@
+{
+  "required": [
+    "apple-touch-icon.png",
+    "audio/pcm-recorder.js",
+    "branding.css",
+    "favicon-16x16.png",
+    "favicon-32x32.png",
+    "favicon.ico",
+    "fonts/README.md",
+    "icons/icon-192.png",
+    "icons/icon-512.png",
+    "manifest.webmanifest",
+    "privacy.txt",
+    "soundfonts/README.md",
+    "textures/soundboard-wood.svg",
+    "textures/README.md",
+    "licenses/GeneralUserGS_LICENSE.txt",
+    "licenses/JacquardaBastarda9_OFL.txt",
+    "licenses/MuseScore_General_LICENSE.txt",
+    "licenses/MuseScore_General_Sample_Sources.csv",
+    "licenses/README.txt",
+    "licenses/Roboto_LICENSE.txt",
+    "licenses/SCC_Taiko_Drums_original_README.txt",
+    "licenses/Schreger_AGPL-3.0.txt",
+    "licenses/Yarndings20Charted_OFL.txt",
+    "licenses/homr_LICENSE.txt",
+    "licenses/openfont_TEMPLATE.txt",
+    "licenses/partsong_LICENSE.txt",
+    "licenses/spessasynth_core_LICENSE.txt",
+    "licenses/spessasynth_lib_LICENSE.txt",
+    "licenses/vexflow_LICENSE.txt"
+  ],
+  "generated": [
+    "audio/spessasynth_processor.min.js"
+  ],
+  "reviewedBinaries": [
+    {
+      "path": "soundfonts/generaluser.sf2",
+      "required": true,
+      "sha256": "9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe"
+    },
+    {
+      "path": "soundfonts/musescore-general.sf3",
+      "required": false,
+      "sha256": "5b85b6c2c61d10b2b91cddd41efcce7b25cd31c8271d511c73afafbef20b6fa3"
+    },
+    {
+      "path": "fonts/JacquardaBastarda9-Regular.ttf",
+      "required": false,
+      "sha256": "d68ceb529fcd01058479a01a5c3a3e4e8c53e45281958375a625cb0800ee1c9c"
+    },
+    {
+      "path": "fonts/Yarndings20Charted-Regular.ttf",
+      "required": false,
+      "sha256": "39804f1ceccbba7d6b88a3ff1fac2b7b880bf89ddaa689c130cbcd1ed4405fdf"
+    }
+  ],
+  "demo": {
+    "path": "examples/import-demo.musicxml",
+    "sha256": "463cd19826fc4b40c0871b8205b4ecd8e8bc106136d179f92e72157b5899caf1"
+  }
+}

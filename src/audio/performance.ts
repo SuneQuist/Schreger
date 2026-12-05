@@ -1,3 +1,5 @@
+import type { AutomationParameter } from '../core/automation';
+
 // A real-time input channel has the same MIDI semantics as the sequencer.
 // Reference-count duplicate pitches so releasing one touch cannot silence
 // another finger holding the same MIDI key.
@@ -5,6 +7,7 @@ export interface PerformanceVoice {
   now(): number;
   press(key: number, velocity: number): void;
   release(key: number): void;
+  control?(parameter: AutomationParameter, value: number): void;
   close(): void;
 }
 
@@ -12,7 +15,8 @@ export function heldVoice(
   now: () => number,
   noteOn: (key: number, velocity: number) => void,
   noteOff: (key: number) => void,
-  silence: () => void
+  silence: () => void,
+  changeControl?: (parameter: AutomationParameter, value: number) => void
 ): PerformanceVoice {
   const counts = new Map<number, number>();
   let closed = false;
@@ -40,6 +44,9 @@ export function heldVoice(
       } else if (count > 1) {
         counts.set(key, count - 1);
       }
+    },
+    control(parameter, value) {
+      if (!closed) changeControl?.(parameter, value);
     },
     close() {
       if (closed)

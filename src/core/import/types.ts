@@ -1,10 +1,15 @@
-import type { Note, TempoChange } from '../project';
+import type { AutomationPoint, ImportedSound } from '../automation';
+import type { Note, TempoChange, MeterChange } from '../project';
 
 export interface ImportedPart {
   name: string;
   notes: Note[];
   percussion: boolean;
   program?: number;
+  bankMSB?: number;
+  bankLSB?: number;
+  sound?: ImportedSound;
+  automation?: AutomationPoint[];
   duration: number;
 }
 
@@ -12,7 +17,10 @@ export interface ImportedScore {
   title: string;
   parts: ImportedPart[];
   warnings: string[];
+  // Nonfatal source-format compatibility details, separate from timing warnings.
+  compatibility?: string[];
   meter?: [number, number];
+  meterChanges?: MeterChange[];
   // Signature identifies accidentals, including the relative major of a minor key.
   keySignature?: string;
   tempos: TempoChange[];

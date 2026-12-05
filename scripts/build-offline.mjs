@@ -25,16 +25,23 @@ export async function buildOffline(directory) {
   const files = (await collectFiles(directory)).sort();
   const hash = createHash('sha256').update(template);
   const paths = [];
+  const integrity = {};
 
   for (const file of files) {
     const path = relative(directory, file).split(sep).join('/');
 
-    if (path === 'sw.js' || path.endsWith('.map'))
+    // Optional banks are downloaded only on request, then saved in IndexedDB.
+    // Do not increase the default offline installation size.
+    if (path === 'sw.js' || path.endsWith('.map') ||
+      (path.startsWith('soundfonts/') && /\.sf[23]$/i.test(path) && path !== 'soundfonts/generaluser.sf2'))
       continue;
 
-    hash.update(path);
-    hash.update(await readFile(file));
+    const bytes = await readFile(file);
+    const asset = './' + path.split('/').map(encodeURIComponent).join('/');
 
+    hash.update(path);
+    hash.update(bytes);
+    integrity[asset] = `sha256-${createHash('sha256').update(bytes).digest('base64')}`;
     paths.push(path);
   }
 
@@ -59,7 +66,8 @@ export async function buildOffline(directory) {
   const assets = paths.map(path => './' + path.split('/').map(encodeURIComponent).join('/'));
   const worker = template
     .replace('/* BUILD_VERSION */ null', JSON.stringify(version))
-    .replace('/* BUILD_ASSETS */ null', JSON.stringify(assets, null, 2));
+    .replace('/* BUILD_ASSETS */ null', JSON.stringify(assets, null, 2))
+    .replace('/* BUILD_INTEGRITY */ null', JSON.stringify(integrity, null, 2));
 
   await writeFile(join(directory, 'sw.js'), worker);
 

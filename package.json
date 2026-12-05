@@ -1,6 +1,6 @@
 {
   "name": "music-studio",
-  "version": "0.22.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,8 +11,9 @@
     "build": "vite build && node scripts/build-offline.mjs",
     "preview": "vite preview",
     "check": "node tests/check-source.mjs && svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json",
-    "test": "node tests/check-source.mjs && node tests/run-core.mjs && node --test tests/offline.test.mjs tests/recognition-setup.test.mjs",
-    "prepare:omr": "node scripts/prepare-omr.mjs"
+    "test": "node tests/check-source.mjs && node tests/run-core.mjs && node --test tests/offline.test.mjs tests/recognition-setup.test.mjs tests/release.test.mjs",
+    "prepare:omr": "node scripts/prepare-omr.mjs",
+    "build:release": "npm run prepare:audio && node scripts/build-release.mjs"
   },
   "dependencies": {
     "@fontsource/roboto": "^5.2.0",
@@ -31,5 +32,7 @@
   },
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
-  }
+  },
+  "license": "AGPL-3.0-only",
+  "description": "A free, local-first browser music studio."
 }

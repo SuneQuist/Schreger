@@ -17,7 +17,8 @@ export class ChannelPool {
 
   constructor(private synth: ChannelBackend) { }
 
-  private async createChannel(): Promise<void> {
+  private async createChannel(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     const initialCount = this.synth.midiChannels.length;
 
     await new Promise<void>((resolve, reject) => {
@@ -26,12 +27,18 @@ export class ChannelPool {
       const cleanup = () => {
         clearTimeout(timer);
         this.synth.eventHandler.removeEvent('channelAdded', id);
+        signal?.removeEventListener('abort', abort);
+      };
+      const abort = () => {
+        cleanup();
+        reject(signal?.reason ?? new DOMException('Channel allocation cancelled.', 'AbortError'));
       };
       const timer = globalThis.setTimeout(() => {
         cleanup();
         reject(Error('Audio channel allocation timed out'));
       }, 5000);
 
+      signal?.addEventListener('abort', abort, { once: true });
       this.synth.eventHandler.addEvent('channelAdded', id, () => {
         if (this.synth.midiChannels.length > initialCount) {
           cleanup();
@@ -49,11 +56,12 @@ export class ChannelPool {
   }
 
   // Called serially by the transport. If allocation fails, roll back all leases.
-  async acquire(count: number): Promise<number[]> {
+  async acquire(count: number, signal?: AbortSignal): Promise<number[]> {
     const allocated: number[] = [];
 
     try {
       while (allocated.length < count) {
+        signal?.throwIfAborted();
         let index = -1;
 
         for (let channel = 1; channel < this.synth.midiChannels.length; channel++) {
@@ -65,7 +73,7 @@ export class ChannelPool {
         }
 
         if (index < 0) {
-          await this.createChannel();
+          await this.createChannel(signal);
 
           continue;
         }

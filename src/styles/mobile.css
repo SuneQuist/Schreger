@@ -1,0 +1,584 @@
+/* Responsive overrides, touch workspace and compact settings. */
+
+@media (max-width: 1050px) {
+  .tracks {
+    padding: 8px;
+  }
+
+  .center {
+    padding: 8px;
+  }
+}
+
+@media (max-width: 760px) {
+  .tracks {
+    border: none;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .tracks .panel-heading {
+    width: 100%;
+    margin-bottom: 0;
+  }
+
+  .track {
+    min-width: 130px;
+  }
+
+  .grid-scroll {
+    height: 360px;
+  }
+
+  .topbar,
+  .transport {
+    gap: 7px;
+    padding: 8px;
+  }
+
+  .toolbar-actions {
+    margin-left: 0;
+  }
+
+  .status {
+    margin-left: 0;
+  }
+
+  button.panel-resize {
+    display: none;
+  }
+
+  .view-options,
+  .recovery-options,
+  .offline-options,
+  .export-options {
+    position: fixed;
+    top: 20%;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+  }
+
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .workspace-switch {
+    margin-left: 0;
+  }
+
+  .editor-field.instrument-field {
+    flex-basis: 140px;
+  }
+
+  .editor-heading .editor-zoom {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 600px) {
+  .score-import-dialog { padding: 10px; }
+  .score-import-part > label,
+  .score-import-part > select { flex: 1 1 100%; max-width: none; }
+  .score-import-footer > button { width: 100%; min-height: 42px; }
+}
+
+/* Keep the composition surface primary. Compact menus reveal the same
+   application controls without reserving permanent space in the workspace. */
+.compact-control,
+.compact-label {
+  display: none;
+}
+
+/* Mobile has its own toolbar, not a row of shrunken desktop controls.
+   The same breakpoint in App.svelte controls which markup is mounted. */
+.studio.mobile-studio {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  font-size: 16px;
+}
+
+.mobile-studio .studio-toolbar {
+  flex: none;
+  background: var(--toolbar);
+  border-bottom: 1px solid var(--line);
+  padding: 8px 10px 6px;
+}
+
+.mobile-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+}
+
+.mobile-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.mobile-header .brand {
+  font-size: clamp(30px, 8vw, 36px);
+  line-height: 1.15;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.mobile-toolbar {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(3px, 1.2vw, 10px);
+  width: 100%;
+}
+
+.mobile-button-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.mobile-button-group.segmented-controls {
+  gap: 0;
+}
+
+.mobile-header .mobile-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: clamp(33px, 9.5vw, 44px);
+  min-height: 44px;
+  padding: 0;
+  border-radius: 3px;
+  background: var(--control);
+  color: var(--text);
+  touch-action: manipulation;
+}
+
+.mobile-header .segmented-controls > button {
+  border-radius: 0;
+}
+
+.mobile-header .segmented-controls > button:first-child {
+  border-radius: 3px 0 0 3px;
+}
+
+.mobile-header .segmented-controls > button:last-child {
+  border-radius: 0 3px 3px 0;
+}
+
+.mobile-header .mobile-icon svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+.mobile-header .mobile-icon.primary {
+  color: var(--primary-text);
+  background: var(--primary);
+}
+
+.mobile-toolbar .mobile-rewind {
+  background: var(--menu-bg);
+  border-color: var(--menu-border);
+  color: var(--menu-text);
+}
+
+.mobile-toolbar .mobile-stop {
+  color: var(--error);
+}
+
+.mobile-header .mobile-icon.engaged {
+  background: var(--engaged);
+  border-color: var(--engaged);
+  color: var(--engaged-text);
+}
+
+.mobile-track-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 3px auto 0;
+  max-width: 560px;
+  font-weight: 400;
+}
+
+.mobile-track-bar .track-symbol {
+  width: 24px;
+  height: 32px;
+}
+
+:root[data-instrument-symbols="ready"] .mobile-track-bar .track-symbol::before {
+  font-size: 23px;
+}
+
+.mobile-track-bar .mobile-track-select {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  min-height: 44px;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  padding: 6px 26px 6px 8px;
+}
+
+.mobile-track-bar .mini {
+  flex: none;
+  width: clamp(34px, 9.5vw, 44px);
+  min-height: 44px;
+  font-size: 15px;
+  touch-action: manipulation;
+}
+
+.mobile-studio .workspace {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mobile-studio .center {
+  grid-area: 1 / 1;
+  position: relative;
+  overflow: hidden;
+  min-height: 0;
+  padding: 5px;
+  gap: 4px;
+}
+
+.mobile-studio .center .grid-scroll,
+.mobile-studio .score-scroll.paper-scroll {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+}
+
+.mobile-studio .arrangement-workspace {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mobile-studio .arrangement-workspace .arrangement-viewport {
+  flex: 1 1 0;
+  max-height: none;
+  min-height: 0;
+  overflow: auto;
+}
+
+.mobile-studio .arrangement-track-name {
+  font-size: 14px;
+}
+
+.mobile-studio .arrangement-section {
+  font-size: 14px;
+}
+
+.mobile-studio .bar-ruler {
+  font-size: 12px;
+}
+
+.mobile-studio .score-tools {
+  flex: none;
+  justify-content: center;
+  font-size: 14px;
+  padding: 0;
+}
+
+.mobile-studio .score-tools button {
+  min-width: 40px;
+  min-height: 36px;
+}
+
+.mobile-studio .arrangement-heading:not(.mobile-actions-open) {
+  display: none;
+}
+
+.mobile-studio .arrangement-heading.mobile-actions-open {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  z-index: 20;
+}
+
+.mobile-studio .arrangement-heading > h2,
+.mobile-studio .arrangement-heading > small,
+.mobile-studio .arrangement-zoom {
+  display: none;
+}
+
+.mobile-studio .section-action-options {
+  position: fixed;
+  top: 12%;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  max-height: 76dvh;
+  max-width: calc(100vw - 24px);
+  width: 460px;
+  overflow: auto;
+  z-index: 50;
+}
+
+.mobile-studio .section-action-options .compact-control {
+  display: inline-flex;
+}
+
+.mobile-studio .editor-help[role=status] {
+  font-size: 12px;
+  max-height: 2.8em;
+  overflow: auto;
+}
+
+/* The settings dialog has one category at a time; ordinary scrolling and
+   large type are kept separate from the music viewport's touch gestures. */
+.mobile-settings {
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: hidden;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--control-line);
+  border-radius: 4px;
+  font-size: 16px;
+}
+
+.mobile-settings[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.mobile-settings::backdrop {
+  background: #0008;
+}
+
+.mobile-settings-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mobile-settings-header h2 {
+  flex: 1;
+  font-size: 19px;
+}
+
+.mobile-settings-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  touch-action: pan-y;
+}
+
+.mobile-settings-body > * {
+  flex-shrink: 0;
+}
+
+.mobile-settings button,
+.mobile-settings summary,
+.mobile-settings input:not([type=range]):not([type=checkbox]):not([type=file]),
+.mobile-settings select {
+  font-size: 16px;
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.mobile-settings .settings-category {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 12px;
+}
+
+.mobile-settings .settings-category small {
+  display: block;
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+.mobile-settings .editor-field,
+.mobile-settings-body > label,
+.mobile-settings .duration-fields > label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--secondary-text);
+  min-width: 0;
+}
+
+.mobile-settings .editor-field {
+  flex: none;
+  width: 100%;
+  max-width: none;
+}
+
+.mobile-settings .editor-field > input,
+.mobile-settings .editor-field .instrument-layout,
+.mobile-settings .instrument-picker,
+.mobile-settings .duration-fields input,
+.mobile-settings-body > label > input,
+.mobile-settings-body > label > select {
+  width: 100%;
+  min-width: 0;
+}
+
+/* The picker is a horizontal flex item on desktop. In this vertical
+   form it must use its natural height, not its desktop width as height. */
+.mobile-settings .instrument-picker {
+  flex: none;
+  max-width: none;
+}
+
+.mobile-settings .editor-field label {
+  font-size: 15px;
+}
+
+.mobile-settings .duration-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+
+.mobile-settings .settings-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mobile-settings .view-menu,
+.mobile-settings .recovery-menu,
+.mobile-settings .offline-menu,
+.mobile-settings .export-menu,
+.mobile-settings .library-panel {
+  width: 100%;
+  align-self: stretch;
+}
+
+.mobile-settings .view-options,
+.mobile-settings .recovery-options,
+.mobile-settings .offline-options,
+.mobile-settings .export-options,
+.mobile-settings .instrument-picker-results {
+  position: static;
+  inset: auto;
+  transform: none;
+  width: 100%;
+  max-height: none;
+  margin-top: 4px;
+  box-shadow: none;
+}
+
+.mobile-settings h2:not(#mobile-settings-title) {
+  font-size: 18px;
+}
+
+@media (min-width: 720px) and (orientation: landscape) {
+  .mobile-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 4px;
+  }
+
+  .mobile-brand-row {
+    display: contents;
+  }
+
+  .mobile-header .brand {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .mobile-history {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .mobile-toolbar {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .mobile-header .brand {
+    font-size: clamp(25px, 4vw, 32px);
+  }
+
+  .mobile-toolbar {
+    width: auto;
+  }
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .mobile-studio .studio-toolbar {
+    padding-block: 4px;
+  }
+
+  .mobile-track-bar {
+    margin-top: 0;
+  }
+}
+
+@media (max-width: 1050px), (pointer: coarse) and (max-width: 1400px) {
+  dialog input:not([type=range]):not([type=checkbox]):not([type=file]),
+  dialog select {
+    font-size: 16px;
+    min-height: 40px;
+  }
+
+  dialog.theory-reference,
+  dialog.command-reference {
+    font-size: 16px;
+  }
+
+  dialog.theory-reference :is(p, button),
+  dialog.command-reference :is(p, button, dd) {
+    font-size: 15px;
+  }
+}
+
+@media (pointer: coarse) {
+  .grid-scroll, .arrangement-viewport, .score-scroll { scrollbar-width: auto; }
+}
+
+.mobile-listening label { padding-left: 4px; font-size: 13px; }
+
+.compact-arrangement-navigation {
+  flex: none;
+  justify-content: flex-end;
+  padding-bottom: 5px;
+}
+
+.compact-arrangement-navigation button {
+  min-height: 36px;
+}

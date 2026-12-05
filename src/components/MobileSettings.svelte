@@ -18,7 +18,7 @@
     { id: 'arrangement', title: 'Arrangement', description: 'Tempo, meter and song duration' },
     { id: 'instrument', title: 'Instrument', description: 'Instrument, notation and editing' },
     { id: 'sound', title: 'Soundboard', description: 'Sound shaping and live frequency analysis' },
-    { id: 'application', title: 'Application', description: 'Appearance, recovery and offline' }
+    { id: 'application', title: 'Application', description: 'Appearance, recovery, offline and about' }
   ];
 
   let dialog: HTMLDialogElement;

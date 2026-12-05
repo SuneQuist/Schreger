@@ -163,7 +163,7 @@ test('both bank initialization and live master changes use the same gain functio
 
 test('grid chrome has independent sticky panes and never translates the note SVG', () => {
   const grid = readFileSync(path.join(root, 'src/editors/GridEditor.svelte'), 'utf8');
-  const css = readFileSync(path.join(root, 'src/app.css'), 'utf8');
+  const css = readFileSync(path.join(root, 'src/styles/instrument.css'), 'utf8');
 
   for (const pane of ['grid-corner', 'grid-labels', 'grid-ruler', 'grid-notes'])
     assert.ok(grid.includes(`class="${pane}"`));
@@ -185,9 +185,9 @@ test('score zoom is independent and uses actual fit scale for paper and pointer 
   const app = readFileSync(path.join(root, 'src/App.svelte'), 'utf8');
   const score = readFileSync(path.join(root, 'src/editors/score/ScoreEditor.svelte'), 'utf8');
 
-  assert.ok(app.includes('zoom={preferences.scoreZoom}'));
+  assert.ok(app.includes('zoom={scoreZoom}'));
   assert.ok(app.includes('onZoom={zoomScore}'));
-  assert.ok(app.includes('zoom={preferences.zoom}'));
+  assert.ok(app.includes('zoom={gridZoom}'));
   assert.ok(app.includes('attachTransportKeys(window'));
   assert.ok(score.includes('fitPaperScale(viewportWidth, viewportHeight) * zoom / 100'));
   assert.ok(score.includes('scale: paperScale'));
@@ -196,7 +196,7 @@ test('score zoom is independent and uses actual fit scale for paper and pointer 
 
 test('instrument labels wrap within fixed-height rows and use the same dimensions as the note grid', () => {
   const grid = readFileSync(path.join(root, 'src/editors/GridEditor.svelte'), 'utf8');
-  const css = readFileSync(path.join(root, 'src/app.css'), 'utf8');
+  const css = readFileSync(path.join(root, 'src/styles/instrument.css'), 'utf8');
   const labels = grid.slice(grid.indexOf('class="grid-labels"'), grid.lastIndexOf('<svg', grid.indexOf('bind:this={grid}')));
 
   assert.ok(labels.includes('style:height={`${rowHeight}px`}'));

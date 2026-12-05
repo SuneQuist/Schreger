@@ -1,4 +1,4 @@
-import { barTicks, MAX_PROJECT_BARS, type Project, type Track } from './project';
+import { barsForTicks, MAX_PROJECT_BARS, type Project, type Track } from './project';
 import { TempoMap } from './tempo';
 
 export const DEFAULT_EDITOR_BARS = 4;
@@ -14,12 +14,15 @@ export function trackContentEnd(track: Track): number {
   for (const section of track.sections ?? [])
     end = Math.max(end, section.start + section.duration);
 
+  for (const point of track.automation ?? [])
+    end = Math.max(end, point.tick + 1);
+
   return end;
 }
 
 export function trackEditorBars(project: Project, track: Track): number {
   const minimum = track.editorBars ?? DEFAULT_EDITOR_BARS;
-  const occupied = Math.ceil(trackContentEnd(track) / barTicks(project));
+  const occupied = barsForTicks(project, trackContentEnd(track));
 
   return Math.max(minimum, occupied);
 }
@@ -28,7 +31,7 @@ export function trackEditorBars(project: Project, track: Track): number {
 // that space extends the arrangement atomically with the editing operation.
 export function fitArrangement(project: Project): Project {
   const occupied = project.tracks.reduce((end, track) => Math.max(end, trackContentEnd(track)), 0);
-  const bars = Math.max(project.bars, Math.ceil(occupied / barTicks(project)));
+  const bars = Math.max(project.bars, barsForTicks(project, occupied));
 
   if (bars > MAX_PROJECT_BARS)
     throw Error(`Music exceeds the ${MAX_PROJECT_BARS}-bar project limit.`);
@@ -72,7 +75,7 @@ export function barsForDuration(project: Project, seconds: number): number {
 
   const tempo = new TempoMap(project);
   const ticks = tempo.tickAt(seconds);
-  const bars = Math.max(1, Math.ceil(ticks / barTicks(project) - 1e-9));
+  const bars = Math.max(1, barsForTicks(project, ticks));
 
   if (bars > MAX_PROJECT_BARS)
     throw Error(`Duration exceeds the ${MAX_PROJECT_BARS}-bar limit.`);

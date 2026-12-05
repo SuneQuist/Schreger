@@ -1,0 +1,347 @@
+/* Note editor, keyboard labels, composition tools and instrument picker. */
+
+.editor-heading {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.editor-heading input {
+  width: 135px;
+}
+
+.editor-heading select {
+  flex: 1;
+  max-width: 320px;
+}
+
+.editor-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 5px 0;
+}
+
+.editor-tools label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.editor-tools input,
+.editor-tools button {
+  padding: 4px 7px;
+}
+
+.editor-tools select {
+  padding: 4px 26px 4px 8px;
+  min-width: 64px;
+}
+
+.layout-name {
+  color: var(--text);
+  font-weight: 500;
+  margin-right: 4px;
+}
+
+.grid-scroll {
+  height: clamp(280px,48vh,640px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 3px;
+  overscroll-behavior: contain;
+}
+
+.grid-scroll svg {
+  display: block;
+  touch-action: none;
+  user-select: none;
+  max-width: none;
+  flex: none;
+  cursor: crosshair;
+}
+
+/* Separate clipped SVGs in one native scroll container. Sticky HTML grid
+   items move with the compositor, not with reactive scroll coordinates. */
+.grid-panes {
+  display: grid;
+  position: relative;
+  isolation: isolate;
+}
+
+.grid-corner,
+.grid-ruler,
+.grid-labels {
+  position: sticky;
+  overflow: hidden;
+  background: var(--grid-bg);
+}
+
+.grid-corner {
+  grid-area: 1 / 1;
+  top: 0;
+  left: 0;
+  z-index: 3;
+  background: var(--grid-header);
+  border-right: 1px solid var(--grid-divider);
+}
+
+.grid-ruler {
+  grid-area: 1 / 2;
+  top: 0;
+  z-index: 2;
+}
+
+.grid-labels {
+  grid-area: 2 / 1;
+  left: 0;
+  z-index: 2;
+}
+
+/* The HTML labels wrap naturally, but their height must match the note grid.
+   Keeping this pane separate preserves native sticky scrolling and hit testing. */
+.grid-label-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 1px 6px;
+  border-right: 1px solid var(--grid-divider);
+  border-bottom: 1px solid var(--grid-divider);
+  font-size: 11px;
+  line-height: 1.1;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.grid-label-row span {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.grid-labels.compact-labels .grid-label-row {
+  font-size: 13px;
+}
+
+.tool-pan .grid-label-row {
+  cursor: grab;
+}
+
+.grid-notes {
+  grid-area: 2 / 2;
+  overflow: hidden;
+}
+
+.editor-help {
+  color: var(--muted);
+  font-size: 11px;
+  padding: 3px;
+}
+
+.composition-tools {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--toolbar);
+}
+
+.composition-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.composition-row label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+}
+
+.composition-row button {
+  padding: 5px 8px;
+}
+
+.composition-row input[type=number] {
+  width: 58px;
+}
+
+.composition-tools details {
+  margin-top: 6px;
+}
+
+.composition-tools details[open] .composition-row {
+  margin: 8px 0;
+}
+
+.paste-position {
+  color: var(--marker-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.composition-notice {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.4;
+}
+
+/* Searchable instrument picker, also used in score import. */
+.instrument-picker {
+  position: relative;
+  flex: 1 1 210px;
+  min-width: 0;
+  max-width: 360px;
+}
+
+.instrument-picker-input {
+  position: relative;
+}
+
+.instrument-picker-input input,
+.editor-heading .instrument-picker-input input {
+  width: 100%;
+  box-sizing: border-box;
+  padding-right: 29px;
+  color: var(--text);
+}
+
+.instrument-picker-input > .picker-chevron {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  color: var(--secondary-text);
+  display: block;
+}
+
+.instrument-picker-results {
+  display: grid;
+  gap: 5px;
+  padding: 6px;
+  margin-top: 3px;
+  border: 1px solid var(--control-line);
+  border-radius: 3px;
+  background: var(--panel);
+}
+
+.instrument-picker-results [role="listbox"] {
+  max-height: 220px;
+  overflow: auto;
+}
+
+.instrument-picker-results [role="option"] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  text-align: left;
+  border-color: transparent;
+  padding: 5px 8px;
+}
+
+.instrument-picker-results [role="option"][aria-selected="true"],
+.instrument-picker-results [role="option"][data-active="true"] {
+  background: var(--active-bg);
+  border-color: var(--active-line);
+}
+
+.instrument-picker-results small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.editor-heading .instrument-picker-results {
+  position: absolute;
+  z-index: 20;
+  top: 100%;
+  left: 0;
+  right: 0;
+  box-shadow: 0 4px 10px #0002;
+}
+
+.instrument-layout {
+  min-width: 135px;
+}
+
+.center .grid-scroll {
+  height: clamp(320px, 66vh, 960px);
+}
+
+.editor-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  min-width: 0;
+}
+
+.editor-field > label {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.editor-field.instrument-field {
+  flex: 1 1 170px;
+  max-width: 280px;
+}
+
+.editor-heading .instrument-field .instrument-picker {
+  flex: none;
+  width: 100%;
+  max-width: none;
+}
+
+.editor-field .instrument-layout {
+  width: 100%;
+  min-width: 135px;
+  max-width: none;
+}
+
+.editor-field > input {
+  width: 135px;
+}
+
+.editor-heading .editor-zoom {
+  margin-left: 4px;
+}
+
+/* Default velocity is visible in the desktop grid toolbar. */
+.grid-tools > .note-default input {
+  width: 66px;
+  min-width: 66px;
+}
+
+/* The gesture action owns two-finger gestures only inside music viewports.
+   The rest of the application keeps ordinary browser scrolling. */
+.grid-scroll,
+.score-scroll.paper-scroll,
+.arrangement-viewport {
+  touch-action: none;
+}
+
+.tool-pan,
+.tool-pan :is(svg, button, .grid-notes, .score-surface) {
+  cursor: grab !important;
+}
+
+.tool-pan:active,
+.tool-pan:active :is(svg, button, .grid-notes, .score-surface) {
+  cursor: grabbing !important;
+}
+
+/* The fractional note values must never be covered by the native chevron. */
+.editor-tools select:not([multiple]):not([size]) {
+  min-width: 66px;
+  padding: 4px 28px 4px 8px;
+  background-position: right 8px center;
+}

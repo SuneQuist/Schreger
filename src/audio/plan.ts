@@ -1,5 +1,24 @@
-import { audibleTracks, clamp, type Project, type Track } from '../core/project';
+import { sampledAutomation, MAX_AUTOMATION_EVENTS, type AutomationPoint } from '../core/automation';
+import { audibleTracks, songTicks, clamp, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
+
+export type ListeningMode = 'track' | 'ghosts' | 'all';
+
+// Audition is a playback-only snapshot; never write these flags back to a
+// saved project or use the snapshot for MIDI, MusicXML or WAV export.
+export function listeningProject(project: Project, mode: ListeningMode, selectedId: string, ghosts: ReadonlySet<string>): Project {
+  if (mode === 'all')
+    return project;
+
+  return {
+    ...project,
+    tracks: project.tracks.map(track => ({
+      ...track,
+      muted: track.id !== selectedId && !(mode === 'ghosts' && ghosts.has(track.id)),
+      solo: false
+    }))
+  };
+}
 
 export interface Lane {
   track: Track;
@@ -13,6 +32,7 @@ export interface Event {
   key: number;
   velocity: number;
   on: boolean;
+  control?: AutomationPoint;
 }
 
 export interface PlaybackPlan {
@@ -74,6 +94,9 @@ export function buildPlan(project: Project): PlaybackPlan {
         let lane = available.find(candidate => (candidate.keyEnd.get(note.key) ?? -1) <= start + 1e-9);
 
         if (!lane) {
+          if (lanes.length >= 256)
+            throw Error('Too many simultaneous voice channels (limit 256). Reduce layering or overlaps.');
+
           lane = { index: lanes.length, keyEnd: new Map() };
 
           lanes.push({ track, voice, lane: available.length });
@@ -100,10 +123,25 @@ export function buildPlan(project: Project): PlaybackPlan {
     }
   }
 
-  // At equal timestamps, note-off must precede note-on on a reused lane.
+  // Compile one automation timeline per instrument, then replicate it over
+  // its leased overlap/repetition channels. No extra synth voices are needed.
+  const controls = new Map<string, AutomationPoint[]>();
+  for (const [index, lane] of lanes.entries()) {
+    let points = controls.get(lane.track.id);
+    if (!points) {
+      points = sampledAutomation(lane.track, tempo, songTicks(project));
+      controls.set(lane.track.id, points);
+    }
+    if (events.length + points.length > MAX_AUTOMATION_EVENTS)
+      throw Error('Playback event limit exceeded. Reduce automation density or layering.');
+    for (const control of points)
+      events.push({ time: tempo.secondsAt(control.tick), lane: index, key: 0, velocity: 0, on: false, control });
+  }
+
+  // At equal timestamps, note-off precedes control changes and note-on.
   events.sort((left, right) =>
     left.time - right.time ||
-    Number(left.on) - Number(right.on) ||
+    eventOrder(left) - eventOrder(right) ||
     left.lane - right.lane ||
     left.key - right.key
   );
@@ -115,6 +153,10 @@ export function buildPlan(project: Project): PlaybackPlan {
     throw Error('Playback event limit exceeded.');
 
   return { lanes, events, end };
+}
+
+export function eventOrder(event: Event): number {
+  return event.control ? 1 : event.on ? 2 : 0;
 }
 
 export function voiceSettings(track: Track, voice: number) {

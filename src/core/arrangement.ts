@@ -1,4 +1,4 @@
-import { clamp, PPQ, uid, type ArrangementSection, type Note, type Track } from './project';
+import { clamp, PPQ, uid, measureRange, type ArrangementSection, type Note, type Track } from './project';
 import { MIN_COPY_TICKS } from './composition';
 
 export const SECTION_SNAP = PPQ / 4;
@@ -16,14 +16,11 @@ export function notesInSection(notes: readonly Note[], section: ArrangementSecti
 
 // Old projects need no migration. Display runs of occupied bars as sections
 // until the user performs an arrangement edit and saves their boundaries.
-export function sectionsForTrack(track: Track, measureTicks: number, totalTicks: number): ArrangementSection[] {
+export function sectionsForTrack(track: Track, measureTicks: number, totalTicks: number, boundaries?: readonly number[]): ArrangementSection[] {
   if (track.sections !== undefined)
     return track.sections;
 
-  const ranges = track.notes.map(note => ({
-    start: Math.floor(note.start / measureTicks) * measureTicks,
-    end: Math.min(totalTicks, Math.ceil((note.start + note.duration) / measureTicks) * measureTicks)
-  })).sort((left, right) => left.start - right.start);
+  const ranges = track.notes.map(note => measureRange(note.start, note.start + note.duration, measureTicks, totalTicks, boundaries)).sort((left, right) => left.start - right.start);
 
   const sections: ArrangementSection[] = [];
 

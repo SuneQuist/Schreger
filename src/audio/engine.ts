@@ -1,3 +1,5 @@
+import { AUTOMATION_PARAMETERS, PITCH_RANGE, baseValue, soundControlParameters, hasAutomation, ccFromValue, wheelFromPitch, type AutomationParameter } from '../core/automation';
+import { abortable } from './abort';
 import { WorkletSynthesizer } from 'spessasynth_lib';
 import { ChannelPool } from './channels';
 import { heldVoice, type PerformanceVoice } from './performance';
@@ -6,14 +8,14 @@ import { monitorOutput, type OutputMonitor } from './monitor';
 import { TrackMonitor } from './track-monitor';
 import { acquireBankChannels, releaseBankChannels, type BankLease } from './leases';
 import {
-  buildClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
+  buildClicks, countInClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
   WindowCursor, type Click, type PlaybackWindow, type TransportOptions
 } from './transport';
 import { buildPlan, voiceSettings, type Event, type PlaybackPlan } from './plan';
 import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type SoundSettings } from '../core/project';
 import { pcmWav } from '../export/wav';
 import type { CatalogBank } from '../core/catalog';
-import { MAX_BANK_BYTES, MAX_IMPORTED_BANKS, MAX_LIBRARY_BYTES, validateSoundFont, soundFontId, type SoundFontFile } from '../core/soundfont';
+import { checkSoundFontCapacity, validateSoundFont, soundFontId, type SoundFontFile } from '../core/soundfont';
 
 export type Preset = Patch;
 
@@ -36,7 +38,6 @@ interface MonitorTarget {
   close(): void;
 }
 
-const toControllerValue = (value: number) => Math.round(clamp(value, 0, 100) * 127 / 100);
 const LOOKAHEAD_SECONDS = .12;
 const SCHEDULER_INTERVAL_MS = 25;
 
@@ -48,6 +49,7 @@ interface Session {
   clicks: WindowCursor<Click>;
   window: PlaybackWindow;
   tailSeconds: number;
+  keepPerformance: boolean;
   lastSent: number;
   timer: number;
   onEnd: () => void;
@@ -67,6 +69,7 @@ export class AudioEngine {
   private closed = false;
   private masterVolume = 70;
   private recorderLoaded = false;
+  private recorderLoading?: Promise<void>;
   private recording = false;
   private recordingError: ((error: Error) => void) | undefined;
   private clickOscillators = new Set<OscillatorNode>();
@@ -194,14 +197,7 @@ export class AudioEngine {
     if (this.banks.has(file.id))
       return;
 
-    const importedBanks = this.library.filter(bank => bank.id !== 'generaluser');
-    const totalBytes = importedBanks.reduce((sum, bank) => sum + bank.size, 0);
-
-    if (importedBanks.length >= MAX_IMPORTED_BANKS)
-      throw Error('The current library supports four additional SoundFonts.');
-
-    if (file.data.size > MAX_BANK_BYTES || totalBytes + file.data.size > MAX_LIBRARY_BYTES)
-      throw Error('SoundFont library memory limit exceeded.');
+    checkSoundFontCapacity(this.library, file.data.size);
 
     this.importing = true;
     this.stopPreview();
@@ -326,10 +322,7 @@ export class AudioEngine {
         configure: (channel, selected, voice, preview) => this.configure(bank, channel, selected, voice, preview),
         applySound: (channel, selected, voice, preview) => this.applySound(bank, channel, selected, voice, preview),
         send: (channel, event, time) => {
-          if (event.on)
-            synth.noteOn(channel, event.key, event.velocity, { time });
-          else
-            synth.noteOff(channel, event.key, { time });
+          this.sendEvent(bank, channel, event, time);
         },
         silence: (channel, fence) => this.silenceChannel(bank, channel, fence)
       }, target.fail);
@@ -394,6 +387,11 @@ export class AudioEngine {
     synthesizer.controllerChange(channel, 32, patch.bankLSB);
     synthesizer.programChange(channel, patch.program);
 
+    synthesizer.pitchWheelRange(channel, PITCH_RANGE);
+    synthesizer.pitchWheel(channel, 8192);
+    synthesizer.controllerChange(channel, 11, 127);
+    synthesizer.controllerChange(channel, 1, 0);
+    synthesizer.channelPressure(channel, 0);
     this.applySound(bank, channel, track, voice, preview);
     synthesizer.midiChannels[channel].setSystemParameter('isMuted', false);
   }
@@ -408,13 +406,41 @@ export class AudioEngine {
     const part = synthesizer.midiChannels[channel];
 
     // Updating a control must never reset a channel or cut off its current notes.
-    part.setSystemParameter('gain', voiceMix.volume / 100);
-    synthesizer.controllerChange(channel, 7, 100);
-    synthesizer.controllerChange(channel, 10, Math.round((voiceMix.pan + 100) * 127 / 200));
-    synthesizer.controllerChange(channel, 91, toControllerValue(settings.reverb));
-    synthesizer.controllerChange(channel, 94, toControllerValue(settings.echo));
-    synthesizer.controllerChange(channel, 74, toControllerValue(settings.tone));
-    part.setSystemParameter('fineTune', voiceMix.pitch * 100);
+    const automated = (parameter: AutomationParameter) => !preview && hasAutomation(track, parameter);
+    if (automated('volume')) {
+      // A scheduled CC is required for held-note volume changes. Keep the
+      // voice-count attenuation in the channel gain; never multiply the
+      // imported volume by the base setting a second time.
+      part.setSystemParameter('gain', 1 / Math.sqrt(settings.repetition.voices));
+    } else {
+      part.setSystemParameter('gain', voiceMix.volume / 100);
+      synthesizer.controllerChange(channel, 7, 100);
+    }
+    if (!automated('pan')) synthesizer.controllerChange(channel, 10, ccFromValue('pan', voiceMix.pan));
+    for (const parameter of soundControlParameters) {
+      if (!automated(parameter))
+        this.sendControl(bank, channel, parameter, baseValue(settings, parameter));
+    }
+    part.setSystemParameter('fineTune', (automated('pitch') ? voiceMix.pitch - settings.pitch : voiceMix.pitch) * 100);
+  }
+
+  private sendControl(bank: Bank, channel: number, parameter: AutomationParameter, value: number, time?: number) {
+    const options = time === undefined ? undefined : { time };
+    if (parameter === 'pitch')
+      bank.synth.pitchWheel(channel, wheelFromPitch(value), options);
+    else if (parameter === 'pressure')
+      bank.synth.channelPressure(channel, ccFromValue(parameter, value), options);
+    else
+      bank.synth.controllerChange(channel, AUTOMATION_PARAMETERS[parameter].cc, ccFromValue(parameter, value), options);
+  }
+
+  private sendEvent(bank: Bank, channel: number, event: Event, time: number) {
+    if (event.control)
+      this.sendControl(bank, channel, event.control.parameter, event.control.value, time);
+    else if (event.on)
+      bank.synth.noteOn(channel, event.key, event.velocity, { time });
+    else
+      bank.synth.noteOff(channel, event.key, { time });
   }
 
   setTrackSound(trackId: string, sound: SoundSettings) {
@@ -464,6 +490,10 @@ export class AudioEngine {
     const bank = this.bankFor(track.instrument);
     this.configure(bank, 0, track, 0, true);
 
+    // A live MIDI bend is added to the Soundboard's base pitch by the
+    // performance editor. Use the same absolute wheel units as automation.
+    bank.synth.midiChannels[0].setSystemParameter('fineTune', 0);
+    this.sendControl(bank, 0, 'pitch', track.sound.pitch);
     const voice = heldVoice(
       () => this.context.currentTime,
       (key, velocity) => bank.synth.noteOn(0, key, velocity),
@@ -473,6 +503,13 @@ export class AudioEngine {
 
         if (this.performanceVoice === voice)
           this.performanceVoice = undefined;
+      },
+      (parameter, value) => {
+        // Live volume is an absolute MIDI controller, not an additional
+        // multiplier on top of the knob's static preview gain.
+        if (parameter === 'volume')
+          bank.synth.midiChannels[0].setSystemParameter('gain', 1);
+        this.sendControl(bank, 0, parameter, value);
       }
     );
 
@@ -511,9 +548,11 @@ export class AudioEngine {
     this.updateMonitor(target => target.player?.preview(track, key, velocity));
   }
 
-  stopPreview() {
-    this.performanceVoice?.close();
-    this.performanceVoice = undefined;
+  stopPreview(keepPerformance = false) {
+    if (!keepPerformance) {
+      this.performanceVoice?.close();
+      this.performanceVoice = undefined;
+    }
 
     if (this.previewTimer !== undefined) {
       clearTimeout(this.previewTimer);
@@ -536,7 +575,7 @@ export class AudioEngine {
     if (this.closed || this.preparing || this.importing)
       return false;
 
-    this.stop();
+    this.stop(Boolean(options.keepPerformance));
 
     const generation = ++this.generation;
 
@@ -545,7 +584,10 @@ export class AudioEngine {
     let channels: ChannelLease[] = [];
 
     try {
-      await this.context.resume();
+      options.signal?.throwIfAborted();
+      await abortable(this.context.resume(), options.signal);
+      if (generation !== this.generation || this.closed)
+        return false;
 
       const plan = buildPlan(project);
       const region = playbackWindow(project, options, plan.end);
@@ -555,7 +597,7 @@ export class AudioEngine {
       const loopEvents = region.loop ? windowEvents(plan.events, region.loopStart, region.end) : [];
       const loopClicks = region.loop ? windowClicks(clicks, region.loopStart, region.end) : [];
 
-      if (!plan.events.length && !clicks.length)
+      if (!plan.events.length && !clicks.length && !options.allowSilence)
         throw Error('Add notes to an audible track first.');
 
       const laneBanks = plan.lanes.map(lane => this.bankFor(lane.track.instrument));
@@ -564,13 +606,15 @@ export class AudioEngine {
       const allocated = await acquireBankChannels(
         laneBanks,
         () => this.context.currentTime,
-        () => generation !== this.generation || this.closed
+        () => generation !== this.generation || this.closed,
+        options.signal
       );
 
       if (!allocated)
         return false;
 
       channels = allocated;
+      options.signal?.throwIfAborted();
 
       this.setMaster(project.masterVolume);
 
@@ -580,7 +624,9 @@ export class AudioEngine {
         this.configure(bank, channel, lane.track, lane.voice);
       });
 
-      const start = this.context.currentTime + .09;
+      const countIn = options.countIn ? countInClicks(project, options.startTick ?? 0) : undefined;
+      const firstBeat = this.context.currentTime + .09;
+      const start = firstBeat + (countIn?.duration ?? 0);
 
       const session: Session = {
         channels,
@@ -590,6 +636,7 @@ export class AudioEngine {
         clicks: new WindowCursor(firstClicks, loopClicks, region),
         window: region,
         tailSeconds: options.tailSeconds ?? .8,
+        keepPerformance: Boolean(options.keepPerformance),
         lastSent: start,
         timer: 0,
         onEnd
@@ -597,6 +644,11 @@ export class AudioEngine {
 
       this.session = session;
       this.updateMonitor(target => { void target.player?.follow(session); });
+      if (countIn) {
+        for (const click of countIn.clicks)
+          this.scheduleClick(firstBeat + click.time, click.accent);
+      }
+
       onStart?.(start, region.end - region.start);
 
       session.timer = window.setInterval(() => this.pump(session), SCHEDULER_INTERVAL_MS);
@@ -606,7 +658,7 @@ export class AudioEngine {
       return true;
     } catch (error) {
       if (this.session)
-        this.stop();
+        this.stop(Boolean(options.keepPerformance));
       else
         releaseBankChannels(channels, this.context.currentTime);
 
@@ -634,7 +686,7 @@ export class AudioEngine {
 
     // A heavily throttled tab must not replay several missed loop cycles at once.
     if (session.window.loop && next && now - (session.start + next.time) > .5) {
-      this.stop();
+      this.stop(session.keepPerformance);
       session.onEnd();
       return;
     }
@@ -644,10 +696,7 @@ export class AudioEngine {
       const { bank, channel } = session.channels[event.lane];
       const options = { time: Math.max(now, session.start + next.time) };
 
-      if (event.on)
-        bank.synth.noteOn(channel, event.key, event.velocity, options);
-      else
-        bank.synth.noteOff(channel, event.key, options);
+      this.sendEvent(bank, channel, event, options.time);
 
       session.lastSent = Math.max(session.lastSent, options.time);
 
@@ -659,7 +708,7 @@ export class AudioEngine {
     let click = session.clicks.peek();
 
     if (session.window.loop && click && now - (session.start + click.time) > .5) {
-      this.stop();
+      this.stop(session.keepPerformance);
       session.onEnd();
       return;
     }
@@ -679,7 +728,7 @@ export class AudioEngine {
     this.updateMonitor(target => target.player?.pump(horizon));
 
     if (!session.window.loop && !next && now >= session.start + session.window.end - session.window.start + session.tailSeconds) {
-      this.stop();
+      this.stop(session.keepPerformance);
       session.onEnd();
     }
   }
@@ -718,6 +767,7 @@ export class AudioEngine {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before exporting audio.');
 
+    signal.throwIfAborted();
     const plan = buildPlan(project);
     const tailSeconds = 2;
     const duration = plan.end + tailSeconds;
@@ -738,13 +788,18 @@ export class AudioEngine {
     let rejectCapture: ((error: Error) => void) | undefined;
 
     try {
-      await this.context.resume();
+      await abortable(this.context.resume(), signal);
+      signal.throwIfAborted();
 
       if (!this.recorderLoaded) {
         const base = import.meta.env.BASE_URL;
 
-        await this.context.audioWorklet.addModule(`${base}audio/pcm-recorder.js`);
-        this.recorderLoaded = true;
+        // A cancelled caller must not register the same worklet twice if
+        // the first module load is still finishing in the audio context.
+        this.recorderLoading ??= this.context.audioWorklet.addModule(`${base}audio/pcm-recorder.js`)
+          .then(() => { this.recorderLoaded = true; })
+          .finally(() => { this.recorderLoading = undefined; });
+        await abortable(this.recorderLoading, signal);
       }
 
       signal.throwIfAborted();
@@ -774,6 +829,7 @@ export class AudioEngine {
           reject(new DOMException('Audio export cancelled.', 'AbortError'));
         };
         signal.addEventListener('abort', abort, { once: true });
+        if (signal.aborted) abort();
 
         activeRecorder.onprocessorerror = () => reject(Error('PCM recorder stopped unexpectedly.'));
 
@@ -799,7 +855,8 @@ export class AudioEngine {
       const started = await this.play(project, () => {}, {
         loop: false,
         metronome: false,
-        tailSeconds: tailSeconds + .25
+        tailSeconds: tailSeconds + .25,
+        signal
       }, (start, length) => {
         startedAt = start;
 
@@ -822,6 +879,7 @@ export class AudioEngine {
       timeout = window.setTimeout(() => rejectCapture?.(Error('Audio capture timed out. Keep the tab active and try again.')), (duration + 60) * 1000);
 
       const wav = await captured;
+      signal.throwIfAborted();
 
       onProgress(1);
 
@@ -835,6 +893,8 @@ export class AudioEngine {
       this.stop();
 
       if (recorder) {
+        recorder.onprocessorerror = null;
+        recorder.port.onmessage = null;
         this.limiter.disconnect(recorder);
         recorder.disconnect();
         recorder.port.close();
@@ -845,9 +905,9 @@ export class AudioEngine {
     }
   }
 
-  stop() {
+  stop(keepPerformance = false) {
     this.generation++;
-    this.stopPreview();
+    this.stopPreview(keepPerformance);
     this.updateMonitor(target => { void target.player?.follow(undefined); });
 
     for (const oscillator of this.clickOscillators) {
@@ -876,10 +936,26 @@ export class AudioEngine {
     releaseBankChannels(session.channels, fence + .025);
   }
 
+  // Emergency silence, including channels not currently owned by a lease.
+  // stop() fences queued messages and preserves normal channel reuse rules.
+  panic() {
+    if (this.closed)
+      return;
+
+    this.recordingError?.(new DOMException('Audio export interrupted.', 'AbortError'));
+    this.stop();
+
+    for (const bank of this.banks.values()) {
+      for (let channel = 0; channel < bank.synth.midiChannels.length; channel++)
+        bank.synth.controllerChange(channel, 120, 0);
+    }
+  }
+
   dispose() {
     if (this.closed)
       return;
 
+    this.recordingError?.(new DOMException('Audio engine closed.', 'AbortError'));
     this.stop();
 
     this.closed = true;

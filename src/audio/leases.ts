@@ -18,23 +18,26 @@ export function releaseBankChannels<Bank extends { pool: ChannelPool }>(
 export async function acquireBankChannels<Bank extends { pool: ChannelPool }>(
   banks: readonly Bank[],
   now: () => number,
-  cancelled: () => boolean
+  cancelled: () => boolean,
+  signal?: AbortSignal
 ): Promise<BankLease<Bank>[] | null> {
   const leases: BankLease<Bank>[] = [];
 
   try {
     for (const bank of banks) {
+      signal?.throwIfAborted();
       if (cancelled()) {
         releaseBankChannels(leases, now());
 
         return null;
       }
 
-      const [channel] = await bank.pool.acquire(1);
+      const [channel] = await bank.pool.acquire(1, signal);
 
       leases.push({ bank, channel });
     }
 
+    signal?.throwIfAborted();
     if (cancelled()) {
       releaseBankChannels(leases, now());
 

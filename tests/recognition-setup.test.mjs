@@ -58,3 +58,8 @@ test('model setup extracts only the named ONNX member and enforces the expected 
   assert.throws(() => extractModel(archive, 'different.onnx', bytes.length), /contain/);
   assert.throws(() => extractModel(archive, 'test.onnx', bytes.length + 1), /invalid/i);
 });
+
+
+test('recognition setup rejects library path traversal before staging files', () => {
+  assert.throws(() => readerAssets(worker, libraries.replace('dist/ort.webgpu', '../ort.webgpu')), /Unsafe recognition library path/);
+});

@@ -9,7 +9,8 @@ export async function readScore(
   file: File,
   baseUrl: string,
   signal: AbortSignal,
-  progress: (text: string) => void
+  progress: (text: string) => void,
+  recognitionAllowed = true
 ): Promise<ImportedScore> {
   const extension = validateScoreFile(file);
   const title = file.name.replace(/\.[^.]+$/, '');
@@ -33,6 +34,9 @@ export async function readScore(
     case 'jpg':
     case 'jpeg':
     case 'webp':
+      if (!recognitionAllowed)
+        throw Error('PDF and image recognition is not included in this public release. Import MusicXML, MXL or MIDI instead.');
+
       return recognizeScore(file, baseUrl, signal, progress);
 
     default:

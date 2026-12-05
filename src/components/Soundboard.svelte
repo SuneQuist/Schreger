@@ -2,15 +2,24 @@
   import { onMount, untrack } from 'svelte';
   import type { AudioEngine } from '../audio/engine';
   import type { OutputMonitor } from '../audio/monitor';
-  import type { SoundSettings, Track } from '../core/project';
+  import type { Project, SoundSettings, Track } from '../core/project';
   import SoundPanel from './SoundPanel.svelte';
+  import AutomationPanel from './AutomationPanel.svelte';
+  import type { AutomationPoint } from '../core/automation';
   import SoundAnalyzer from './SoundAnalyzer.svelte';
 
-  let { name, trackId, track, settings, engine, playing, disabled, repetitionDisabled, canEnable,
+  let { name, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
     notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose }: {
     name: string;
     trackId: string;
     track: Track;
+    project: Project;
+    marker: number;
+    onAutomation: (points: AutomationPoint[]) => boolean;
+    onUndo: () => void;
+    onRedo: () => void;
+    canUndo: boolean;
+    canRedo: boolean;
     settings: SoundSettings;
     engine?: AudioEngine;
     playing: boolean;
@@ -27,13 +36,16 @@
     onClose: () => void;
   } = $props();
 
-  const textureUrl = `${import.meta.env.BASE_URL}textures/soundboard-wood.webp`;
+  const fallbackTexture = `${import.meta.env.BASE_URL}textures/soundboard-wood.svg`;
+  const textureUrl = import.meta.env.VITE_PUBLIC_RELEASE === '1'
+    ? fallbackTexture : `${import.meta.env.BASE_URL}textures/soundboard-wood.webp`;
 
   let dialog!: HTMLDialogElement;
   let closeButton!: HTMLButtonElement;
   let monitor = $state.raw<OutputMonitor | undefined>(undefined);
   let monitorStatus = $state('');
   let backdropPress = false;
+  let panel = $state<'sound' | 'shaping' | 'automation'>('sound');
 
   onMount(() => {
     dialog.showModal();
@@ -67,6 +79,17 @@
     }
   });
 
+  function historyKeys(event: KeyboardEvent) {
+    if (event.defaultPrevented || disabled || playing || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('input:not([type=range]), textarea, select, [contenteditable=true]')) return;
+    const key = event.key.toLowerCase();
+    if (key !== 'z' && key !== 'y') return;
+    event.preventDefault();
+    if (key === 'y' || event.shiftKey) onRedo();
+    else onUndo();
+  }
+
   function pointerDown(event: PointerEvent) {
     backdropPress = event.target === dialog;
   }
@@ -80,8 +103,8 @@
 </script>
 
 <dialog class="soundboard" aria-labelledby="soundboard-title" bind:this={dialog} onclose={onClose}
-  onpointerdown={pointerDown} onpointercancel={() => backdropPress = false} onclick={backdropClick}>
-  <div class="soundboard-frame" style:--wood-image={`url("${textureUrl}")`}>
+  onkeydown={historyKeys} onpointerdown={pointerDown} onpointercancel={() => backdropPress = false} onclick={backdropClick}>
+  <div class="soundboard-frame" style:--wood-image={`url("${textureUrl}")`} style:--wood-fallback={`url("${fallbackTexture}")`}>
     <div class="soundboard-face">
       <header class="board-header">
         <div class="board-title">
@@ -92,7 +115,23 @@
         <button class="board-close" bind:this={closeButton} aria-label="Close Soundboard" title="Close (Esc)" onclick={() => dialog.close()}>×</button>
       </header>
 
-      <SoundPanel {settings} {disabled} {repetitionDisabled} {onPreview} {onChange} />
+      <div class="board-tabs" role="group" aria-label="Soundboard panel">
+        <button class:primary={panel === 'sound'} aria-pressed={panel === 'sound'} onclick={() => panel = 'sound'}>Sound</button>
+        <button class:primary={panel === 'shaping'} aria-pressed={panel === 'shaping'} onclick={() => panel = 'shaping'}>Shaping</button>
+        <button class:primary={panel === 'automation'} aria-pressed={panel === 'automation'} onclick={() => panel = 'automation'}>Automation{track.automation?.length ? ` · ${track.automation.length}` : ''}</button>
+      </div>
+      <div class="board-panels">
+        <div class="board-pane" class:inactive={panel !== 'sound'} inert={panel !== 'sound'}>
+          <SoundPanel {settings} disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
+        </div>
+        <div class="board-pane" class:inactive={panel !== 'shaping'} inert={panel !== 'shaping'}>
+          <SoundPanel {settings} shaping disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
+        </div>
+        <div class="board-pane" class:inactive={panel !== 'automation'} inert={panel !== 'automation'}>
+          <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} {onUndo} {onRedo} {canUndo} {canRedo} />
+        </div>
+      </div>
+      <small class="board-parameter-note">Automation overrides the corresponding base sound setting. Pause playback to edit automated instruments.</small>
       <SoundAnalyzer {monitor} status={monitorStatus} />
 
       <div class="board-transport">
@@ -135,7 +174,7 @@
   .soundboard::backdrop { background: #000b; }
   .soundboard-frame {
     background-color: #7d6040;
-    background-image: linear-gradient(#0003, #0003), var(--wood-image);
+    background-image: linear-gradient(#0003, #0003), var(--wood-image), var(--wood-fallback);
     background-position: center;
     background-size: cover;
     padding: 10px 15px;
@@ -151,6 +190,12 @@
     padding: 10px;
     box-shadow: 0 4px 10px #0008;
   }
+  .board-tabs { display:flex; gap:4px; }
+  .board-tabs button { flex:1; }
+  .board-panels { display:grid; min-width:0; }
+  .board-pane { grid-area:1/1; display:flex; flex-direction:column; gap:7px; min-width:0; }
+  .board-pane.inactive { visibility:hidden; pointer-events:none; }
+  .board-parameter-note { color:#bcbcbc; font-size:12px; }
   .board-header { display: flex; align-items: center; gap: 16px; padding: 8px 4px 12px; }
   .board-title { flex: 1; min-width: 0; }
   .board-title h2 { font-size: 20px; margin: 0 0 4px; }

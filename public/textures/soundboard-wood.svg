@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320">
+  <title>Schreger wooden frame finish</title>
+  <defs>
+    <linearGradient id="wood" x1="0" y1="0" x2="1" y2=".16">
+      <stop offset="0" stop-color="#765337"/>
+      <stop offset=".24" stop-color="#9a7550"/>
+      <stop offset=".51" stop-color="#795839"/>
+      <stop offset=".76" stop-color="#a08057"/>
+      <stop offset="1" stop-color="#705038"/>
+    </linearGradient>
+    <pattern id="grain" width="156" height="320" patternUnits="userSpaceOnUse">
+      <g fill="none" stroke-linecap="round">
+        <path d="M5-5C4 70 17 106 9 170S7 272 5 325M25-5C35 67 22 107 29 177S27 274 25 325M57-5C47 73 66 103 54 189S60 280 57 325M82-5C85 87 69 145 84 213S84 288 82 325M111-5C103 78 122 131 111 195S111 278 111 325M144-5C151 100 132 144 144 217S144 300 144 325" stroke="#3c291f" stroke-width="2" opacity=".23"/>
+        <path d="M15-5C17 80 7 110 17 185S12 287 15 325M41-5C32 80 50 125 41 181S46 273 41 325M70-5C74 90 61 136 70 195S71 291 70 325M97-5C101 64 87 125 97 195S95 274 97 325M129-5C118 83 136 128 129 193S129 290 129 325" stroke="#ddbb82" stroke-width="1" opacity=".17"/>
+      </g>
+    </pattern>
+  </defs>
+  <path fill="url(#wood)" d="M0 0h480v320H0z"/>
+  <path fill="url(#grain)" d="M0 0h480v320H0z"/>
+</svg>

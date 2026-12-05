@@ -10,7 +10,16 @@ const sourceDirectory = join(root, 'src');
 const requiredFiles = [
   'src/main.ts',
   'src/App.svelte',
-  'src/app.css',
+  'src/styles/index.css',
+  'src/styles/theme.css',
+  'src/styles/base.css',
+  'src/styles/controls.css',
+  'src/styles/layout.css',
+  'src/styles/arrangement.css',
+  'src/styles/instrument.css',
+  'src/styles/score.css',
+  'src/styles/dialogs.css',
+  'src/styles/mobile.css',
   'tests/run-core.mjs',
   'tests/core.test.cjs',
   'tests/tsconfig.json',
@@ -42,9 +51,24 @@ const requiredFiles = [
   'src/core/project.ts',
   'tests/module-init.test.mjs',
   'src/components/InstrumentPicker.svelte',
+  'src/components/About.svelte',
+  'tests/soundfont-formats.test.cjs',
+  'public/licenses/MuseScore_General_LICENSE.txt',
+  'public/licenses/MuseScore_General_Sample_Sources.csv',
+  'public/licenses/Roboto_LICENSE.txt',
+  'public/licenses/JacquardaBastarda9_OFL.txt',
+  'public/licenses/Yarndings20Charted_OFL.txt',
+  'public/licenses/SCC_Taiko_Drums_original_README.txt',
   'src/core/catalog.ts',
   'src/storage/catalog.ts',
   'src/ui/timeline-viewport.ts',
+  'src/ui/workspace-views.ts',
+  'tests/refinement.test.cjs',
+  'tests/reliability.test.cjs',
+  'tests/automation.test.cjs',
+  'src/core/automation.ts',
+  'src/components/AutomationPanel.svelte',
+  'src/audio/abort.ts',
   'src/components/ZoomControls.svelte',
   'src/components/TimelinePosition.svelte',
   'tests/viewport.test.cjs',
@@ -88,13 +112,23 @@ const requiredFiles = [
   'src/audio/monitor.ts',
   'src/audio/track-monitor.ts',
   'src/ui/knob.ts',
-  'public/textures/soundboard-wood.webp',
+  'public/textures/soundboard-wood.svg',
+  'LICENSE',
+  'public/licenses/Schreger_AGPL-3.0.txt',
+  'public/privacy.txt',
+  'scripts/build-release.mjs',
+  'release-assets.json',
+  'tests/release.test.mjs',
   'tests/soundboard.test.cjs',
   'src/core/performance.ts',
   'src/audio/performance.ts',
   'src/editors/InstrumentSurface.svelte',
   'src/editors/PerformanceEditor.svelte',
-  'tests/performance.test.cjs'
+  'tests/performance.test.cjs',
+  'tests/composition-tools.test.cjs',
+  'src/components/TimelineOverview.svelte',
+  'src/ui/midi-input.ts',
+  'tests/navigation-recording.test.cjs'
 ];
 
 function collectSourceFiles(directory) {
@@ -157,6 +191,16 @@ for (const file of collectSourceFiles(sourceDirectory)) {
       missing.push(`${relative(root, file)} -> ${specifier}`);
   }
 }
+
+// The global stylesheet entry point is part of the production import graph.
+const styleDirectory = join(sourceDirectory, 'styles');
+const styleEntry = readFileSync(join(styleDirectory, 'index.css'), 'utf8');
+const styleImports = [...styleEntry.matchAll(/@import\s+["']\.\/([^"']+\.css)["']\s*;/g)].map(match => match[1]);
+const styleFiles = readdirSync(styleDirectory).filter(file => file.endsWith('.css') && file !== 'index.css');
+
+assert.deepEqual([...styleImports].sort(), [...styleFiles].sort(), 'Every shared stylesheet must be imported exactly once.');
+assert.equal(styleImports[0], 'theme.css');
+assert.equal(styleImports.at(-1), 'mobile.css');
 
 assert.equal(missing.length, 0, `Missing project files:\n${missing.join('\n')}`);
 

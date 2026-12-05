@@ -85,7 +85,7 @@ function contrast(left, right) {
 }
 
 test('dark, light and system palettes maintain readable text on principal controls', () => {
-  const stylesheet = readFileSync(path.join(root, 'src/app.css'), 'utf8');
+  const stylesheet = readFileSync(path.join(root, 'src/styles/theme.css'), 'utf8');
   const themes = [...stylesheet.matchAll(/:root(?:\[data-theme="(?:light|system)"\])?\s*\{([^}]+)\}/g)];
   const pairs = [
     ['text', 'background'],

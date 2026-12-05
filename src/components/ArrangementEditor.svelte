@@ -1,18 +1,22 @@
 <script lang="ts">
-  import { PPQ, MIN_BPM, MAX_BPM, barTicks, clamp, songTicks, type ArrangementSection, type Project, type Track } from '../core/project';
+  import { tick, untrack } from 'svelte';
+  import { formatDuration } from '../core/duration';
+  import { TempoMap } from '../core/tempo';
+  import { PPQ, MIN_BPM, MAX_BPM, barTicks, barBoundaries, measureAt, clamp, songTicks, type ArrangementSection, type Project, type Track } from '../core/project';
   import {
     SECTION_SNAP, TRACK_DRAG_TYPE, addSection, editSection, sectionEntries, removeSections,
     placeInstrumentSection, renameSection, sectionBounds, sectionEnd, sectionsForTrack, splitSection,
     type SectionEdit
   } from '../core/arrangement';
-  import { arrangementShortcut, arrangementWidth, MIN_ARRANGEMENT_ZOOM, type EditorTool } from '../core/timeline';
-  import { timelineViewport } from '../ui/timeline-viewport';
+  import { arrangementShortcut, arrangementWidth, MIN_ARRANGEMENT_ZOOM, zoomForRange, occupiedPassages, type EditorTool } from '../core/timeline';
+  import { browseTimeline, timelineViewport } from '../ui/timeline-viewport';
+  import type { WorkspaceView } from '../ui/workspace-views';
   import { touchHold } from '../ui/touch-gestures';
   import TimelineRuler from './TimelineRuler.svelte';
   import TimelinePosition from './TimelinePosition.svelte';
   import ZoomControls from './ZoomControls.svelte';
 
-  let { project, compact = false, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, position, loop, loopStart, loopEnd,
+  let { project, compact = false, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, memory, position, loop, loopStart, loopEnd,
     disabled, seekDisabled, colors, onZoom, onSeek, onLoop, onSelectTrack, onOpenTrack,
     onChangeTrack, onChangeTracks, draggedTrackId, onDropComplete, onTempo, onError }: {
     project: Project;
@@ -22,6 +26,7 @@
     selectedId: string;
     zoom: number;
     resetVersion: number;
+    memory?: WorkspaceView;
     position: number;
     loop: boolean;
     loopStart: number;
@@ -43,7 +48,42 @@
   } = $props();
 
   let viewportWidth = $state(0);
-  let content: HTMLDivElement;
+  let viewport!: HTMLDivElement;
+  let following = $state(untrack(() => memory?.following ?? true));
+  let observedResetVersion = untrack(() => resetVersion);
+
+  $effect(() => {
+    if (resetVersion !== observedResetVersion) {
+      observedResetVersion = resetVersion;
+      following = true;
+    }
+  });
+
+  function browse(tickPosition: number) {
+    following = false;
+    browseTimeline(viewport, tickPosition * scale);
+  }
+
+  async function fit() {
+    const passages = occupiedPassages(project.tracks.flatMap(track => track.notes), measureTicks, totalTicks, boundaries);
+    const range = passages.length
+      ? { start: passages[0].start, end: passages[passages.length - 1].end }
+      : { start: 0, end: totalTicks };
+    // Include empty named sections, which are still part of the arrangement.
+    for (const lane of lanes) {
+      for (const section of lane.sections) {
+        range.start = Math.min(range.start, section.start);
+        range.end = Math.max(range.end, section.start + section.duration);
+      }
+    }
+
+    following = false;
+    onZoom(zoomForRange(arrangementWidth(project.bars, viewportWidth, 100) / totalTicks,
+      viewportWidth, range, MIN_ARRANGEMENT_ZOOM));
+    await tick();
+    browse(range.start);
+  }
+  let content!: HTMLDivElement;
   interface SectionSelection {
     trackId: string;
     sectionId: string;
@@ -55,10 +95,13 @@
 
   let measureTicks = $derived(barTicks(project));
   let totalTicks = $derived(songTicks(project));
-  let beatTicks = $derived(PPQ * 4 / project.timeSignature[1]);
+  let duration = $derived(formatDuration(new TempoMap(project).secondsAt(totalTicks)));
+  let boundaries = $derived(barBoundaries(project, project.bars));
+  let beatTicks = $derived(PPQ * 4 / measureAt(project, Math.min(position, totalTicks - 1)).meter[1]);
   let width = $derived(arrangementWidth(project.bars, viewportWidth, zoom));
+  let scale = $derived(width / totalTicks);
   let lanes = $derived(project.tracks.map(track => {
-    const sections = sectionsForTrack(track, measureTicks, totalTicks);
+    const sections = sectionsForTrack(track, measureTicks, totalTicks, boundaries);
 
     return { track, sections, entries: sectionEntries(track, sections) };
   }));
@@ -224,7 +267,8 @@
     let added: ArrangementSection | undefined;
 
     const success = perform(() => {
-      const next = addSection(track, sections, tick, measureTicks, totalTicks);
+      const measure = measureAt(project, tick);
+      const next = addSection(track, sections, tick, measure.end - measure.start, totalTicks);
       added = next.sections!.find(section => section.start === tick);
 
       return next;
@@ -353,7 +397,8 @@
     let added: ArrangementSection | undefined;
 
     const success = perform(() => {
-      const next = placeInstrumentSection(track, sections, sourceId, tick, measureTicks, totalTicks);
+      const measure = measureAt(project, tick);
+      const next = placeInstrumentSection(track, sections, sourceId, tick, measure.end - measure.start, totalTicks);
       added = next.sections!.find(section => section.start === tick);
 
       return next;
@@ -402,11 +447,11 @@
 
 <div class="panel-heading arrangement-heading" class:mobile-actions-open={sectionMenuOpen}>
   <h2>Arrangement</h2>
-  <small>{project.tracks.length} tracks · {project.tracks.reduce((count, track) => count + track.notes.length, 0)} notes</small>
+  <small class="arrangement-statistics">{project.tracks.length} tracks · {project.tracks.reduce((count, track) => count + track.notes.length, 0).toLocaleString()} notes · {project.bars} bars · {duration}</small>
   <details class="section-action-menu" name="toolbar-menu" bind:open={sectionMenuOpen}>
     <summary>{selectedEntries.length ? `Actions (${selectedEntries.length})` : 'Actions'}</summary>
     <div class="section-action-options">
-      <TimelinePosition {totalTicks} {measureTicks} {beatTicks} {position} {loop} {loopStart} {loopEnd}
+      <TimelinePosition {project} {totalTicks} {measureTicks} {beatTicks} {position} {loop} {loopStart} {loopEnd}
         disabled={seekDisabled} {onSeek} {onLoop} />
 
       <div class="section-tools editor-tools">
@@ -446,19 +491,32 @@
       {/if}
     </div>
   </details>
-  <div class="arrangement-zoom"><ZoomControls label="arrangement" {zoom} minimum={MIN_ARRANGEMENT_ZOOM} {onZoom} /></div>
+  {#if !compact}
+    <div class="arrangement-zoom arrangement-navigation">
+      <button onclick={fit} title="Fit occupied arrangement">Fit</button>
+      <button class:engaged={following} aria-pressed={following} onclick={() => following = !following} title="Follow playback marker">Follow</button>
+      <ZoomControls label="arrangement" {zoom} minimum={MIN_ARRANGEMENT_ZOOM} {onZoom} />
+    </div>
+  {/if}
 </div>
 
 <div class="arrangement arrangement-workspace">
+  {#if compact}
+    <div class="arrangement-navigation compact-arrangement-navigation">
+      <button onclick={fit} title="Fit occupied arrangement">Fit</button>
+      <button class:engaged={following} aria-pressed={following} onclick={() => following = !following} title="Follow playback marker">Follow</button>
+      <ZoomControls label="arrangement" {zoom} minimum={MIN_ARRANGEMENT_ZOOM} {onZoom} />
+    </div>
+  {/if}
   <div class="arrangement-viewport" class:tool-pan={tool === 'pan'}
-    bind:clientWidth={viewportWidth}
+    bind:this={viewport} bind:clientWidth={viewportWidth}
     use:timelineViewport={{
       zoom, minimum: MIN_ARRANGEMENT_ZOOM, onZoom,
-      panEnabled: tool === 'pan',
-      scale: width / totalTicks, markerTick: position, resetVersion
+      panEnabled: tool === 'pan', followEnabled: following,
+      scale: width / totalTicks, markerTick: position, resetVersion, memory
     }}>
     <div class="arrangement-content" bind:this={content} style:width={`${width}px`}>
-      <TimelineRuler bars={project.bars} {totalTicks} pixelWidth={width} {beatTicks}
+      <TimelineRuler {project} {boundaries} meterChanges={project.meterChanges} bars={project.bars} {totalTicks} pixelWidth={width} {beatTicks}
         {position} {loop} {loopStart} {loopEnd} allowLoop={!compact} disabled={seekDisabled || tool === 'pan'} {onSeek} {onLoop} />
 
       <div class="tempo-lane" aria-label="Tempo markers">

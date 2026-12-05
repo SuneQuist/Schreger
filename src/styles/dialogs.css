@@ -1,0 +1,338 @@
+/* Shared popovers, score import and file-drop surfaces. */
+
+.view-menu,
+.recovery-menu,
+.offline-menu,
+.export-menu {
+  position: relative;
+  align-self: center;
+}
+
+.view-menu summary,
+.recovery-menu summary,
+.offline-menu summary,
+.export-menu summary {
+  padding: 6px 9px;
+  border: 1px solid var(--menu-border);
+  border-radius: 3px;
+  background: var(--menu-bg);
+  color: var(--menu-text);
+}
+
+.view-options,
+.recovery-options,
+.offline-options,
+.export-options {
+  position: absolute;
+  right: 0;
+  top: 115%;
+  z-index: 20;
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  width: min(280px, 85vw);
+  max-height: 65vh;
+  overflow: auto;
+  background: var(--popover);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  box-shadow: 0 4px 12px #0002;
+}
+
+.view-options label {
+  display: grid;
+  gap: 5px;
+}
+
+.recovery-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.recovery-item span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.recovery-item small {
+  display: block;
+}
+
+.score-import-dialog {
+  width: min(940px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 14px;
+  overflow: hidden;
+  border: 1px solid var(--control-line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+}
+
+.score-import-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.score-import-dialog > .panel-heading,
+.score-import-dialog > .score-import-footer {
+  flex: none;
+}
+
+.score-import-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.score-import-dialog::backdrop {
+  background: #0008;
+}
+
+.score-import-dialog p {
+  margin: 10px 0;
+}
+
+.score-import-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.score-import-modes label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  background: var(--control);
+  border: 1px solid var(--control-line);
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.score-import-modes label.engaged {
+  border-color: var(--primary);
+}
+
+.score-import-modes small {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.4;
+}
+
+.score-import-file,
+.score-import-summary,
+.score-import-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  gap: 8px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.score-import-file input {
+  max-width: 100%;
+}
+
+.score-import-progress,
+.score-import-actions,
+.score-import-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0;
+}
+
+.score-import-progress progress {
+  flex: 1;
+  max-width: 160px;
+}
+
+.score-import-error,
+.score-import-warnings {
+  background: var(--notice-bg);
+  color: var(--notice-text);
+  border-radius: 3px;
+  padding: 10px;
+}
+
+.score-import-warnings div + div {
+  margin-top: 6px;
+}
+
+.score-import-parts {
+  display: grid;
+  gap: 6px;
+  padding-bottom: 12px;
+}
+
+.score-import-part {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.score-import-part label {
+  display: flex;
+  flex: 1 1 140px;
+  align-items: center;
+  gap: 6px;
+}
+
+.score-import-part select {
+  flex: 1 1 150px;
+  max-width: 230px;
+}
+
+.score-import-table-scroll {
+  min-width: 0;
+  max-width: 100%;
+  margin-top: 10px;
+  overflow: auto;
+}
+
+.score-import-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.score-import-preview th,
+.score-import-preview td {
+  padding: 5px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.score-import-preview input {
+  width: 90px;
+  max-width: 100%;
+}
+
+.score-import-footer {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding-bottom: 0;
+}
+
+.score-import-part .instrument-picker {
+  flex: 1 1 210px;
+  max-width: 360px;
+}
+
+.import-mapping-warning {
+  flex-basis: 100%;
+  color: var(--notice-text);
+  background: var(--notice-bg);
+  padding: 5px 8px;
+  border-radius: 3px;
+}
+
+/* Import drops are deliberately separate from internal arrangement drags. */
+.score-drop-zone {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+  min-height: 100px;
+  padding: 22px 12px;
+  border: 1px dashed var(--control-line);
+  border-radius: 3px;
+  background: var(--control);
+  text-align: center;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.score-drop-zone input[type=file] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.score-drop-zone small {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.score-drop-zone:hover:not(.disabled),
+.score-drop-zone.drag-target,
+.score-drop-zone:focus-within {
+  border-color: var(--focus);
+  background: var(--active-bg);
+}
+
+.score-drop-zone:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.score-drop-zone.disabled,
+.score-drop-zone input:disabled {
+  cursor: default;
+}
+
+.workspace-file-drop {
+  position: fixed;
+  z-index: 100;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  pointer-events: none;
+}
+
+.workspace-file-drop > div {
+  display: grid;
+  place-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  border: 2px dashed var(--accent);
+  border-radius: 3px;
+  text-align: center;
+  color: var(--text);
+}
+
+.workspace-file-drop strong {
+  font-size: 18px;
+}
+
+/* Nonfatal format limitations stay available without dominating the preview. */
+.import-compatibility {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  margin: 8px 0;
+  background: var(--panel);
+}
+
+.import-compatibility small {
+  display: block;
+  padding: 8px 10px 0;
+  line-height: 1.5;
+}
+
+.import-compatibility ul {
+  padding: 0 12px 0 28px;
+  line-height: 1.5;
+  color: var(--secondary-text);
+  overflow-wrap: anywhere;
+}

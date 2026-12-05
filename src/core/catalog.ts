@@ -97,14 +97,21 @@ export function preferredInstrument(part: ImportedPart, presets: readonly Patch[
   );
 
   // MIDI program numbers in the import model are already zero-based.
+  const addressMatch = part.program === undefined || part.bankMSB === undefined ? undefined :
+    [...compatible].sort((a, b) => Number(Boolean(a.bankId)) - Number(Boolean(b.bankId))).find(preset =>
+      preset.program === part.program && preset.bankMSB === part.bankMSB && preset.bankLSB === (part.bankLSB ?? 0));
+  if (addressMatch)
+    return copyPatch(addressMatch);
+
   const programMatch = part.program === undefined ? undefined :
-    standard.find(preset => preset.program === part.program);
+    standard.find(preset => preset.program === part.program) ??
+    compatible.find(preset => preset.program === part.program && preset.bankMSB === 0 && preset.bankLSB === 0);
 
   if (programMatch)
     return copyPatch(programMatch);
 
   if (!presets.length && part.program !== undefined)
-    return gm(part.program, part.name.slice(0, 200), part.percussion);
+    return { ...gm(part.program, part.name.slice(0, 200), part.percussion), bankMSB: part.bankMSB ?? 0, bankLSB: part.bankLSB ?? 0 };
 
   const partName = ` ${normalized(part.name)} `;
   const named = [...standard, ...compatible].filter(preset => {

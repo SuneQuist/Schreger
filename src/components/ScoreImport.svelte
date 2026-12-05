@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, untrack } from 'svelte';
   import {
-    barTicks, copyPatch, MAX_PROJECT_BARS, MAX_PROJECT_TICKS, PPQ,
+    measureAt, copyPatch, MAX_PROJECT_BARS, MAX_PROJECT_TICKS, PPQ,
     type Patch, type Project, type Track
   } from '../core/project';
   import { initialImportChoices, type ImportChoice, type InstrumentOption } from '../core/catalog';
@@ -24,7 +24,9 @@
     onImport: (placement: ScorePlacement, replaceProject: boolean) => Promise<boolean>;
   } = $props();
 
-  let dialog: HTMLDialogElement;
+  const recognitionAllowed = import.meta.env.VITE_PUBLIC_RELEASE !== '1';
+
+  let dialog!: HTMLDialogElement;
   let input: HTMLInputElement;
   let score = $state.raw<ImportedScore | null>(null);
   let assignments = $state.raw<ImportChoice[]>([]);
@@ -58,8 +60,9 @@
   let sourceTempo = $derived(score?.tempos.find(change => change.tick === 0)?.bpm ?? 120);
   let sourceMeter = $derived(score?.meter ?? [4, 4]);
   let exceedsLimit = $derived(requiredBars > MAX_PROJECT_BARS);
-  let meterMismatch = $derived(Boolean(score?.meter && score.meter.join('/') !== project.timeSignature.join('/')));
-  let markerLabel = $derived(`Bar ${Math.floor(marker / barTicks(project)) + 1}, beat ${((marker % barTicks(project)) / (PPQ * 4 / project.timeSignature[1]) + 1).toFixed(2).replace(/\.?0+$/, '')}`);
+  let meterMismatch = $derived(Boolean(score?.meter && (score.meter.join('/') !== project.timeSignature.join('/') || score.meterChanges?.length || project.meterChanges?.length)));
+  let destinationMeasure = $derived(measureAt(project, marker));
+  let markerLabel = $derived(`Bar ${destinationMeasure.bar + 1}, beat ${((marker - destinationMeasure.start) / (PPQ * 4 / destinationMeasure.meter[1]) + 1).toFixed(2).replace(/\.?0+$/, '')}`);
 
   function destinationInstrument(row: ImportChoice): Patch {
     const existing = mode === 'insert' ? project.tracks.find(track => track.id === row.destination) : undefined;
@@ -112,7 +115,7 @@
       const imported = await readScore(file, import.meta.env.BASE_URL, operation.signal, message => {
         if (!disposed)
           progress = message;
-      });
+      }, recognitionAllowed);
 
       operation.signal.throwIfAborted();
 
@@ -264,7 +267,7 @@
       <label class="score-drop-zone" class:drag-target={draggingFile && !reading} class:disabled={reading || applying}>
         <input
           type="file"
-          accept={SCORE_FILE_ACCEPT}
+          accept={recognitionAllowed ? SCORE_FILE_ACCEPT : '.xml,.musicxml,.mxl,.mid,.midi'}
           aria-label="Choose score file"
           bind:this={input}
           disabled={reading || applying}
@@ -278,9 +281,9 @@
           }}
         />
         <strong>{reading ? 'Reading score…' : draggingFile ? 'Drop your score here' : 'Drop a score here or click to browse'}</strong>
-        <small>{filename || 'MIDI, MusicXML, MXL, PDF or image'}</small>
+        <small>{filename || (recognitionAllowed ? 'MIDI, MusicXML, MXL, PDF or image' : 'MIDI, MusicXML or MXL')}</small>
       </label>
-      <small>MusicXML, MXL, MIDI, PDF and screenshots. PDF/images require the optional local recognition module.</small>
+      <small>{recognitionAllowed ? 'MusicXML, MXL, MIDI, PDF and screenshots. PDF/images require the optional local recognition module.' : 'Import MIDI, MusicXML or MXL. PDF/image recognition is available in local development builds with the optional module installed.'}</small>
     </div>
 
     {#if reading}
@@ -299,7 +302,7 @@
       <div class="score-import-summary">
         <strong>{score.title}</strong>
         <small>{filename} · {score.parts.length} parts · {(score.duration / PPQ).toFixed(2)} quarter-note beats</small>
-        <small>Source: {Number(sourceTempo.toFixed(2))} BPM · {sourceMeter.join('/')} · {score.keySignature ?? 'C (default)'} key signature · {score.tempos.filter(change => change.tick > 0).length} later tempo marks</small>
+        <small>Source: {Number(sourceTempo.toFixed(2))} BPM · {sourceMeter.join('/')} · {score.keySignature ?? 'C (default)'} key signature · {score.tempos.filter(change => change.tick > 0).length} later tempo marks · {score.meterChanges?.length ?? 0} meter changes</small>
         {#if selectedCount}
           <small>Arrangement after import: {requiredBars} bars · limit {MAX_PROJECT_BARS.toLocaleString()} bars.</small>
         {/if}
@@ -310,18 +313,33 @@
         <p role="alert" class="score-import-error">The import requires {requiredBars.toLocaleString()} bars, exceeding the {MAX_PROJECT_BARS.toLocaleString()}-bar limit. {mode === 'new' ? 'Shorten the source timeline before importing.' : 'Choose fewer parts or move the playback marker earlier.'}</p>
       {/if}
 
-      {#if score.warnings.length || mode === 'insert' && (meterMismatch || score.tempos.length)}
+      {#if score.warnings.length || mode === 'insert' && (meterMismatch || score.tempos.length || score.parts.some(part => part.automation?.length || Object.keys(part.sound ?? {}).length))}
         <div class="score-import-warnings" role="status">
           {#if mode === 'insert' && meterMismatch}
-            <div>Source meter {score.meter?.join('/')} differs from the project. Original musical ticks are retained.</div>
+            <div>Source meter settings differ from the project. Original musical ticks are retained.</div>
           {/if}
           {#if mode === 'insert' && score.tempos.length}
             <div>Source tempo information is not applied. Use the arrangement tempo markers to adjust playback.</div>
+          {/if}
+          {#if mode === 'insert' && score.parts.some(part => part.automation?.length || Object.keys(part.sound ?? {}).length)}
+            <div>New tracks preserve supported sound settings and automation. Existing destination tracks retain their own settings and automation.</div>
           {/if}
           {#each score.warnings as warning}
             <div>{warning}</div>
           {/each}
         </div>
+      {/if}
+
+      {#if score.compatibility?.length}
+        <details class="import-compatibility">
+          <summary>Compatibility details ({score.compatibility.length})</summary>
+          <small>These MIDI settings are unsupported or partially interpreted. They can affect the sound even when the notes and timing import correctly.</small>
+          <ul>
+            {#each score.compatibility as detail}
+              <li>{detail}</li>
+            {/each}
+          </ul>
+        </details>
       {/if}
 
       <div class="score-import-actions">
@@ -367,6 +385,9 @@
 
               <button class:engaged={previewPart === index} onclick={() => changePreview(index)}>Preview</button>
 
+              {#if part.program !== undefined && part.bankMSB !== undefined && (part.bankMSB !== destinationInstrument(row).bankMSB || (part.bankLSB ?? 0) !== destinationInstrument(row).bankLSB || part.program !== destinationInstrument(row).program)}
+                <small class="import-mapping-warning">Source preset {part.bankMSB}:{part.bankLSB ?? 0}:{part.program} differs from the selected instrument. Verify the mapping.</small>
+              {/if}
               {#if part.percussion !== destinationInstrument(row).isDrum}
                 <small class="import-mapping-warning">Different instrument type: MIDI keys stay unchanged. Some keys may not produce the expected sounds.</small>
               {/if}

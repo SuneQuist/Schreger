@@ -26,6 +26,7 @@
     "../src/core/composition.ts",
     "../src/core/soundfont.ts",
     "../src/audio/leases.ts",
+    "../src/audio/abort.ts",
     "../src/storage/library.ts",
     "../src/core/tempo.ts",
     "../src/export/wav.ts",
@@ -63,6 +64,9 @@
     "../src/ui/knob.ts",
     "../src/audio/track-monitor.ts",
     "../src/core/performance.ts",
-    "../src/audio/performance.ts"
+    "../src/audio/performance.ts",
+    "../src/ui/midi-input.ts",
+    "../src/ui/workspace-views.ts",
+    "../src/core/automation.ts"
   ]
 }

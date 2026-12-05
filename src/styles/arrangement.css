@@ -1,0 +1,476 @@
+/* Instrument list, SoundFont libraries, arrangement lanes and navigation. */
+
+.tracks {
+  background: var(--panel);
+  padding: 12px;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+}
+
+.track {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: var(--track-bg);
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 3px;
+  margin: 5px 0;
+  min-width: 0;
+}
+
+.track.active {
+  border-color: var(--active-line);
+  background: var(--active-bg);
+}
+
+.track-select {
+  border: 0 !important;
+  background: transparent !important;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 6px 3px !important;
+  font-weight: 400;
+}
+
+.track-select span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-select small {
+  display: block;
+  font-weight: 400;
+  font-size: 10px;
+  color: var(--secondary-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A colored dot remains available if the optional symbol font is missing. */
+.track-symbol {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  flex: none;
+  color: color-mix(in srgb, var(--track-color) var(--glyph-mix), var(--text));
+}
+
+.track-symbol::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+:root[data-instrument-symbols="ready"] .track-symbol::before {
+  content: attr(data-glyph);
+  width: auto;
+  height: auto;
+  background: transparent;
+  font-family: "Schreger Symbols";
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.track-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.track-actions button {
+  min-width: 28px;
+  padding: 4px 8px;
+}
+
+.track-select[draggable=true] {
+  cursor: grab;
+}
+
+.track-select[draggable=true]:active {
+  cursor: grabbing;
+}
+
+/* Temporary listening controls share the existing primary-toggle palette. */
+.listening-modes {
+  display: flex;
+  width: 100%;
+  margin: -4px 0 10px;
+  gap: 2px;
+}
+
+.listening-modes button {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 5px 3px;
+  font-size: 11px;
+}
+
+.track .mini {
+  flex: none;
+  min-width: 23px;
+}
+
+/* SoundFont library list */
+.library-panel {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.library-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.library-bank {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.library-bank strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.library-bank button {
+  align-self: flex-start;
+  padding: 3px;
+}
+
+.tracks .library-panel {
+  width: 100%;
+}
+
+/* Arrangement timeline */
+.arrangement {
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--panel);
+  padding: 5px;
+  min-width: 0;
+}
+
+.arrangement-viewport {
+  max-height: 230px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.arrangement-content {
+  min-width: 0;
+}
+
+.arrangement-heading {
+  flex-wrap: wrap;
+}
+
+.bar-ruler {
+  display: flex;
+  color: var(--secondary-text);
+  font-size: 10px;
+  min-height: 18px;
+}
+
+.bar-ruler span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--control-line);
+  padding-left: 4px;
+}
+
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--marker);
+  pointer-events: none;
+}
+
+/* Shared timeline ruler and tempo controls */
+.timeline-ruler {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 3px 0;
+  border: 0;
+  border-radius: 2px;
+  overflow: hidden;
+  touch-action: none;
+  text-align: left;
+  background: var(--ruler);
+  cursor: crosshair;
+}
+
+.timeline-ruler .bar-ruler {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.loop-region,
+.ruler-position {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+
+.loop-region {
+  background: var(--loop-fill);
+  border-inline: 1px solid var(--loop-border);
+}
+
+.ruler-position {
+  width: 2px;
+  background: var(--marker-text);
+  z-index: 2;
+}
+
+.seek-row {
+  margin: 4px 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.seek-row input {
+  min-width: 70px;
+  flex: 1;
+}
+
+.tempo-settings {
+  margin: 8px 0;
+  padding: 7px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.tempo-settings .composition-row,
+.tempo-change {
+  margin-top: 6px;
+}
+
+.tempo-change {
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.arrangement-workspace {
+  display: flex;
+  flex-direction: column;
+}
+
+.arrangement-workspace .arrangement-viewport {
+  max-height: 65vh;
+  min-height: 190px;
+  scrollbar-width: auto;
+  scrollbar-gutter: stable;
+  margin-bottom: 4px;
+}
+
+.arrangement-track-name {
+  position: sticky;
+  left: 0;
+  width: max-content;
+  max-width: 240px;
+  padding: 7px 5px 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--label-text);
+}
+
+.section-lane {
+  position: relative;
+  height: 56px;
+  background-color: var(--track-bg);
+  background-image: linear-gradient(to right, var(--lane-line) 1px, transparent 1px);
+  background-size: var(--bar-width) 100%;
+  border: 1px solid var(--lane-line);
+  border-radius: 3px;
+}
+
+.section-lane.active {
+  border-color: var(--active-line);
+}
+
+button.lane-background {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+button.lane-background:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--hover) 30%, transparent);
+}
+
+button.arrangement-section {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  display: block;
+  overflow: hidden;
+  min-width: 0;
+  padding: 0;
+  background: color-mix(in srgb, var(--section-color) 20%, var(--panel));
+  border: 1px solid var(--section-color);
+  color: var(--text);
+  text-align: left;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+
+button.arrangement-section:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--section-color) 35%, var(--panel));
+}
+
+button.arrangement-section.chosen {
+  outline: 2px solid var(--section-color);
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--section-color) 35%, var(--panel));
+}
+
+.section-name {
+  display: block;
+  padding: 3px 8px;
+  font-size: 11px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.section-preview {
+  position: absolute;
+  inset: 19px 0 0;
+  pointer-events: none;
+}
+
+.section-note {
+  position: absolute;
+  height: 3px;
+  min-width: 1px;
+  background: var(--section-color);
+  border-radius: 1px;
+}
+
+.section-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: min(9px, 25%);
+  cursor: ew-resize;
+}
+
+.section-handle.start {
+  left: 0;
+  border-left: 2px solid var(--section-color);
+}
+
+.section-handle.end {
+  right: 0;
+  border-right: 2px solid var(--section-color);
+}
+
+.tempo-lane {
+  position: relative;
+  height: 27px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+button.tempo-marker {
+  position: absolute;
+  top: 3px;
+  max-width: 100%;
+  padding: 2px 6px;
+  color: var(--mode-text);
+  background: var(--mode-bg);
+  border-color: var(--active-line);
+  font-size: 10px;
+}
+
+.section-properties {
+  border-top: 1px solid var(--line);
+}
+
+.section-properties input[type=number] {
+  width: 90px;
+}
+
+.section-lane.drop-ready {
+  outline: 2px dashed var(--active-line);
+  outline-offset: -2px;
+  background-color: var(--mode-bg);
+}
+
+.section-action-menu {
+  position: relative;
+  margin-left: auto;
+}
+
+.section-action-options {
+  position: absolute;
+  z-index: 15;
+  top: calc(100% + 5px);
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(460px, calc(100vw - 32px));
+  max-height: 65dvh;
+  overflow: auto;
+  padding: 10px;
+  background: var(--popover);
+  border: 1px solid var(--control-line);
+  border-radius: 3px;
+}
+
+.section-action-options .editor-tools {
+  flex-wrap: wrap;
+  padding: 0;
+}
+
+.section-action-options .seek-row {
+  flex-wrap: wrap;
+}
+
+.arrangement-navigation {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.arrangement-navigation > button[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--primary-text);
+}

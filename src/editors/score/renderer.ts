@@ -104,7 +104,8 @@ export function renderMeasure(
   clef: Clef,
   signature: string,
   meter: [number, number],
-  layout?: EngravingLayout
+  layout?: EngravingLayout,
+  showMeter = false
 ): ScoreGeometry {
   host.replaceChildren();
 
@@ -134,7 +135,7 @@ export function renderMeasure(
       stave.addKeySignature(signature);
   }
 
-  if (!layout || measure.index === 0)
+  if (!layout || firstInSystem || measure.index === 0 || showMeter)
     stave.addTimeSignature(meter.join('/'));
   stave.setContext(context).draw();
 

@@ -1,20 +1,26 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
+  import { limitValue, type AutomationParameter } from '../core/automation';
   import type { AudioEngine } from '../audio/engine';
   import type { PerformanceVoice } from '../audio/performance';
-  import { barTicks, MAX_PROJECT_BARS, PPQ, type Project, type Track } from '../core/project';
+  import { listeningProject, type ListeningMode } from '../audio/plan';
+  import { countInClicks } from '../audio/transport';
+  import { attachMidiInputs, MidiInputRouter } from '../ui/midi-input';
+  import { measureAt, ticksForBars, MAX_PROJECT_BARS, PPQ, type Project, type Track } from '../core/project';
   import { TempoMap } from '../core/tempo';
   import { formatDuration } from '../core/duration';
-  import { PerformanceCapture, performanceKind, quantizeTake, reviewProject, type PlayedPitch, type Take } from '../core/performance';
+  import { PerformanceCapture, accompaniedReview, backingProject, overdubTake, performanceKind, quantizeTake, reviewProject, type PlayedPitch, type Take } from '../core/performance';
   import InstrumentSurface from './InstrumentSurface.svelte';
 
-  let { project, track, marker, engine, canEnable, notice, onEnable, onKeep, onClose }: {
+  let { project, track, marker, engine, canEnable, notice, listeningMode, ghostIds, onEnable, onKeep, onClose }: {
     project: Project;
     track: Track;
     marker: number;
     engine?: AudioEngine;
     canEnable: boolean;
     notice: string;
+    listeningMode: ListeningMode;
+    ghostIds: ReadonlySet<string>;
     onEnable: () => Promise<void>;
     onKeep: (take: Take, marker: number) => boolean;
     onClose: () => void;
@@ -28,6 +34,24 @@
   let velocity = $state(100);
   let opening = $state(false);
   let reviewing = $state(false);
+  let reviewStarting = $state(false);
+  let recordPending = $state(false);
+  let arming = $state(false);
+  let countdown = $state(0);
+  let backing = $state(false);
+  let countIn = $state(true);
+  let overdub = $state(false);
+  let reviewBacking = $state(false);
+  let prior: Take | undefined;
+  let mode = $state<ListeningMode>('all');
+  let listening = $derived(listeningProject(project, mode, track.id, ghostIds));
+  let countInSeconds = $derived(countInClicks(project, marker).duration);
+  let midiEnabled = $state(false);
+  let midiConnecting = $state(false);
+  let midiCount = $state(0);
+  let detachMidi: (() => void) | undefined;
+  const liveControls = new Map<AutomationParameter, number>();
+  const midiRouter = new MidiInputRouter((id, key, velocity) => press(id, `pitch:${key}`, { key, velocity }), release, receiveControl);
   let elapsed = $state(0);
   let localError = $state('');
   let active = $state.raw<string[]>([]);
@@ -35,11 +59,12 @@
   let disposed = false;
   let operation = 0;
   let timer = 0;
-  let limit = $derived(MAX_PROJECT_BARS * barTicks(project) - marker);
+  let limit = $derived(ticksForBars(project, MAX_PROJECT_BARS) - marker);
   let preparedTake = $derived(take ? quantizeTake(take, quantize, limit) : undefined);
   let tempo = $derived(new TempoMap(project));
   let recordedSeconds = $derived(preparedTake ? tempo.secondsAt(marker + preparedTake.duration) - tempo.secondsAt(marker) : 0);
-  let ready = $derived(Boolean(voice) && !opening && !reviewing);
+  let ready = $derived(Boolean(voice) && !opening && !reviewing && !arming && !recordPending);
+  let recordBusy = $derived(arming || Boolean(capture));
   let family = $derived(performanceKind(track));
 
   function message(cause: unknown) {
@@ -48,6 +73,15 @@
 
   function updateActive() {
     active = [...held.values()].map(item => item.surface);
+  }
+
+  function receiveControl(parameter: AutomationParameter, raw: number) {
+    if (disposed || reviewing || reviewStarting) return;
+    const value = limitValue(parameter, parameter === 'pitch' ? track.sound.pitch + raw : raw);
+    liveControls.set(parameter, value);
+    voice?.control?.(parameter, value);
+    if (capture && voice && !capture.control(parameter, value, Math.max(voice.now(), capture.startClock)))
+      localError = 'Recording control-point limit reached. Further controller changes may not be retained.';
   }
 
   function release(input: string) {
@@ -63,12 +97,17 @@
   }
 
   function releaseAll() {
+    midiRouter.clear();
     for (const input of [...held.keys()])
       release(input);
   }
 
   function press(input: string, surface: string, pitch: PlayedPitch) {
     if (!ready || !voice || held.has(input))
+      return;
+
+    const now = voice.now();
+    if (capture && now < capture.startClock)
       return;
 
     // A real string cannot play two independent positions at once. Preserve
@@ -82,12 +121,12 @@
 
     held.set(input, { surface, pitch });
     voice.press(pitch.key, pitch.velocity);
-    capture?.press(input, pitch, voice.now());
+    capture?.press(input, pitch, now);
     updateActive();
   }
 
   async function prepareVoice() {
-    if (disposed || opening || reviewing || voice)
+    if (disposed || opening || reviewing || reviewStarting || arming || capture || recordPending || voice)
       return;
 
     const request = ++operation;
@@ -107,8 +146,11 @@
 
       if (disposed || request !== operation)
         next.close();
-      else
+      else {
         voice = next;
+        for (const [parameter, value] of liveControls)
+          next.control?.(parameter, value);
+      }
     } catch (cause) {
       if (!disposed && request === operation)
         localError = message(cause);
@@ -119,31 +161,119 @@
   }
 
   function stopRecording() {
-    if (!capture)
+    // Cancelling during preparation or the count-in retains an earlier take.
+    if (!arming && !capture)
       return;
 
-    const end = voice?.now() ?? capture.startClock;
-    take = capture.finish(end);
+    operation++;
+    const activeCapture = capture;
+    const end = voice?.now() ?? activeCapture?.startClock ?? 0;
+
+    if (activeCapture && end >= activeCapture.startClock) {
+      const next = activeCapture.finish(end);
+      if (next.notes.length) {
+        try {
+          take = prior ? overdubTake(prior, next, track) : next;
+        } catch (cause) {
+          localError = message(cause);
+        }
+      }
+      // An empty pass is not allowed to erase a previously recorded take.
+    }
+
     capture = undefined;
+    prior = undefined;
+    arming = false;
+    countdown = 0;
     elapsed = 0;
     releaseAll();
+    engine?.stop(true);
   }
 
-  function record() {
-    if (!ready || !voice || reviewing || limit <= 0)
+  async function record() {
+    if (!ready || !voice || !engine || reviewing || recordBusy || limit <= 0)
       return;
 
-    if (take?.notes.length && !window.confirm('Replace this unaccepted recording?'))
+    if (take?.notes.length && !overdub && !window.confirm('Replace this unaccepted recording?'))
       return;
 
+    const request = ++operation;
+    prior = overdub ? take : undefined;
     releaseAll();
-    take = undefined;
+    arming = true;
+    recordPending = true;
+    countdown = 0;
     elapsed = 0;
-    capture = new PerformanceCapture(project, marker, voice.now());
+    localError = '';
+
+    try {
+      const snapshot = backingProject(project, backing ? listening : undefined, track, marker, prior);
+      const started = await engine.play(snapshot, () => {
+        if (!disposed && request === operation)
+          stopRecording();
+      }, {
+        loop: false, metronome: false, startTick: marker,
+        allowSilence: true, keepPerformance: true, countIn, tailSeconds: 0
+      }, (startClock) => {
+        if (disposed || request !== operation)
+          return;
+
+        capture = new PerformanceCapture(project, marker, startClock);
+        for (const [parameter, value] of liveControls)
+          capture.control(parameter, value, startClock);
+        countdown = Math.max(0, startClock - (voice?.now() ?? startClock));
+        arming = false;
+      });
+
+      if (!started && request === operation) {
+        stopRecording();
+        localError = 'Recording could not be started.';
+      }
+    } catch (cause) {
+      if (!disposed && request === operation) {
+        stopRecording();
+        localError = message(cause);
+      }
+    } finally {
+      recordPending = false;
+    }
+  }
+
+  async function connectMidi() {
+    if (midiEnabled) {
+      detachMidi?.();
+      detachMidi = undefined;
+      midiEnabled = false;
+      return;
+    }
+
+    if (!navigator.requestMIDIAccess) {
+      localError = 'Web MIDI is unavailable in this browser or insecure context. Try a supported browser on HTTPS or localhost.';
+      return;
+    }
+
+    midiConnecting = true;
+    localError = '';
+
+    try {
+      const access = await navigator.requestMIDIAccess({ sysex: false });
+
+      if (disposed)
+        return;
+
+      detachMidi = attachMidiInputs(access, midiRouter, count => midiCount = count, cause => localError = `MIDI: ${message(cause)}`);
+      midiEnabled = true;
+    } catch (cause) {
+      if (!disposed)
+        localError = `MIDI: ${message(cause)}`;
+    } finally {
+      if (!disposed)
+        midiConnecting = false;
+    }
   }
 
   async function review() {
-    if (!engine || opening || capture || reviewing || !preparedTake?.notes.length)
+    if (!engine || opening || recordBusy || recordPending || reviewing || reviewStarting || !preparedTake?.notes.length)
       return;
 
     const request = ++operation;
@@ -151,10 +281,14 @@
     voice?.close();
     voice = undefined;
     reviewing = true;
+    reviewStarting = true;
     localError = '';
 
     try {
-      const started = await engine.play(reviewProject(project, track, preparedTake, marker), () => {
+      const playback = reviewBacking
+        ? accompaniedReview(project, listening, track, preparedTake, marker)
+        : reviewProject(project, track, preparedTake, marker);
+      const started = await engine.play(playback, () => {
         if (disposed || request !== operation)
           return;
 
@@ -162,15 +296,20 @@
         void prepareVoice();
       }, { loop: false, metronome: false });
 
-      if (!started && request === operation) {
+      if (!started && request === operation)
         reviewing = false;
-        void prepareVoice();
-      }
     } catch (cause) {
       if (!disposed && request === operation) {
         reviewing = false;
         localError = message(cause);
       }
+    } finally {
+      reviewStarting = false;
+
+      // A cancellation can occur while transport is allocating channels.
+      // Reopen the live voice only after that preparation has settled.
+      if (!disposed && !reviewing && !voice && !localError)
+        void prepareVoice();
     }
   }
 
@@ -182,7 +321,7 @@
   }
 
   function keep() {
-    if (capture || reviewing || !preparedTake?.notes.length)
+    if (recordBusy || recordPending || reviewing || reviewStarting || !preparedTake?.notes.length)
       return;
 
     if (!onKeep(preparedTake, marker)) {
@@ -195,7 +334,7 @@
   }
 
   function close() {
-    if ((capture || take?.notes.length) && !window.confirm('Leave Realistic mode and discard this unaccepted take?'))
+    if ((recordBusy || recordPending || take?.notes.length) && !window.confirm('Leave Realistic mode and discard this unaccepted take?'))
       return;
 
     dialog.close();
@@ -206,9 +345,22 @@
     close();
   }
 
+  $effect(() => {
+    if (!recordBusy && !recordPending && !take?.notes.length)
+      return;
+
+    const protect = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+
+    window.addEventListener('beforeunload', protect);
+    return () => window.removeEventListener('beforeunload', protect);
+  });
+
   function visibilityChanged() {
     if (document.hidden) {
-      if (capture)
+      if (recordBusy)
         stopRecording();
 
       releaseAll();
@@ -217,6 +369,7 @@
 
   onMount(() => {
     dialog.showModal();
+    mode = listeningMode;
 
     if (engine)
       void prepareVoice();
@@ -225,11 +378,13 @@
       if (!capture || !voice)
         return;
 
-      elapsed = Math.max(0, voice.now() - capture.startClock);
+      const now = voice.now();
+      countdown = Math.max(0, capture.startClock - now);
+      elapsed = Math.max(0, now - capture.startClock);
 
-      if (capture.tickAt(voice.now()) >= capture.limit)
+      if (capture.tickAt(now) >= capture.limit)
         stopRecording();
-    }, 60);
+    }, 25);
     document.addEventListener('visibilitychange', visibilityChanged);
   });
 
@@ -238,10 +393,11 @@
     operation++;
     window.clearInterval(timer);
     document.removeEventListener('visibilitychange', visibilityChanged);
+    detachMidi?.();
     releaseAll();
     voice?.close();
 
-    if (reviewing || opening)
+    if (reviewing || reviewStarting || opening || recordBusy || recordPending)
       engine?.stop();
   });
 </script>
@@ -256,27 +412,39 @@
   </header>
   <div class="performance-toolbar">
     {#if !voice && !reviewing}
-      <button class="primary" disabled={opening || !canEnable} onclick={() => void prepareVoice()}>{opening ? 'Preparing…' : 'Enable instrument'}</button>
-    {:else if capture}
-      <button class="record active" onclick={stopRecording}>■ Finish recording</button>
+      <button class="primary" disabled={opening || reviewStarting || !canEnable} onclick={() => void prepareVoice()}>{opening ? 'Preparing…' : 'Enable instrument'}</button>
+    {:else if recordBusy}
+      <button class="record active" onclick={stopRecording}>{arming || countdown > 0 ? 'Cancel' : '■ Finish recording'}</button>
     {:else}
-      <button class="record" disabled={!ready || limit <= 0} onclick={record}><span aria-hidden="true">●</span> Record</button>
+      <button class="record" disabled={!ready || limit <= 0} onclick={() => void record()}><span aria-hidden="true">●</span> Record</button>
     {/if}
-    <span class="performance-clock">{formatDuration(capture ? elapsed : recordedSeconds)}</span>
+    <span class="performance-clock">{arming ? '…' : countdown > 0 ? `−${Math.min(countIn ? countInSeconds : countdown, countdown).toFixed(1)}s` : formatDuration(capture ? elapsed : recordedSeconds)}</span>
     <label>Velocity <input type="number" min="1" max="127" value={velocity} disabled={reviewing}
       onchange={(event) => velocity = Math.max(1, Math.min(127, Math.round(event.currentTarget.valueAsNumber || 100)))} /></label>
-    <small>Insert at bar {Math.floor(marker / barTicks(project)) + 1} · {project.bpm} BPM at song start</small>
+    <button class:engaged={midiEnabled} aria-pressed={midiEnabled} disabled={midiConnecting || recordBusy || reviewing} title="Connect MIDI input: notes, sustain, pitch wheel, expression and modulation"
+      onclick={() => void connectMidi()}>{midiConnecting ? 'MIDI…' : midiEnabled ? `MIDI · ${midiCount}` : 'Connect MIDI'}</button>
+    <small>Insert at bar {measureAt(project, marker).bar + 1} · {project.bpm} BPM at song start</small>
   </div>
 
+  <div class="record-options" role="group" aria-label="Recording options">
+    <label><input type="checkbox" bind:checked={backing} disabled={recordBusy || reviewing} /> Backing</label>
+    <select aria-label="Backing listening mode" bind:value={mode} disabled={recordBusy || reviewing || (!backing && !reviewBacking)}>
+      <option value="track">Track</option>
+      <option value="ghosts">Ghosts</option>
+      <option value="all">All</option>
+    </select>
+    <label><input type="checkbox" bind:checked={countIn} disabled={recordBusy || reviewing} /> Count-in</label>
+    <label title="Add another pass to the unaccepted take"><input type="checkbox" bind:checked={overdub} disabled={recordBusy || reviewing || !take?.notes.length} /> Overdub</label>
+  </div>
   <InstrumentSurface {track} disabled={!ready} {velocity} {active} onPress={press} onRelease={release} onReleaseAll={releaseAll} />
 
-  {#if capture}
-    <p class="take-status" role="status">Recording MIDI notes · finish when you are ready.</p>
+  {#if recordBusy}
+    <p class="take-status" role="status">{arming ? 'Preparing recording…' : countdown > 0 ? 'Count-in · recording starts after the last beat.' : 'Recording notes · finish when you are ready.'}</p>
   {:else if take}
     <section class="take-review" aria-label="Recorded performance">
       <div class="review-summary">
         <strong>Recorded take</strong>
-        <span>{preparedTake?.notes.length ?? 0} notes · {formatDuration(recordedSeconds)}</span>
+        <span>{preparedTake?.notes.length ?? 0} notes · {preparedTake?.automation?.length ?? 0} control points · {formatDuration(recordedSeconds)}</span>
       </div>
       <label>Quantize
         <select bind:value={quantize} disabled={reviewing}>
@@ -286,13 +454,14 @@
           <option value={PPQ / 8}>1/32</option>
         </select>
       </label>
+      <label><input type="checkbox" bind:checked={reviewBacking} disabled={reviewing} /> With backing</label>
       {#if reviewing}
         <button onclick={stopReview}>■ Stop review</button>
       {:else}
-        <button disabled={opening || !preparedTake?.notes.length || !engine} onclick={() => void review()}>▶ Listen</button>
+        <button disabled={opening || reviewStarting || recordPending || !preparedTake?.notes.length || !engine} onclick={() => void review()}>▶ Listen</button>
       {/if}
-      <button disabled={reviewing} onclick={() => take = undefined}>Discard</button>
-      <button class="primary" disabled={reviewing || !preparedTake?.notes.length} onclick={keep}>Keep recording</button>
+      <button disabled={reviewing} onclick={() => { take = undefined; overdub = false; }}>Discard</button>
+      <button class="primary" disabled={reviewing || reviewStarting || !preparedTake?.notes.length} onclick={keep}>Keep recording</button>
     </section>
   {:else}
     <p class="take-status">Play freely, or press Record. Nothing is added to the project until you keep a take.</p>
@@ -309,11 +478,14 @@
   .performance-heading { justify-content: space-between; }
   .performance-heading h2 { font-size: 20px; margin: 0 0 3px; overflow-wrap: anywhere; }
   small, .take-status, .review-summary span { color: #bcbcbc; font-size: 12px; line-height: 1.4; }
+  .record-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 0 2px; font-size: 13px; }
+  .record-options label { display: inline-flex; align-items: center; gap: 5px; }
   .performance-toolbar, .take-review { background: #252525; border: 1px solid #383838; padding: 9px; border-radius: 3px; }
   .performance-toolbar label, .take-review label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
   .performance-toolbar input { width: 64px; }
   .performance-clock { font-variant-numeric: tabular-nums; min-width: 65px; }
-  .record { min-width: 100px; }
+  .record { min-width: 144px; }
+  .performance-toolbar button[aria-pressed=true] { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
   .record span { color: #e26060; }
   .record.active { background: #8c3535; color: white; border-color: #a44c4c; }
   .take-status, .performance-error { margin: 0; }

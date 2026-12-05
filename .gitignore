@@ -6,8 +6,16 @@ dist/
 !.env.example
 public/audio/spessasynth_processor.min.js
 public/soundfonts/*.sf2
-!public/soundfonts/generaluser.sf2
+public/soundfonts/*.sf3
 public/recognition/
 public/recognition.previous/
 .omr-source/
 .omr-staging-*/
+
+# Local-only assets; add explicitly reviewed files to Git only when authorized.
+public/fonts/*.ttf
+public/fonts/*.otf
+public/fonts/*.woff*
+public/textures/soundboard-wood.webp
+release-dist/
+.release-build-*/

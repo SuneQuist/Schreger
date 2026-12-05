@@ -9,7 +9,7 @@ const {
 } = require(path.join(buildDirectory, 'core/timeline.js'));
 const { normalizePreferences } = require(path.join(buildDirectory, 'core/preferences.js'));
 const { fitPaperScale, PAPER_WIDTH, PAPER_HEIGHT, PAPER_VIEW_PADDING } = require(path.join(buildDirectory, 'core/notation/page.js'));
-const { timelineViewport } = require(path.join(buildDirectory, 'ui/timeline-viewport.js'));
+const { timelineViewport, browseTimeline } = require(path.join(buildDirectory, 'ui/timeline-viewport.js'));
 
 test('zoom preferences migrate old settings and retain independent view scales', () => {
   const old = normalizePreferences({ zoom: 150 });
@@ -25,8 +25,8 @@ test('zoom preferences migrate old settings and retain independent view scales',
   assert.equal(normalizePreferences({ scoreZoom: 1 }).scoreZoom, 25);
   assert.equal(normalizePreferences({ scoreZoom: 900 }).scoreZoom, 400);
   assert.equal(independent.arrangementZoom, 75);
-  assert.equal(normalizePreferences({ zoom: 1 }).zoom, 50);
-  assert.equal(normalizePreferences({ arrangementZoom: 1 }).arrangementZoom, 25);
+  assert.equal(normalizePreferences({ zoom: 1 }).zoom, 1);
+  assert.equal(normalizePreferences({ arrangementZoom: 1 }).arrangementZoom, 1);
   assert.equal(normalizePreferences({ arrangementZoom: 900 }).arrangementZoom, 400);
 });
 
@@ -197,7 +197,7 @@ class Viewport extends EventTarget {
   }
 }
 
-function fixture(callback) {
+function fixture(callback, initialOptions = {}) {
   const previous = {
     requestAnimationFrame: global.requestAnimationFrame,
     cancelAnimationFrame: global.cancelAnimationFrame,
@@ -237,7 +237,8 @@ function fixture(callback) {
       viewport.scrollWidth = 4000 * zoom / 100;
       viewport.scrollHeight = 2000 * zoom / 100;
       update({ zoom, scale: zoom / 100 });
-    }
+    },
+    ...initialOptions
   };
 
   const action = timelineViewport(viewport, options);
@@ -483,4 +484,42 @@ test('a wider pinned gutter still maps clicks to the correct ruler, pitch and no
   assert.equal(gridRegion(400 + width - 1, 200 + 50, 400, 200, width, 28), 'label');
   assert.equal(gridRegion(400 + width + 1, 200 + 50, 400, 200, width, 28), 'notes');
   assert.equal(gridRegion(400 + width + 1, 200 + 10, 400, 200, width, 28), 'ruler');
+});
+
+
+test('manual overview browsing cancels pending zoom anchors and suspends marker following', () => {
+  fixture(({ viewport, update, flush }) => {
+    update({ followEnabled: false, zoom: 125, scale: 1.25 });
+    browseTimeline(viewport, 1400);
+    flush();
+    assert.equal(viewport.scrollLeft, 1400);
+    update({ markerTick: 100 });
+    flush();
+    assert.equal(viewport.scrollLeft, 1400);
+    update({ followEnabled: true });
+    flush();
+    assert.equal(viewport.scrollLeft, 0);
+  });
+});
+
+
+test('a remounted viewport restores its remembered scroll instead of following the stationary marker', () => {
+  const memory = { position: { left: 700, top: 320, scale: 1 }, following: false };
+  fixture(({ viewport, update, flush }) => {
+    assert.equal(viewport.scrollLeft, 700);
+    assert.equal(viewport.scrollTop, 320);
+    update({ markerTick: 2500 });
+    flush();
+    assert.equal(viewport.scrollLeft, 700);
+    viewport.scrollLeft = 1100;
+    viewport.scrollTop = 500;
+    viewport.emit('scroll');
+    assert.deepEqual(memory.position, { left: 1100, top: 500, scale: 1 });
+    update({ followEnabled: true });
+    flush();
+    assert.ok(viewport.scrollLeft > 1100);
+    update({ resetVersion: 1, markerTick: 0 });
+    flush();
+    assert.equal(viewport.scrollLeft, 0);
+  }, { memory, followEnabled: false });
 });

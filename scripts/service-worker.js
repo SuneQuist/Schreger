@@ -2,6 +2,7 @@
 // deliberately not served directly from public/ in the Vite dev server.
 const VERSION = /* BUILD_VERSION */ null;
 const ASSETS = /* BUILD_ASSETS */ null;
+const INTEGRITY = /* BUILD_INTEGRITY */ null;
 
 const scope = self.registration.scope;
 const prefix = `music-studio:${scope}:`;
@@ -18,7 +19,11 @@ self.addEventListener('install', event => {
     const cache = await caches.open(cacheName);
 
     try {
-      const requests = [...assetUrls].map(url => new Request(url, { cache: 'reload' }));
+      // Match each response to the exact build, not just its URL or HTTP status.
+      // A stale deployment or an HTML fallback must fail the installation.
+      const requests = ASSETS.map(asset => new Request(new URL(asset, scope), {
+        cache: 'reload', integrity: INTEGRITY[asset]
+      }));
 
       await cache.addAll(requests);
     } catch (error) {

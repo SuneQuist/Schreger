@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -49,6 +50,7 @@ function workerHarness(source, failInstall = false) {
   const listeners = new Map();
   let claimed = false;
   const network = [];
+  const integrityRequests = [];
 
   async function open(name) {
     if (!storage.has(name))
@@ -61,8 +63,10 @@ function workerHarness(source, failInstall = false) {
         if (failInstall)
           throw Error('Download failed');
 
-        for (const request of requests)
+        for (const request of requests) {
+          integrityRequests.push({ url: request.url, integrity: request.integrity });
           cache.set(request.url, `Cached ${request.url}`);
+        }
       },
       async match(request) {
         return cache.get(typeof request === 'string' ? request : request.url);
@@ -104,7 +108,7 @@ function workerHarness(source, failInstall = false) {
     return promise;
   }
 
-  return { scope, storage, network, dispatch, claimed: () => claimed };
+  return { scope, storage, network, integrityRequests, dispatch, claimed: () => claimed };
 }
 
 test('offline manifest includes application, audio and font assets and has stable content-based versions', async () => {
@@ -253,4 +257,38 @@ test('browser and Apple icons are present, referenced and correctly sized', asyn
   assert.equal(ico.readUInt16LE(0), 0);
   assert.equal(ico.readUInt16LE(2), 1);
   assert.ok(ico.readUInt16LE(4) >= 2);
+});
+
+test('optional SF2/SF3 libraries never enlarge the mandatory offline precache', async () => {
+  await fixture(async directory => {
+    const before = await buildOffline(directory);
+    await writeFile(join(directory, 'soundfonts/musescore-general.sf3'), 'Optional compressed bank');
+    await writeFile(join(directory, 'soundfonts/optional.sf2'), 'Optional uncompressed bank');
+    await writeFile(join(directory, 'soundfonts/credits.txt'), 'Credits');
+    const after = await buildOffline(directory);
+    assert.ok(!after.files.includes('./soundfonts/musescore-general.sf3'));
+    assert.ok(!after.files.includes('./soundfonts/optional.sf2'));
+    assert.ok(after.files.includes('./soundfonts/generaluser.sf2'));
+    assert.ok(after.files.includes('./soundfonts/credits.txt'));
+    assert.notEqual(after.version, before.version);
+    const worker = workerHarness(await readFile(join(directory, 'sw.js'), 'utf8'));
+    await worker.dispatch('install');
+    // The optional bank is fetched normally only when explicitly requested.
+    assert.equal(worker.dispatch('fetch', { request: new Request(`${worker.scope}soundfonts/musescore-general.sf3`) }), undefined);
+  });
+});
+
+
+test('precache requests carry the content hash of the exact built file', async () => {
+  await fixture(async directory => {
+    const build = await buildOffline(directory);
+    const worker = workerHarness(await readFile(join(directory, 'sw.js'), 'utf8'));
+    await worker.dispatch('install');
+    assert.equal(worker.integrityRequests.length, build.files.length);
+    for (const { url, integrity } of worker.integrityRequests) {
+      const path = decodeURIComponent(new URL(url).pathname.slice(new URL(worker.scope).pathname.length));
+      const bytes = await readFile(join(directory, path));
+      assert.equal(integrity, `sha256-${createHash('sha256').update(bytes).digest('base64')}`);
+    }
+  });
 });

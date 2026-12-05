@@ -1,5 +1,5 @@
 import {
-  barTicks, copyPatch, createProject, makeTrack, MAX_PROJECT_BARS, MAX_TEMPO_CHANGES, MIN_BPM, MAX_BPM, PPQ, songTicks,
+  barsForTicks, ticksForBars, copyPatch, createProject, makeTrack, MAX_PROJECT_BARS, MAX_TEMPO_CHANGES, MIN_BPM, MAX_BPM, songTicks,
   parseProject, uid, type Patch, type Project
 } from '../project';
 import { reconcileSections } from '../arrangement';
@@ -29,6 +29,8 @@ function requiredEnd(parts: readonly ImportedPart[], marker: number): number {
 
     for (const note of part.notes)
       end = Math.max(end, marker + note.start + note.duration);
+    for (const point of part.automation ?? [])
+      end = Math.max(end, marker + point.tick + 1);
   }
 
   return end;
@@ -37,14 +39,13 @@ function requiredEnd(parts: readonly ImportedPart[], marker: number): number {
 // Share the exact arrangement-length calculation with the import preview.
 // Parts can include leading or trailing rests; never sum parallel parts.
 export function requiredImportBars(project: Project, parts: readonly ImportedPart[], marker: number): number {
-  return Math.max(project.bars, Math.ceil(requiredEnd(parts, marker) / barTicks(project)));
+  return Math.max(project.bars, barsForTicks(project, requiredEnd(parts, marker)));
 }
 
 export function requiredOpenBars(score: ImportedScore, parts: readonly ImportedPart[]): number {
-  const [beats, denominator] = score.meter ?? [4, 4];
-  const measure = PPQ * 4 * beats / denominator;
+  const meter = { timeSignature: score.meter ?? [4, 4] as [number, number], meterChanges: score.meterChanges };
 
-  return Math.max(1, Math.ceil(Math.max(score.duration, requiredEnd(parts, 0)) / measure));
+  return Math.max(1, barsForTicks(meter, Math.max(score.duration, requiredEnd(parts, 0))));
 }
 
 // A score import is an atomic project edit. Leading rests are preserved,
@@ -54,7 +55,7 @@ export function importParts(
   assignments: readonly ImportAssignment[],
   marker: number
 ): ScorePlacement {
-  if (!assignments.length || !Number.isInteger(marker) || marker < 0 || marker >= MAX_PROJECT_BARS * barTicks(project))
+  if (!assignments.length || !Number.isInteger(marker) || marker < 0 || marker >= ticksForBars(project, MAX_PROJECT_BARS))
     throw Error('Choose a part and a valid playback marker.');
 
   const next = structuredClone(project);
@@ -89,6 +90,10 @@ export function importParts(
     if (!existing) {
       track.name = part.name.slice(0, 200) || instrument.name;
       track.instrument = copyPatch(instrument);
+      if (part.sound)
+        track.sound = { ...track.sound, ...part.sound };
+      if (part.automation?.length)
+        track.automation = part.automation.map(point => ({ ...point, tick: marker + point.tick }));
       next.tracks.push(track);
     }
 
@@ -139,6 +144,7 @@ export function importedProjectBase(score: ImportedScore, parts: readonly Import
   base.name = score.title.slice(0, 200) || 'Imported score';
   base.timeSignature = score.meter ?? base.timeSignature;
   base.keySignature = score.keySignature;
+  base.meterChanges = score.meterChanges;
   base.tracks = [];
   base.bars = requiredOpenBars(score, parts);
 
@@ -190,7 +196,7 @@ export function combinePages(pages: readonly ImportedScore[]): ImportedScore {
     throw Error('No recognized score pages.');
 
   const first = pages[0];
-  const parts = first.parts.map(part => ({ ...part, notes: [] as ImportedPart['notes'], duration: 0 }));
+  const parts = first.parts.map(part => ({ ...part, notes: [] as ImportedPart['notes'], automation: [] as NonNullable<ImportedPart['automation']>, duration: 0 }));
   const warnings = new Set<string>();
   let offset = 0;
 
@@ -203,6 +209,7 @@ export function combinePages(pages: readonly ImportedScore[]): ImportedScore {
 
     for (const [index, part] of page.parts.entries()) {
       parts[index].notes.push(...part.notes.map(note => ({ ...note, start: note.start + offset })));
+      parts[index].automation.push(...(part.automation ?? []).map(point => ({ ...point, tick: point.tick + offset })));
       // Single images retain individual part lengths. Multi-page imports use
       // a common page boundary so shorter staves do not drift between pages.
       parts[index].duration = offset + (pages.length === 1 ? part.duration : page.duration);
@@ -220,7 +227,10 @@ export function combinePages(pages: readonly ImportedScore[]): ImportedScore {
   if (parts.reduce((count, part) => count + part.notes.length, 0) > MAX_IMPORT_NOTES)
     throw Error('Recognized pages exceed 20,000 notes.');
 
+  if (pages.length > 1 && pages.some(page => page.meterChanges?.length))
+    warnings.add('Meter changes across separately recognized pages require manual verification and were not applied.');
+
   warnings.add('Recognition is approximate. Compare the imported notes with your original score.');
 
-  return { ...first, parts, warnings: [...warnings], tempos: [], duration: offset };
+  return { ...first, parts, warnings: [...warnings], tempos: [], meterChanges: pages.length === 1 ? first.meterChanges : undefined, duration: offset };
 }

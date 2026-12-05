@@ -24,7 +24,7 @@ test('touch mode is wired into both editors and arrangement instead of forking n
 
 test('mobile layout uses one instrument dropdown and category settings instead of side panels', () => {
   const app = read('src/App.svelte');
-  const css = read('src/app.css');
+  const css = read('src/styles/mobile.css');
   const settings = read('src/components/MobileSettings.svelte');
 
   assert.ok(app.includes('class:mobile-studio={compact}'));
@@ -35,7 +35,7 @@ test('mobile layout uses one instrument dropdown and category settings instead o
   assert.ok(!app.includes('class="compact-panel-controls"'));
   assert.ok(!app.includes('compactPanel'));
   assert.ok(css.includes('height: 100dvh'));
-  assert.ok(css.includes('touch-action: none'));
+  assert.ok(read('src/styles/instrument.css').includes('touch-action: none'));
   assert.ok(settings.includes('dialog.showModal()'));
   assert.ok(app.includes("editorTool === 'select' ? 'edit' : 'select'"));
   assert.ok(read('index.html').includes('viewport-fit=cover'));
@@ -98,11 +98,12 @@ test('harmony modal shares existing placement and blocks global editing shortcut
   const app = read('src/App.svelte');
   const modal = read('src/components/HarmonyPanel.svelte');
 
-  assert.ok(app.includes('placeCopies(selected.notes, copies, selected.instrument)'));
-  assert.ok(app.includes('commitPlacement(placement)'));
+  assert.ok(app.includes('placeHarmonyParts(project.tracks, parts,'));
+  assert.ok(app.includes('commit({ ...project, tracks: result.tracks })'));
+  assert.ok(read('src/core/harmony.ts').includes('placeCopies(track.notes, copies, track.instrument)'));
   assert.ok(app.includes('commandReferenceOpen || harmonyOpen'));
   assert.ok(modal.includes('dialog.showModal()'));
-  assert.ok(modal.includes('onInsert(preview.notes)'));
+  assert.ok(modal.includes('onInsert(preview.parts)'));
 });
 
 test('mobile header exposes existing undo and redo handlers and the navigation toggle', () => {
@@ -119,5 +120,5 @@ test('Pan mode reaches all three viewport actions, not just the editing guards',
     const component = read(file);
     assert.match(component, /use:timelineViewport=\{\{[^]*?panEnabled: tool === 'pan'/);
   }
-  assert.ok(read('src/app.css').includes('.mobile-settings .instrument-picker {\n  flex: none;'));
+  assert.ok(read('src/styles/mobile.css').includes('.mobile-settings .instrument-picker {\n  flex: none;'));
 });

@@ -1,0 +1,10 @@
+/* Shared styles in cascade order. Component-local styles stay in Svelte. */
+@import "./theme.css";
+@import "./base.css";
+@import "./controls.css";
+@import "./layout.css";
+@import "./arrangement.css";
+@import "./instrument.css";
+@import "./score.css";
+@import "./dialogs.css";
+@import "./mobile.css";

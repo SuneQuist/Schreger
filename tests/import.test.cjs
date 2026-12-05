@@ -692,14 +692,15 @@ test('transposing instrument initial key maps to the sounding concert signature'
   assert.equal(score.parts[0].notes[0].key, 60);
 });
 
-test('changing meter preserves absolute note timing and warns that display uses initial meter', () => {
+test('changing meter preserves absolute note timing and full-measure meter changes', () => {
   const xml = xmlScore(`<measure number="1">${attributes}${pitched('C', 4, 16)}</measure>
     <measure number="2"><attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>${pitched('D', 4, 12)}</measure>
     <measure number="3">${pitched('E', 4, 12)}</measure>`);
   const score = parseMusicXml(xml);
   assert.deepEqual(score.meter, [4, 4]);
   assert.deepEqual(score.parts[0].notes.map(note => note.start), [0, 4 * PPQ, 7 * PPQ]);
-  assert.ok(score.warnings.some(warning => warning.includes('Later meter changes')));
+  assert.deepEqual(score.meterChanges, [{ bar: 1, timeSignature: [3, 4] }]);
+  assert.ok(!score.warnings.some(warning => warning.includes('full-measure boundaries')));
 });
 
 test('MusicXML export/reimport retains note velocities as well as rhythmic timing', () => {
@@ -745,4 +746,15 @@ test('large scoresheet traversal preserves every bar, including long notes acros
   assert.equal(score.measures[4095].index, 4095);
   assert.ok(score.measures[4095].voices.flat().some(segment => segment.notes.some(note => note.key === 48)));
   assert.equal(score.measures.flatMap(measure => measure.voices.flat()).filter(segment => segment.notes.some(note => note.key >= 60)).length, 4096);
+});
+
+
+test('public import profile rejects recognition without attempting to load a reader', async () => {
+  const { readScore } = require(path.join(build, 'import/read-score.js'));
+  const signal = new AbortController().signal;
+  for (const extension of ['pdf', 'png', 'jpg', 'jpeg', 'webp']) {
+    await assert.rejects(readScore(new File(['fixture'], `score.${extension}`), '/', signal, () => {}, false), /not included in this public release/);
+  }
+  const score = await readScore(new File([fixtureXml()], 'score.musicxml'), '/', signal, () => {}, false);
+  assert.equal(score.parts[0].notes.length, 3);
 });
