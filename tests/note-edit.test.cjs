@@ -166,7 +166,7 @@ test('resizing a selected group protects every selected note and crops only neig
 });
 
 test('guitar notes collide by displayed string even at different pitches', () => {
-  const guitar = gm(24, 'Guitar');
+  const guitar = { ...gm(24, 'Guitar'), layout: 'tablature' };
   const selected = { ...makeNote(64, 0, PPQ), fingering: { string: 0 } };
   const sameString = { ...makeNote(67, PPQ, PPQ), fingering: { string: 0 } };
   const anotherString = { ...makeNote(67, PPQ, PPQ), fingering: { string: 1 } };

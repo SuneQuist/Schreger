@@ -77,7 +77,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       {
         keys: ['Delete / Backspace'],
         action: 'Delete selected notes',
-        detail: 'With the note grid or score measure focused.'
+        detail: 'Deletes all selected IDs in the instrument workspace, including notes outside the viewport.'
       },
       { keys: ['Esc'], action: 'Clear note selection', detail: 'Also cancels an active grid gesture.' },
       {
@@ -103,7 +103,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Click pitch or row label'], action: 'Preview its sound' },
       { keys: ['Click grid ruler'], action: 'Set the playback marker' },
       { keys: ['Shift', 'Left-drag'], action: 'Add notes inside a selection rectangle' },
-      { keys: ['Drag note centre'], action: 'Move a note or selected group' },
+      { keys: ['Drag note centre'], action: 'Move a note or selected group', detail: 'Move horizontally or vertically; group intervals stay intact in a pitch grid.' },
       { keys: ['Drag left edge'], action: 'Change the start while preserving the end' },
       { keys: ['Drag right edge'], action: 'Change the end while preserving the start' },
       {
@@ -151,8 +151,33 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       },
       { keys: ['0'], action: 'Reset focused viewport to 100%', detail: 'In Scoresheet, 100% fits the entire A4 page.' },
       { keys: ['Click zoom percentage'], action: 'Reset that view to 100%', detail: 'Scoresheet zoom is independent of the simplified editor.' },
-      { keys: ['Drag panel divider'], action: 'Resize the instrument or sound panel' },
+      { keys: ['Drag panel divider'], action: 'Resize the instrument panel' },
       { keys: ['← / →'], action: 'Resize a focused panel divider' }
+    ]
+  },
+  {
+    title: 'Realistic performance',
+    context: 'Open Realistic in the Instrument workspace, or from mobile Instrument settings. Takes are not added automatically.',
+    commands: [
+      { keys: ['Tap or hold'], action: 'Play a key, string position, mallet bar or drum pad' },
+      { keys: ['Labeled computer keys'], action: 'Play keyboard, mallet or drum surfaces' },
+      { keys: ['Record'], action: 'Capture a temporary take from the current marker' },
+      { keys: ['Finish recording'], action: 'End the take, including currently held notes' },
+      { keys: ['Listen'], action: 'Review the recorded instrument without other tracks' },
+      { keys: ['Quantize'], action: 'Optionally align the recorded timing to a musical grid' },
+      { keys: ['Keep recording'], action: 'Insert the take as one undoable edit' },
+      { keys: ['Discard'], action: 'Remove the temporary take without changing the project' }
+    ]
+  },
+  {
+    title: 'Soundboard',
+    context: 'Open the Soundboard from Arrangement or instrument settings. Sound is analyzed locally.',
+    commands: [
+      { keys: ['Drag knob'], action: 'Adjust a sound parameter vertically' },
+      { keys: ['Shift', 'Drag knob'], action: 'Make a finer sound adjustment' },
+      { keys: ['Arrow keys'], action: 'Adjust a focused knob by one step' },
+      { keys: ['Click backdrop or X'], action: 'Close the Soundboard without stopping playback' },
+      { keys: ['Esc'], action: 'Dismiss the Soundboard' }
     ]
   },
   {

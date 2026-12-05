@@ -1,6 +1,9 @@
 import { WorkletSynthesizer } from 'spessasynth_lib';
 import { ChannelPool } from './channels';
+import { heldVoice, type PerformanceVoice } from './performance';
 import { masterGain } from './gain';
+import { monitorOutput, type OutputMonitor } from './monitor';
+import { TrackMonitor } from './track-monitor';
 import { acquireBankChannels, releaseBankChannels, type BankLease } from './leases';
 import {
   buildClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
@@ -19,9 +22,19 @@ export type LoadedBank = CatalogBank;
 interface Bank extends LoadedBank {
   synth: WorkletSynthesizer;
   pool: ChannelPool;
+  data: Blob;
 }
 
 type ChannelLease = BankLease<Bank>;
+
+interface MonitorTarget {
+  trackId: string;
+  sound: SoundSettings;
+  synth?: WorkletSynthesizer;
+  player?: TrackMonitor;
+  fail(error: unknown): void;
+  close(): void;
+}
 
 const toControllerValue = (value: number) => Math.round(clamp(value, 0, 100) * 127 / 100);
 const LOOKAHEAD_SECONDS = .12;
@@ -42,7 +55,10 @@ interface Session {
 
 export class AudioEngine {
   private banks = new Map<string, Bank>();
+  private performanceVoice: PerformanceVoice | undefined;
   private previewBank: Bank | undefined;
+  private previewTrack: Track | undefined;
+  private monitorTarget: MonitorTarget | undefined;
   private importing = false;
   private session: Session | undefined;
   private generation = 0;
@@ -98,9 +114,9 @@ export class AudioEngine {
 
       limiter.connect(context.destination);
 
-      const buffer = await response.arrayBuffer();
+      const data = await response.blob();
 
-      await engine.loadBank('generaluser', 'GeneralUser GS', buffer);
+      await engine.loadBank('generaluser', 'GeneralUser GS', data);
 
       return engine;
     } catch (error) {
@@ -110,11 +126,13 @@ export class AudioEngine {
     }
   }
 
-  private async loadBank(id: string, name: string, buffer: ArrayBuffer): Promise<void> {
+  private async loadBank(id: string, name: string, data: Blob, validated?: ArrayBuffer): Promise<void> {
     const synth = new WorkletSynthesizer(this.context);
-    const size = buffer.byteLength;
+    const size = data.size;
 
     try {
+      // Retain the original immutable Blob for optional isolated monitoring.
+      const buffer = validated ?? await data.arrayBuffer();
       await synth.soundBankManager.addSoundBank(buffer, id);
       await synth.isReady;
 
@@ -159,6 +177,7 @@ export class AudioEngine {
         size,
         presets,
         synth,
+        data,
         pool: new ChannelPool(synth)
       });
     } catch (error) {
@@ -195,7 +214,7 @@ export class AudioEngine {
       if (await soundFontId(buffer) !== file.id)
         throw Error('SoundFont contents do not match the saved library identity.');
 
-      await this.loadBank(file.id, file.name, buffer);
+      await this.loadBank(file.id, file.name, file.data, buffer);
     } finally {
       this.importing = false;
     }
@@ -222,6 +241,130 @@ export class AudioEngine {
     return bank;
   }
 
+  openMonitor(track: Track, report: (status: string) => void): OutputMonitor {
+    this.monitorTarget?.close();
+
+    const original = this.bankFor(track.instrument);
+    const source = this.context.createGain();
+    const tap = monitorOutput(this.context, source);
+    const silent = this.context.createGain();
+
+    // Pull the monitor's real audio through the graph, without adding it to
+    // the audible mix or the WAV recorder's input.
+    silent.gain.value = 0;
+    tap.analyser.connect(silent);
+    silent.connect(this.context.destination);
+
+    let closed = false;
+
+    const target: MonitorTarget = {
+      trackId: track.id,
+      sound: track.sound,
+      fail: error => {
+        if (closed)
+          return;
+
+        report(`Instrument monitor unavailable: ${error instanceof Error ? error.message : String(error)}`);
+        target.close();
+      },
+      close: () => {
+        if (closed)
+          return;
+
+        closed = true;
+
+        if (this.monitorTarget === target)
+          this.monitorTarget = undefined;
+
+        // Destroy the optional render even if a failed worklet refuses a
+        // final channel message. The main synthesizers are untouched.
+        try {
+          target.player?.close();
+        } catch (error) {
+          console.warn('Could not silence the closing instrument monitor.', error);
+        }
+
+        try {
+          target.synth?.destroy();
+        } catch (error) {
+          console.warn('Could not destroy the closing instrument monitor.', error);
+        } finally {
+          tap.close();
+          source.disconnect();
+          silent.disconnect();
+        }
+      }
+    };
+
+    this.monitorTarget = target;
+    report('Preparing selected instrument…');
+
+    void (async () => {
+      const buffer = await original.data.arrayBuffer();
+
+      if (closed || this.closed)
+        return;
+
+      const synth = new WorkletSynthesizer(this.context);
+      target.synth = synth;
+
+      await synth.soundBankManager.addSoundBank(buffer, original.id);
+      await synth.isReady;
+
+      if (closed || this.closed)
+        return;
+
+      const bank: Bank = { ...original, synth, pool: new ChannelPool(synth) };
+
+      synth.connect(source);
+      synth.setSystemParameter('gain', masterGain(this.masterVolume));
+
+      const player = new TrackMonitor(track.id, {
+        now: () => this.context.currentTime,
+        acquire: count => bank.pool.acquire(count),
+        release: (channels, fence) => bank.pool.release(channels, fence),
+        configure: (channel, selected, voice, preview) => this.configure(bank, channel, selected, voice, preview),
+        applySound: (channel, selected, voice, preview) => this.applySound(bank, channel, selected, voice, preview),
+        send: (channel, event, time) => {
+          if (event.on)
+            synth.noteOn(channel, event.key, event.velocity, { time });
+          else
+            synth.noteOff(channel, event.key, { time });
+        },
+        silence: (channel, fence) => this.silenceChannel(bank, channel, fence)
+      }, target.fail);
+
+      target.player = player;
+      player.setSound(target.sound);
+      report('');
+      await player.follow(this.session);
+    })().catch(target.fail);
+
+    return { analyser: tap.analyser, close: target.close };
+  }
+
+  private updateMonitor(action: (target: MonitorTarget) => void) {
+    const target = this.monitorTarget;
+
+    if (!target)
+      return;
+
+    try {
+      action(target);
+    } catch (error) {
+      target.fail(error);
+    }
+  }
+
+  private silenceChannel(bank: Bank, channel: number, fence: number) {
+    bank.synth.midiChannels[channel].setSystemParameter('isMuted', true);
+    bank.synth.controllerChange(channel, 7, 0);
+    bank.synth.controllerChange(channel, 120, 0);
+
+    if (fence > this.context.currentTime)
+      bank.synth.controllerChange(channel, 120, 0, { time: fence });
+  }
+
   get elapsed(): number {
     if (!this.session)
       return 0;
@@ -236,6 +379,8 @@ export class AudioEngine {
 
     for (const bank of this.banks.values())
       bank.synth.setSystemParameter('gain', masterGain(this.masterVolume));
+
+    this.updateMonitor(target => target.synth?.setSystemParameter('gain', masterGain(this.masterVolume)));
   }
 
   private configure(bank: Bank, channel: number, track: Track, voice: number, preview = false) {
@@ -273,6 +418,19 @@ export class AudioEngine {
   }
 
   setTrackSound(trackId: string, sound: SoundSettings) {
+    this.updateMonitor(target => {
+      if (target.trackId !== trackId)
+        return;
+
+      target.sound = sound;
+      target.player?.setSound(sound);
+    });
+
+    if (this.previewBank && this.previewTrack?.id === trackId) {
+      this.previewTrack = { ...this.previewTrack, sound };
+      this.applySound(this.previewBank, 0, this.previewTrack, 0, true);
+    }
+
     const session = this.session;
 
     if (!session)
@@ -290,6 +448,39 @@ export class AudioEngine {
     });
   }
 
+  // Channel zero is reserved for interactive audition, never transport.
+  // Realistic mode uses it for sustained and simultaneous held notes.
+  async openPerformance(track: Track): Promise<PerformanceVoice> {
+    if (this.closed || this.preparing || this.session || this.importing || this.recording)
+      throw Error('Stop playback before opening the instrument.');
+
+    const generation = this.generation;
+    await this.context.resume();
+
+    if (this.closed || generation !== this.generation || this.preparing || this.session || this.importing || this.recording)
+      throw Error('Instrument preparation was interrupted.');
+
+    this.stopPreview();
+    const bank = this.bankFor(track.instrument);
+    this.configure(bank, 0, track, 0, true);
+
+    const voice = heldVoice(
+      () => this.context.currentTime,
+      (key, velocity) => bank.synth.noteOn(0, key, velocity),
+      key => bank.synth.noteOff(0, key),
+      () => {
+        bank.synth.controllerChange(0, 120, 0);
+
+        if (this.performanceVoice === voice)
+          this.performanceVoice = undefined;
+      }
+    );
+
+    this.performanceVoice = voice;
+
+    return voice;
+  }
+
   preview(track: Track, key: number, velocity = 100) {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       return;
@@ -300,17 +491,30 @@ export class AudioEngine {
     this.configure(bank, 0, track, 0, true);
 
     this.previewBank = bank;
+    this.previewTrack = track;
+
+    const monitor = this.monitorTarget?.player;
 
     bank.synth.noteOn(0, key, velocity);
 
     this.previewTimer = window.setTimeout(() => {
       bank.synth.noteOff(0, key);
 
+      this.updateMonitor(target => {
+        if (target.player === monitor)
+          monitor?.releasePreview(key);
+      });
+
       this.previewTimer = undefined;
     }, 350);
+
+    this.updateMonitor(target => target.player?.preview(track, key, velocity));
   }
 
   stopPreview() {
+    this.performanceVoice?.close();
+    this.performanceVoice = undefined;
+
     if (this.previewTimer !== undefined) {
       clearTimeout(this.previewTimer);
 
@@ -319,6 +523,8 @@ export class AudioEngine {
 
     this.previewBank?.synth.controllerChange(0, 120, 0);
     this.previewBank = undefined;
+    this.previewTrack = undefined;
+    this.updateMonitor(target => target.player?.stopPreview());
   }
 
   async play(
@@ -390,6 +596,7 @@ export class AudioEngine {
       };
 
       this.session = session;
+      this.updateMonitor(target => { void target.player?.follow(session); });
       onStart?.(start, region.end - region.start);
 
       session.timer = window.setInterval(() => this.pump(session), SCHEDULER_INTERVAL_MS);
@@ -468,6 +675,8 @@ export class AudioEngine {
 
       click = session.clicks.peek();
     }
+
+    this.updateMonitor(target => target.player?.pump(horizon));
 
     if (!session.window.loop && !next && now >= session.start + session.window.end - session.window.start + session.tailSeconds) {
       this.stop();
@@ -639,6 +848,7 @@ export class AudioEngine {
   stop() {
     this.generation++;
     this.stopPreview();
+    this.updateMonitor(target => { void target.player?.follow(undefined); });
 
     for (const oscillator of this.clickOscillators) {
       oscillator.stop();
@@ -660,12 +870,8 @@ export class AudioEngine {
     // lease, then kill any late arrivals after its final scheduled message.
     const fence = Math.max(now, session.lastSent) + .025;
 
-    for (const { bank, channel } of session.channels) {
-      bank.synth.midiChannels[channel].setSystemParameter('isMuted', true);
-      bank.synth.controllerChange(channel, 7, 0);
-      bank.synth.controllerChange(channel, 120, 0);
-      bank.synth.controllerChange(channel, 120, 0, { time: fence });
-    }
+    for (const { bank, channel } of session.channels)
+      this.silenceChannel(bank, channel, fence);
 
     releaseBankChannels(session.channels, fence + .025);
   }
@@ -677,6 +883,7 @@ export class AudioEngine {
     this.stop();
 
     this.closed = true;
+    this.monitorTarget?.close();
 
     for (const bank of this.banks.values())
       bank.synth.destroy();

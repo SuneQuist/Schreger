@@ -15,8 +15,8 @@
   --control: #292927;
   --control-line: #4a4843;
   --hover: #393835;
-  --primary: #6554bb;
-  --primary-hover: #7462c5;
+  --primary: #26738f;
+  --primary-hover: #23657e;
   --focus: #c3b4ff;
   --toolbar: #1e1e1c;
   --notice-bg: #49362d;
@@ -24,7 +24,7 @@
   --track-bg: #292927;
   --active-line: #a497e7;
   --active-bg: #383344;
-  --engaged: #6554bb;
+  --engaged: #484848;
   --secondary-text: #cfcfcf;
   --lane-line: #413f3a;
   --lane-active: #9987d9;
@@ -59,7 +59,7 @@
   --grid-header: #21211f;
   --grid-header-text: #cfcfcf;
   --note-selected: #c3b5f6;
-  --note-fill: #a494dc;
+  --note-fill: #a8a7a4;
   --note-outline: #e4dcff;
   --note-text: #221b36;
   --selection-fill: #a99be9;
@@ -67,6 +67,8 @@
   --cursor: #efc581;
   --key-dark-text: #f9f9f9;
   --primary-text: #ffffff;
+  --transport-running: #6554bb;
+  --transport-running-hover: #5746a4;
   --engaged-text: #ffffff;
   --menu-bg: #554d39;
   --menu-hover: #665b44;
@@ -256,7 +258,7 @@ svg:focus-visible {
 
 .workspace {
   display: grid;
-  grid-template-columns: 220px minmax(0,1fr) 236px;
+  grid-template-columns: 220px minmax(0,1fr);
   min-height: 0;
   flex: 1;
 }
@@ -518,10 +520,14 @@ svg:focus-visible {
   gap: 4px;
 }
 
-.editor-tools select,
 .editor-tools input,
 .editor-tools button {
-  padding: 4px 5px !important;
+  padding: 4px 7px;
+}
+
+.editor-tools select {
+  padding: 4px 26px 4px 8px;
+  min-width: 64px;
 }
 
 .layout-name {
@@ -673,7 +679,7 @@ footer {
 
 @media (max-width:1050px) {
   .workspace {
-    grid-template-columns: 180px minmax(0,1fr) 200px;
+    grid-template-columns: 180px minmax(0,1fr);
   }
 
   .tracks,
@@ -995,8 +1001,8 @@ summary {
   --control: #eeebe5;
   --control-line: #c9c3b9;
   --hover: #e2ddd4;
-  --primary: #6554bb;
-  --primary-hover: #5543a6;
+  --primary: #26738f;
+  --primary-hover: #23657e;
   --focus: #6554bb;
   --toolbar: #f4f2ee;
   --notice-bg: #f8e6d8;
@@ -1004,7 +1010,7 @@ summary {
   --track-bg: #efede8;
   --active-line: #7865c3;
   --active-bg: #e9e3f7;
-  --engaged: #6554bb;
+  --engaged: #4a4741;
   --secondary-text: #625e56;
   --lane-line: #d5d0c7;
   --lane-active: #6554bb;
@@ -1039,7 +1045,7 @@ summary {
   --grid-header: #e9e5df;
   --grid-header-text: #554f46;
   --note-selected: #c6b7f1;
-  --note-fill: #ac9bdf;
+  --note-fill: #bdbab4;
   --note-outline: #6554bb;
   --note-text: #221b36;
   --selection-fill: #a99be9;
@@ -1047,6 +1053,8 @@ summary {
   --cursor: #925811;
   --key-dark-text: #f4f1eb;
   --primary-text: #ffffff;
+  --transport-running: #6554bb;
+  --transport-running-hover: #5746a4;
   --engaged-text: #ffffff;
   --menu-bg: #e8deca;
   --menu-hover: #dfd2b7;
@@ -1068,8 +1076,8 @@ summary {
     --control: #eeebe5;
     --control-line: #c9c3b9;
     --hover: #e2ddd4;
-    --primary: #6554bb;
-    --primary-hover: #5543a6;
+    --primary: #26738f;
+    --primary-hover: #23657e;
     --focus: #6554bb;
     --toolbar: #f4f2ee;
     --notice-bg: #f8e6d8;
@@ -1077,7 +1085,7 @@ summary {
     --track-bg: #efede8;
     --active-line: #7865c3;
     --active-bg: #e9e3f7;
-    --engaged: #6554bb;
+    --engaged: #4a4741;
     --secondary-text: #625e56;
     --lane-line: #d5d0c7;
     --lane-active: #6554bb;
@@ -1112,7 +1120,7 @@ summary {
     --grid-header: #e9e5df;
     --grid-header-text: #554f46;
     --note-selected: #c6b7f1;
-    --note-fill: #ac9bdf;
+    --note-fill: #bdbab4;
     --note-outline: #6554bb;
     --note-text: #221b36;
     --selection-fill: #a99be9;
@@ -1120,6 +1128,8 @@ summary {
     --cursor: #925811;
     --key-dark-text: #f4f1eb;
     --primary-text: #ffffff;
+    --transport-running: #6554bb;
+    --transport-running-hover: #5746a4;
     --engaged-text: #ffffff;
     --menu-bg: #e8deca;
     --menu-hover: #dfd2b7;
@@ -1132,7 +1142,7 @@ summary {
 
 /* View settings stay outside the musical project and undo history. */
 .workspace {
-  grid-template-columns: min(var(--tracks-width, 220px), 27vw) 6px minmax(0, 1fr) 6px min(var(--sound-width, 236px), 27vw);
+  grid-template-columns: min(var(--tracks-width, 220px), 27vw) 6px minmax(0, 1fr);
 }
 
 button.panel-resize {
@@ -1894,7 +1904,7 @@ button.tempo-marker {
   margin-left: 4px;
 }
 
-/* Gold is reserved for expandable controls, purple for active actions. */
+/* Gold identifies expandable controls; purple is reserved for musical selection. */
 details[name="toolbar-menu"] > summary,
 .library-panel > summary,
 .instrument-layout {
@@ -2112,20 +2122,14 @@ select:not([multiple]):not([size]) {
    application controls without reserving permanent space in the workspace. */
 .compact-control,
 .compact-label,
-.compact-panel-controls,
-.compact-note-settings {
+.compact-panel-controls {
   display: none;
 }
 
-/* Keep default velocity in Note settings; selection velocity lives in Actions. */
-.grid-tools .compact-note-settings {
-  display: inline-flex;
-  order: 5;
-  margin-left: auto;
-}
-
-.grid-tools:not(.compact-open) > .note-default {
-  display: none;
+/* Default velocity is visible in the desktop grid toolbar. */
+.grid-tools > .note-default input {
+  width: 66px;
+  min-width: 66px;
 }
 
 .transport-settings {
@@ -2665,4 +2669,68 @@ select:not([multiple]):not([size]) {
   dialog.command-reference :is(p, button, dd) {
     font-size: 15px;
   }
+}
+
+/* Hardware-inspired controls without obscuring text or reserving a new accent. */
+button:not(.quiet) {
+  box-shadow: inset 0 1px 0 #ffffff08;
+}
+
+button:not(:disabled):active {
+  box-shadow: inset 0 2px 3px #0003;
+}
+
+button[aria-pressed="true"].engaged {
+  box-shadow: inset 0 1px 3px #0004, inset 0 -2px 0 #ffffff35;
+}
+
+/* The fractional note values must never be covered by the native chevron. */
+.editor-tools select:not([multiple]):not([size]) {
+  min-width: 66px;
+  padding: 4px 28px 4px 8px;
+  background-position: right 8px center;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #72716e #252525;
+}
+
+:root[data-theme="light"] * {
+  scrollbar-color: #a39d92 #e5e1da;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] * { scrollbar-color: #a39d92 #e5e1da; }
+}
+
+@media (pointer: coarse) {
+  .grid-scroll, .arrangement-viewport, .score-scroll { scrollbar-width: auto; }
+}
+
+/* Blue identifies primary transport and active workspace controls. Purple
+   remains the selection color and the running transport indication. */
+.workspace-switch > button[aria-pressed="true"],
+.editor-mode-switch > button[aria-pressed="true"],
+.mobile-header .mobile-workspace-switch > button[aria-pressed="true"],
+.mobile-header .mobile-pan[aria-pressed="true"],
+.desktop-transport-control[aria-pressed="true"] {
+  background: var(--primary) !important;
+  border-color: var(--primary) !important;
+  color: var(--primary-text) !important;
+}
+
+button.primary.transport-running,
+.mobile-header .mobile-icon.primary.transport-running {
+  background: var(--transport-running);
+  border-color: var(--transport-running);
+  color: var(--primary-text);
+}
+
+button.primary.transport-running:hover:not(:disabled) {
+  background: var(--transport-running-hover);
+}
+
+.transport-play {
+  min-width: 95px;
 }

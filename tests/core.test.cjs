@@ -131,7 +131,7 @@ test('mute and solo resolve before planning', () => {
   assert.equal(buildPlan(project).lanes[0].track.id, project.tracks[0].id);
 });
 test('editor mapping preserves pitch and string without note duplication', () => {
-  const guitar = gm(24, 'Guitar');
+  const guitar = { ...gm(24, 'Guitar'), layout: 'tablature' };
   const rows = rowsFor(guitar, []);
   const mapping = noteOnRow(rows[1], 5);
 
@@ -141,7 +141,7 @@ test('editor mapping preserves pitch and string without note duplication', () =>
 
   assert.equal(rowForNote(rows, note), 1);
   assert.equal(rowForNote(rows, makeNote(64, 0, PPQ)), 0);
-  assert.equal(layoutFor(gm(40, 'Violin')), 'strings');
+  assert.equal(layoutFor(gm(40, 'Violin')), 'keyboard');
   assert.ok(rowsFor(gm(0, 'Kit', true), []).some(row => row.key === 36 && row.label.includes('Kick')));
   assert.notEqual(patchId(gm(0, 'Piano')), patchId(gm(0, 'Kit', true)));
 });
@@ -406,7 +406,7 @@ function soundFontFixture() {
 }
 
 test('captured pattern preserves relative timing, duration and notation', () => {
-  const instrument = gm(24, 'Guitar');
+  const instrument = { ...gm(24, 'Guitar'), layout: 'tablature' };
   const first = { ...makeNote(64, PPQ, PPQ), fingering: { string: 0 }, notation: { spelling: 'E4' } };
   const second = makeNote(67, PPQ * 3, PPQ / 2, 73);
   const notes = [first, second];
@@ -436,7 +436,7 @@ test('pattern insertion rejects out-of-range placement and incompatible percussi
 });
 
 test('pattern insertion clears incompatible fingering without changing pitch', () => {
-  const guitar = gm(24, 'Guitar');
+  const guitar = { ...gm(24, 'Guitar'), layout: 'tablature' };
   const note = { ...makeNote(64, 0, PPQ), fingering: { string: 0 } };
   const pattern = capturePattern([note], 'Guitar', guitar);
   const [inserted] = insertPattern(pattern, 0, PPQ * 4, gm(0, 'Piano'));
@@ -515,7 +515,7 @@ test('same MIDI address in different SoundFonts has distinct stable identity', (
 test('imported presets use a generic layout until explicitly configured', () => {
   const patch = { ...gm(0, 'Bass'), bankId: 'a'.repeat(64) };
 
-  assert.equal(layoutFor(patch), 'melodic');
+  assert.equal(layoutFor(patch), 'keyboard');
 
   const customPatch = { ...patch, layout: 'tablature', tuning: [43, 38, 33, 28] };
   const rows = rowsFor(customPatch, []);
@@ -739,7 +739,7 @@ test('copies cannot overlap each other even if the source pattern contained over
 });
 
 test('string collisions depend on the displayed string rather than only the MIDI pitch', () => {
-  const instrument = gm(24, 'Guitar');
+  const instrument = { ...gm(24, 'Guitar'), layout: 'tablature' };
   const existing = { ...makeNote(64, 0, 960), fingering: { string: 0 } };
   const copies = [
     { ...makeNote(67, 0, 480), fingering: { string: 0 } },
@@ -1279,7 +1279,7 @@ test('rectangle selection includes intersecting note lengths and is independent 
 });
 
 test('rectangle selection uses displayed guitar strings rather than pitch', () => {
-  const instrument = gm(24, 'Guitar');
+  const instrument = { ...gm(24, 'Guitar'), layout: 'tablature' };
   const firstString = { ...makeNote(64, 240, 240), fingering: { string: 0 } };
   const secondString = { ...makeNote(64, 240, 240), fingering: { string: 1 } };
   const notes = [firstString, secondString];

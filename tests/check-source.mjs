@@ -80,7 +80,20 @@ const requiredFiles = [
   'src/ui/theory.ts',
   'src/ui/touch-gestures.ts',
   'tests/theory.test.cjs',
-  'tests/gestures.test.cjs'
+  'tests/gestures.test.cjs',
+  'src/components/Soundboard.svelte',
+  'src/components/SoundKnob.svelte',
+  'src/components/SoundAnalyzer.svelte',
+  'src/audio/monitor.ts',
+  'src/audio/track-monitor.ts',
+  'src/ui/knob.ts',
+  'public/textures/soundboard-wood.webp',
+  'tests/soundboard.test.cjs',
+  'src/core/performance.ts',
+  'src/audio/performance.ts',
+  'src/editors/InstrumentSurface.svelte',
+  'src/editors/PerformanceEditor.svelte',
+  'tests/performance.test.cjs'
 ];
 
 function collectSourceFiles(directory) {

@@ -3,7 +3,7 @@
   import { PPQ, clamp, makeNote, patchId, type Note, type Track } from '../core/project';
   import { layoutFor, noteName, noteOnRow, rowForNote, rowsFor } from '../core/instruments';
   import {
-    notesInRectangle, resizeSelectedNotes, resolveNoteEdits,
+    moveSelectedNotes, notesInRectangle, resizeSelectedNotes, resolveNoteEdits,
     resolveSelectedNoteEdits, toggleNote
   } from '../core/composition';
   import { findNoteHit, noteGrips, type NoteHit, type NoteTarget } from '../core/note-geometry';
@@ -83,8 +83,6 @@
   let LABEL_WIDTH = $derived(gridLabelWidth(layout, compact, coarsePointer));
   let width = $derived(LABEL_WIDTH + totalTicks * pixelsPerTick);
   let height = $derived(HEADER_HEIGHT + rows.length * rowHeight);
-
-  let compactToolsOpen = $state(false);
 
   let touchSelection: string[] | null = null;
   let touchSeek: { pointer: number; tick: number } | null = null;
@@ -591,13 +589,10 @@
     }
 
     if (activeGesture.members.length > 1) {
-      const members = activeGesture.members;
-      const earliest = Math.min(...members.map(member => member.start));
-      const latest = Math.max(...members.map(member => member.start + member.duration));
-      const offset = clamp(delta, -earliest, totalTicks - latest);
+      const rowIndex = clamp(Math.floor((y - HEADER_HEIGHT) / rowHeight), 0, rows.length - 1);
+      const rowDelta = rowIndex - activeGesture.row;
 
-      // Horizontal group movement preserves each note's pitch and string.
-      drafts = offset ? members.map(member => ({ ...member, start: member.start + offset })) : [...members];
+      drafts = moveSelectedNotes(activeGesture.members, rows, delta, rowDelta, totalTicks);
 
       return;
     }
@@ -822,9 +817,7 @@
 </script>
 
 {#if !compact}
-<div class="editor-tools grid-tools" class:compact-open={compactToolsOpen}>
-  <button class="compact-note-settings" class:engaged={compactToolsOpen} aria-expanded={compactToolsOpen}
-    aria-label="Note settings" title="Note settings" onclick={() => compactToolsOpen = !compactToolsOpen}>•••</button>
+<div class="editor-tools grid-tools">
   <span class="layout-name">
     {layout === 'strings'
       ? 'Bowed strings'

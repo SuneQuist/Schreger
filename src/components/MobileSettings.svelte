@@ -17,7 +17,7 @@
     { id: 'project', title: 'Project', description: 'Open, save, import and export' },
     { id: 'arrangement', title: 'Arrangement', description: 'Tempo, meter and song duration' },
     { id: 'instrument', title: 'Instrument', description: 'Instrument, notation and editing' },
-    { id: 'sound', title: 'Sound', description: 'Volume, effects and repetition' },
+    { id: 'sound', title: 'Soundboard', description: 'Sound shaping and live frequency analysis' },
     { id: 'application', title: 'Application', description: 'Appearance, recovery and offline' }
   ];
 

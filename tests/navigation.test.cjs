@@ -155,7 +155,10 @@ test('master amplification uses the preferred 2.8 multiplier for every volume le
 test('both bank initialization and live master changes use the same gain function', () => {
   const engine = readFileSync(path.join(root, 'src/audio/engine.ts'), 'utf8');
 
-  assert.equal(engine.match(/setSystemParameter\('gain', masterGain\(this\.masterVolume\)\)/g)?.length, 2);
+  assert.match(engine, /private async loadBank[^]*?synth\.setSystemParameter\('gain', masterGain\(this\.masterVolume\)\)/);
+  assert.match(engine, /openMonitor\([^]*?synth\.setSystemParameter\('gain', masterGain\(this\.masterVolume\)\)/);
+  assert.match(engine, /setMaster\(volume: number\)[^]*?bank\.synth\.setSystemParameter\('gain', masterGain\(this\.masterVolume\)\)/);
+  assert.match(engine, /target\.synth\?\.setSystemParameter\('gain', masterGain\(this\.masterVolume\)\)/);
 });
 
 test('grid chrome has independent sticky panes and never translates the note SVG', () => {

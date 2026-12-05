@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { layoutFor, noteName, tuning } from '../core/instruments';
+  import { instrumentFamily, noteName, tuning } from '../core/instruments';
   import { PPQ, type Patch } from '../core/project';
   import {
     CHORD_QUALITIES, PITCH_CLASSES, PROGRESSIONS, chordName, generateBeat,
@@ -38,7 +38,7 @@
   let octave = $state(untrack(() => harmonyOctave(instrument)));
   let style = $state<HarmonyStyle>(untrack(() => harmonyStyles(instrument)[0] ?? 'arpeggio'));
   let styles = $derived(harmonyStyles(instrument));
-  let layout = $derived(layoutFor(instrument));
+  let layout = $derived(instrumentFamily(instrument));
   let measureTicks = $derived(PPQ * 4 * meter[0] / meter[1]);
   let length = $state('bar');
   let step = $state(PPQ / 2);

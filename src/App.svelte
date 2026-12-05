@@ -36,8 +36,10 @@
   } from './core/project';
   import { loadLocal, saveLocal, downloadProject } from './storage/projects';
   import GridEditor from './editors/GridEditor.svelte';
+  import PerformanceEditor from './editors/PerformanceEditor.svelte';
+  import type { Take } from './core/performance';
   import ScoreEditor from './editors/score/ScoreEditor.svelte';
-  import SoundPanel from './components/SoundPanel.svelte';
+  import Soundboard from './components/Soundboard.svelte';
   import ArrangementEditor from './components/ArrangementEditor.svelte';
   import { reconcileSections, TRACK_DRAG_TYPE } from './core/arrangement';
   import { barsForDuration, fitArrangement, formatDuration, parseDuration, trackEditorBars } from './core/duration';
@@ -151,6 +153,9 @@
   let commandReferenceOpen = $state(false);
   let theoryOpen = $state(false);
   let noteActionsOpen = $state(false);
+  let soundboardOpen = $state(false);
+  let performanceOpen = $state(false);
+  let performanceMarker = $state(0);
   let fileDragActive = $state(false);
   let droppedScore = $state.raw<File[] | null>(null);
 
@@ -165,7 +170,7 @@
 
   let presets = $derived(banks.flatMap(bank => bank.presets));
   let instrumentOptions = $derived(catalogOptions(banks));
-  let engine: AudioEngine | undefined;
+  let engine = $state.raw<AudioEngine | undefined>(undefined);
 
   let ready = $state(false);
   let loading = $state(false);
@@ -1121,10 +1126,9 @@
       ...track,
       instrument: {
         ...track.instrument,
-        layout: layout ? layout as EditorLayout : undefined,
-        tuning: undefined
-      },
-      notes: track.notes.map(note => ({ ...note, fingering: undefined }))
+        layout: layout ? layout as EditorLayout : undefined
+      }
+      // Changing the view does not change the recorded pitches or fingering.
     }));
   }
 
@@ -1269,7 +1273,7 @@
   }
 
   function receiveDroppedScore(files: File[]) {
-    if (commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen) {
+    if (commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen) {
       error = 'Close the current dialog before importing a score.';
       return;
     }
@@ -1293,14 +1297,14 @@
   }
 
   onMount(() => attachFileDrop(window, {
-    canDrop: () => !busy && !catalogLoading && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen,
+    canDrop: () => !busy && !catalogLoading && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !soundboardOpen && !performanceOpen,
     onActive: active => fileDragActive = active,
     onFiles: receiveDroppedScore
   }));
 
   // A focused section, note control or toolbar button must not consume Space.
   onMount(() => attachTransportKeys(window, {
-    isBlocked: () => scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen ||
+    isBlocked: () => scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen ||
       Boolean(document.querySelector('dialog[open]')),
     onToggle: () => {
       if (playing) {
@@ -1313,7 +1317,7 @@
   }));
 
   function keyboard(event: KeyboardEvent) {
-    if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen)
+    if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen)
       return;
 
     const target = event.target instanceof Element ? event.target : null;
@@ -1321,6 +1325,15 @@
 
     if (editingText)
       return;
+
+    if (workspaceView === 'editor' && !busy && selectedNotes.length &&
+      !event.ctrlKey && !event.metaKey && !event.altKey &&
+      (event.key === 'Delete' || event.key === 'Backspace')) {
+      event.preventDefault();
+      deleteSelection();
+
+      return;
+    }
 
     if (!(event.ctrlKey || event.metaKey))
       return;
@@ -1363,6 +1376,72 @@
       else
         undo();
     }
+  }
+
+  function openPerformance() {
+    if (busy || catalogLoading)
+      return;
+
+    closeMobileSettings();
+    switchWorkspace('editor');
+    performanceMarker = Math.round(positionTick);
+    performanceOpen = true;
+  }
+
+  function keepPerformance(take: Take, marker: number): boolean {
+    if (busy || !take.notes.length)
+      return false;
+
+    const copies = take.notes.map(note => ({ ...note, start: marker + note.start }));
+    const maximum = MAX_PROJECT_BARS * barTicks(project);
+
+    if (copies.some(note => note.start < 0 || note.start + note.duration > maximum))
+      return false;
+
+    // Preserve intentionally short played notes; only collision-created tiny
+    // fragments are subject to the existing minimum-paste-duration rule.
+    const placement = placeCopies(selected.notes, copies, selected.instrument, undefined, true);
+
+    if (!placement.inserted.length)
+      return false;
+
+    const previous = project;
+    commitPlacement(placement);
+
+    if (previous === project)
+      return false;
+
+    editorMode = 'simplified';
+    positionTick = marker;
+
+    return true;
+  }
+
+  function openSoundboard() {
+    closeMobileSettings();
+    soundboardOpen = true;
+  }
+
+  function closeSoundboard() {
+    // Restore the committed settings if a knob gesture was interrupted.
+    engine?.setTrackSound(selected.id, selected.sound);
+    soundboardOpen = false;
+  }
+
+  function auditionSound() {
+    const key = selectedNotes[0]?.key ?? selected.notes[0]?.key ??
+      (selected.instrument.isDrum ? 38 : 60);
+
+    preview(key, 100);
+  }
+
+  function navigateMobileSettings(category: SettingsCategory | null) {
+    if (category === 'sound') {
+      openSoundboard();
+      return;
+    }
+
+    mobileCategory = category;
   }
 
   function showMobileSettings(category: SettingsCategory | null = null) {
@@ -1580,7 +1659,7 @@
     <select id="track-layout" class="instrument-layout" disabled={busy || selected.instrument.isDrum}
       value={selected.instrument.layout ?? ''}
       onchange={(event) => setLayout(event.currentTarget.value)}>
-      <option value="">Auto ({selectedLayout})</option>
+      <option value="">Auto ({selected.instrument.isDrum ? 'percussion' : 'keyboard'})</option>
       <option value="keyboard">Keyboard</option>
       <option value="tablature">Tablature</option>
       <option value="strings">Bowed strings</option>
@@ -1701,7 +1780,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v0.19.2">Schreger</div>
+      <div class="brand" title="Schreger · v0.21">Schreger</div>
 
       <input
         class="project-name"
@@ -1766,22 +1845,29 @@
           {loading ? 'Initializing audio…' : 'Enable audio'}
         </button>
       {:else}
-        <button class="primary transport-play" disabled={transportLocked} onclick={() => playing ? pause() : void play()} aria-label={playing ? 'Pause' : 'Play'}>
+        <button class="primary transport-play" class:transport-running={playing} disabled={transportLocked} onclick={() => playing ? pause() : void play()} aria-label={playing ? 'Pause' : 'Play'}>
           <span class="desktop-label">{playing ? 'Ⅱ Pause' : positionTick > 0 && positionTick < totalTicks ? '▶ Resume' : '▶ Play'}</span>
           <span class="compact-label" aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span>
         </button>
         <button disabled={exporting} onclick={stop} title="Stop and return to start (Ctrl+Space)" aria-label="Stop"><span class="desktop-label">■ Stop</span><span class="compact-label" aria-hidden="true">■</span></button>
       {/if}
 
-      <button class="desktop-transport-control" class:engaged={loop} aria-pressed={loop} disabled={busy}
-        onclick={() => loop = !loop} title="Loop the selected region">Loop</button>
+      {#if workspaceView === 'arrangement'}
+        <button class="desktop-transport-control" class:engaged={loop} aria-pressed={loop} disabled={busy}
+          onclick={() => loop = !loop} title="Loop the selected region">Loop</button>
+      {/if}
 
       <span class="clock">
         {Math.floor(elapsed / 60).toString().padStart(2, '0')}:{Math.floor(elapsed % 60).toString().padStart(2, '0')}.{Math.floor(elapsed % 1 * 10)}
       </span>
 
       <div class="transport-settings">
-        {@render transportFields(workspaceView)}
+        {#if workspaceView === 'arrangement'}
+          {@render transportFields('arrangement')}
+          <button aria-haspopup="dialog" onclick={openSoundboard}>Soundboard</button>
+        {:else}
+          {@render durationFields('editor')}
+        {/if}
       </div>
 
       <nav class="workspace-switch" aria-label="Workspace view">
@@ -1795,7 +1881,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v0.19.2">Schreger</div>
+          <div class="brand" title="Schreger · v0.21">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -1826,7 +1912,7 @@
             <button class="mobile-icon mobile-rewind" disabled={transportLocked} aria-label="Return to beginning" title="Return to beginning" onclick={rewind}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M5 5h3v14H5zM19 5 9 12l10 7z" /></svg>
             </button>
-            <button class="mobile-icon primary" disabled={transportLocked || catalogLoading} aria-label={playing ? 'Pause' : ready ? 'Play' : 'Enable audio and play'} title={playing ? 'Pause' : 'Play'} onclick={() => void toggleMobilePlayback()}>
+            <button class="mobile-icon primary" class:transport-running={playing} disabled={transportLocked || catalogLoading} aria-label={playing ? 'Pause' : ready ? 'Play' : 'Enable audio and play'} title={playing ? 'Pause' : 'Play'} onclick={() => void toggleMobilePlayback()}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
                 {#if playing}<path d="M6 5h4v14H6zm8 0h4v14h-4z" />{:else}<path d="M8 4 20 12 8 20z" />{/if}
               </svg>
@@ -1835,7 +1921,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
             </button>
           </div>
-          <div class="mobile-button-group segmented-controls" role="group" aria-label="Workspace view">
+          <div class="mobile-button-group segmented-controls mobile-workspace-switch" role="group" aria-label="Workspace view">
             <button class="mobile-icon" class:engaged={workspaceView === 'arrangement'} aria-pressed={workspaceView === 'arrangement'} aria-label="Arrangement" title="Arrangement" onclick={() => switchWorkspace('arrangement')}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="3" y="4" width="12" height="3" rx="1" /><rect x="7" y="10" width="14" height="3" rx="1" /><rect x="3" y="16" width="10" height="3" rx="1" /></svg>
             </button>
@@ -1893,8 +1979,7 @@
 
 
   <div class="workspace"
-    style:--tracks-width={`${preferences.tracksWidth}px`}
-    style:--sound-width={`${preferences.soundWidth}px`}>
+    style:--tracks-width={`${preferences.tracksWidth}px`}>
 
     {#if !compact}
     <aside class="tracks">
@@ -1980,10 +2065,12 @@
         {#if !compact}
         <div class="editor-heading">
           {@render trackFields()}
+          <button class="instrument-soundboard" aria-haspopup="dialog" onclick={openSoundboard}>Soundboard</button>
 
           <div class="segmented-controls editor-mode-switch" role="group" aria-label="Instrument editor mode">
             <button class:engaged={editorMode === 'simplified'} aria-pressed={editorMode === 'simplified'}
-              onclick={() => editorMode = 'simplified'}>Simplified</button>
+              onclick={() => editorMode = 'simplified'}>{selectedLayout === 'percussion' ? 'Drums' : selectedLayout === 'keyboard' ? 'Keyboard' : 'Editor'}</button>
+            <button disabled={busy || catalogLoading} aria-haspopup="dialog" onclick={openPerformance}>Realistic</button>
             <button class:engaged={editorMode === 'score'} aria-pressed={editorMode === 'score'}
               onclick={() => editorMode = 'score'}>Scoresheet</button>
           </div>
@@ -2065,20 +2152,7 @@
       {/if}
     </main>
 
-    {#if !compact}
-    <PanelResize label="Sound panel" width={preferences.soundWidth} reverse
-      onResize={(soundWidth) => changePreferences({ ...preferences, soundWidth })} />
 
-    <aside class="sound">
-      <SoundPanel
-        settings={selected.sound}
-        disabled={transportLocked}
-        repetitionDisabled={busy}
-        onPreview={(sound) => engine?.setTrackSound(selected.id, sound)}
-        onChange={changeSound}
-      />
-    </aside>
-    {/if}
   </div>
 
   {#if !compact}
@@ -2115,7 +2189,7 @@
   {/if}
 </div>
 
-{#if fileDragActive && !scoreImportOpen && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !busy && !catalogLoading}
+{#if fileDragActive && !scoreImportOpen && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !soundboardOpen && !performanceOpen && !busy && !catalogLoading}
   <div class="workspace-file-drop" aria-hidden="true">
     <div>
       <strong>Drop a score to import</strong>
@@ -2162,7 +2236,7 @@
 {/if}
 
 {#if compact && mobileSettingsOpen}
-  <MobileSettings category={mobileCategory} onCategory={(category) => mobileCategory = category}
+  <MobileSettings category={mobileCategory} onCategory={navigateMobileSettings}
     onClose={closeMobileSettings} notice={error || storageError}>
     {#if mobileCategory === 'project'}
       <label>Project name
@@ -2185,10 +2259,11 @@
       {@render durationFields('editor')}
       <label>Editor
         <select value={editorMode} onchange={(event) => editorMode = event.currentTarget.value === 'score' ? 'score' : 'simplified'}>
-          <option value="simplified">Simplified</option>
+          <option value="simplified">{selectedLayout === 'percussion' ? 'Drums' : selectedLayout === 'keyboard' ? 'Keyboard' : 'Editor'}</option>
           <option value="score">Scoresheet</option>
         </select>
       </label>
+      <button disabled={busy || catalogLoading} onclick={openPerformance}>Realistic · Play and record</button>
       {#if editorMode === 'simplified'}
         <label>Snap
           <select bind:value={gridStep} disabled={busy}>
@@ -2258,12 +2333,28 @@
       <button disabled={busy} onclick={() => { closeMobileSettings(); if (workspaceView !== 'editor') switchWorkspace('editor'); showNoteActions(); }}>Note actions</button>
       <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading} onImport={importBank} onRemove={removeBank} />
     {:else if mobileCategory === 'sound'}
-      <small>{selected.name}</small>
-      <SoundPanel settings={selected.sound} disabled={transportLocked} repetitionDisabled={busy}
-        onPreview={(sound) => engine?.setTrackSound(selected.id, sound)} onChange={changeSound} />
+      <button onclick={openSoundboard}>Open Soundboard</button>
     {:else if mobileCategory === 'application'}
       {@render applicationSettings()}
       <button onclick={showCommands}>Commands and shortcuts</button>
     {/if}
   </MobileSettings>
+{/if}
+
+{#if soundboardOpen}
+  <Soundboard name={selected.name} trackId={selected.id} track={selected} settings={selected.sound}
+    engine={ready ? engine : undefined} {playing} disabled={transportLocked} repetitionDisabled={busy}
+    canEnable={!transportLocked && !catalogLoading} notice={error || storageError}
+    onEnable={() => void initialize()} onAudition={auditionSound}
+    onPlay={() => playing ? pause() : void play()} onStop={stop}
+    onPreview={(sound) => engine?.setTrackSound(selected.id, sound)}
+    onChange={changeSound} onClose={closeSoundboard} />
+{/if}
+
+
+{#if performanceOpen}
+  <PerformanceEditor {project} track={selected} marker={performanceMarker}
+    engine={ready ? engine : undefined} canEnable={!transportLocked && !catalogLoading}
+    notice={error || storageError} onEnable={initialize} onKeep={keepPerformance}
+    onClose={() => performanceOpen = false} />
 {/if}

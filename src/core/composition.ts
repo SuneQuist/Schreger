@@ -1,5 +1,5 @@
 import { clamp, PPQ, uid, type Note, type Pattern, type Patch } from './project';
-import { layoutFor, rowForNote, rowsFor, tuning } from './instruments';
+import { instrumentFamily, layoutFor, noteOnRow, rowForNote, rowsFor, tuning, type Row } from './instruments';
 
 // A pattern is a reusable snapshot, not another playback track. Its notes
 // start at zero and receive fresh identities whenever they are inserted.
@@ -42,7 +42,8 @@ export function insertPattern(
     throw Error('The pattern would extend beyond the arrangement. Add more bars first.');
 
   const layout = layoutFor(instrument);
-  const strings = layout === 'tablature' || layout === 'strings' ? tuning(instrument) : [];
+  const family = instrumentFamily(instrument);
+  const strings = [layout, family].some(kind => kind === 'tablature' || kind === 'strings') ? tuning(instrument) : [];
 
   return pattern.notes.filter(note => start + note.start < totalTicks).map(note => {
     const inserted = structuredClone(note);
@@ -207,7 +208,8 @@ export function placeCopies(
   existing: readonly Note[],
   copies: readonly Note[],
   instrument: Patch,
-  minimumDuration = MIN_COPY_TICKS
+  minimumDuration = MIN_COPY_TICKS,
+  preserveShortOriginal = false
 ): CopyPlacement {
   const laneFor = laneResolver(instrument);
   const blocked = occupiedIntervals(existing, laneFor);
@@ -229,7 +231,9 @@ export function placeCopies(
       ? trimAgainst({ ...copy, start, duration: end - start }, blocked.get(lane) ?? [])
       : null;
 
-    if (!candidate || candidate.duration < minimumDuration) {
+    const unchanged = candidate && candidate.start === copy.start && candidate.duration === copy.duration;
+
+    if (!candidate || (candidate.duration < minimumDuration && !(preserveShortOriginal && unchanged))) {
       skippedCopies++;
 
       continue;
@@ -425,6 +429,63 @@ export function resizeSelectedNotes(
     ? { ...note, start: note.start + offset, duration: note.duration - offset }
     : { ...note, duration: note.duration + offset }
   );
+}
+
+// Translate the entire selection, preserving time offsets and row intervals.
+// A single common bound prevents a chord from collapsing against a grid edge.
+export function moveSelectedNotes(
+  notes: readonly Note[],
+  rows: Row[],
+  tickDelta: number,
+  rowDelta: number,
+  totalTicks: number
+): Note[] {
+  if (!notes.length)
+    return [];
+
+  const earliest = Math.min(...notes.map(note => note.start));
+  const latest = Math.max(...notes.map(note => note.start + note.duration));
+  const timeOffset = clamp(Math.round(tickDelta), -earliest, Math.max(0, totalTicks - latest));
+  const positions = notes.map(note => rowForNote(rows, note));
+  const lastPlayable = rows.length - 1 - (rows.at(-1)?.key === -1 ? 1 : 0);
+  let rowOffset = 0;
+
+  if (positions.every(index => index >= 0 && index <= lastPlayable)) {
+    rowOffset = clamp(Math.round(rowDelta), -Math.min(...positions), lastPlayable - Math.max(...positions));
+
+    // String positions keep their fret/offset. If a target would exceed MIDI
+    // range, do not move any of the group vertically.
+    const valid = notes.every((note, index) => {
+      const originalRow = rows[positions[index]];
+      const offset = originalRow.string === undefined ? 0 : note.key - originalRow.key;
+
+      return noteOnRow(rows[positions[index] + rowOffset], offset) !== null;
+    });
+
+    if (!valid)
+      rowOffset = 0;
+  }
+
+  return notes.map((note, index) => {
+    if (!rowOffset)
+      return timeOffset ? { ...note, start: note.start + timeOffset } : note;
+
+    const originalRow = rows[positions[index]];
+    const offset = originalRow.string === undefined ? 0 : note.key - originalRow.key;
+    const mapped = noteOnRow(rows[positions[index] + rowOffset], offset);
+
+    if (!mapped)
+      return note;
+
+    return {
+      ...note,
+      ...mapped,
+      start: note.start + timeOffset,
+      notation: mapped.key !== note.key && note.notation
+        ? { ...note.notation, spelling: undefined }
+        : note.notation
+    };
+  });
 }
 
 export interface GridPoint {

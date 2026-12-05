@@ -20,7 +20,7 @@ test('instrument symbols follow the instrument layout and keep custom presets di
 
   assert.deepEqual(glyphs, ['k', 'n', 'X', 'P', 'e', 'q']);
   assert.equal(new Set(glyphs).size, 6);
-  assert.equal(instrumentGlyph({ ...keyboard, layout: 'mallet' }), 'q');
+  assert.equal(instrumentGlyph({ ...keyboard, layout: 'mallet' }), 'k');
   assert.equal(instrumentGlyph({ ...keyboard, bankId: 'custom' }), 'e');
   assert.equal(instrumentGlyph({ ...drums, layout: 'keyboard' }), 'n');
 });

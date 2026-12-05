@@ -58,6 +58,11 @@
     "../src/audio/gain.ts",
     "../src/core/harmony.ts",
     "../src/ui/theory.ts",
-    "../src/ui/touch-gestures.ts"
+    "../src/ui/touch-gestures.ts",
+    "../src/audio/monitor.ts",
+    "../src/ui/knob.ts",
+    "../src/audio/track-monitor.ts",
+    "../src/core/performance.ts",
+    "../src/audio/performance.ts"
   ]
 }

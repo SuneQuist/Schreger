@@ -79,7 +79,7 @@ test('guitar chord assigns distinct strings, required pitch classes and a limite
   assert.equal(new Set(notes.map(note => note.fingering.string)).size, 3);
   assert.ok(frets.every(fret => fret >= 0 && fret <= 24));
   assert.ok(Math.max(...pressed) - Math.min(...pressed) <= 4);
-  const rows = rowsFor(guitar, []);
+  const rows = rowsFor({ ...guitar, layout: 'tablature' }, []);
   assert.ok(notes.every(note => rows[rowForNote(rows, note)].string === note.fingering.string));
 });
 

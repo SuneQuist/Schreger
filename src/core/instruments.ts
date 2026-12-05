@@ -71,16 +71,20 @@ const drumNames = [
 ];
 const gmDrums = new Map(drumNames.map((name, index) => [35 + index, name]));
 
+// Editor preference and physical instrument identity are separate. Auto
+// always means a pitch grid for pitched instruments.
 export function layoutFor(patch: Patch): EditorLayout {
+  return patch.isDrum ? 'percussion' : patch.layout ?? 'keyboard';
+}
+
+export function instrumentFamily(patch: Patch): EditorLayout {
   if (patch.isDrum)
     return 'percussion';
 
-  if (patch.layout)
-    return patch.layout;
-
-  // Program numbers in imported banks need not follow General MIDI.
+  // Custom banks have no reliable GM family. An explicit layout or tuning
+  // is a user-provided hint; otherwise use a generic pitched surface.
   if (patch.bankId)
-    return 'melodic';
+    return patch.layout ?? (patch.tuning?.length ? 'tablature' : 'melodic');
 
   const program = patch.program;
 
@@ -105,7 +109,7 @@ export function tuning(patch: Patch): number[] {
     return [...patch.tuning];
 
   if (patch.bankId)
-    return layoutFor(patch) === 'strings' ? [76, 69, 62, 55] : [64, 59, 55, 50, 45, 40];
+    return (patch.layout === 'strings' || instrumentFamily(patch) === 'strings') ? [76, 69, 62, 55] : [64, 59, 55, 50, 45, 40];
 
   if (patch.program >= 32 && patch.program <= 39)
     return [43, 38, 33, 28];
@@ -122,7 +126,7 @@ export function tuning(patch: Patch): number[] {
   if (patch.program === 43)
     return [43, 38, 33, 28];
 
-  return layoutFor(patch) === 'strings'
+  return (patch.layout === 'strings' || instrumentFamily(patch) === 'strings')
     ? [76, 69, 62, 55]
     : [64, 59, 55, 50, 45, 40];
 }

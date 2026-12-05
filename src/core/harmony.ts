@@ -1,4 +1,4 @@
-import { layoutFor, tuning } from './instruments';
+import { instrumentFamily, tuning } from './instruments';
 import { PPQ, type Note, type Patch } from './project';
 
 export const PITCH_CLASSES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'] as const;
@@ -65,7 +65,7 @@ export function progression(root: number, preset: ProgressionPreset): Chord[] {
 }
 
 export function harmonyStyles(instrument: Patch): HarmonyStyle[] {
-  const layout = layoutFor(instrument);
+  const layout = instrumentFamily(instrument);
 
   if (layout === 'percussion')
     return [];
@@ -82,7 +82,7 @@ export function harmonyStyles(instrument: Patch): HarmonyStyle[] {
 }
 
 export function harmonyOctave(instrument: Patch): number {
-  const layout = layoutFor(instrument);
+  const layout = instrumentFamily(instrument);
 
   if (layout === 'tablature' || layout === 'strings')
     return Math.max(0, Math.min(8, Math.floor(Math.min(...tuning(instrument)) / 12) - 1));
@@ -177,7 +177,7 @@ function voicesFor(chord: Chord, octave: number, instrument: Patch, style: Harmo
   if (keys.some(key => key < 0 || key > 127))
     throw Error('Chord is outside the MIDI note range. Choose another octave.');
 
-  const layout = layoutFor(instrument);
+  const layout = instrumentFamily(instrument);
 
   if (layout !== 'strings' && layout !== 'tablature')
     return keys.map(key => ({ key }));

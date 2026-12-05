@@ -1,4 +1,4 @@
-import { layoutFor } from '../core/instruments';
+import { instrumentFamily } from '../core/instruments';
 import type { EditorLayout, Patch } from '../core/project';
 
 // Yarndings is a decorative alphabet. These are identity symbols rather than
@@ -13,7 +13,7 @@ const instrumentGlyphs: Record<EditorLayout, string> = {
 };
 
 export function instrumentGlyph(instrument: Patch): string {
-  return instrumentGlyphs[layoutFor(instrument)];
+  return instrumentGlyphs[instrumentFamily(instrument)];
 }
 
 // Avoid displaying the symbol font's underlying ASCII characters when it is

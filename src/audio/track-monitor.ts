@@ -1,0 +1,250 @@
+import type { SoundSettings, Track } from '../core/project';
+import type { Event, Lane, PlaybackPlan } from './plan';
+import { positionAtElapsed, windowEvents, WindowCursor, type PlaybackWindow } from './transport';
+
+export interface MonitorPlaybackSource {
+  plan: PlaybackPlan;
+  window: PlaybackWindow;
+  start: number;
+}
+
+// The monitor has a separate synthesizer so shared effects and channel output
+// rollover cannot introduce another instrument's sound into its analyzer.
+export interface MonitorDriver {
+  now(): number;
+  acquire(count: number): Promise<number[]>;
+  release(channels: number[], fence: number): void;
+  configure(channel: number, track: Track, voice: number, preview?: boolean): void;
+  applySound(channel: number, track: Track, voice: number, preview?: boolean): void;
+  send(channel: number, event: Event, time: number): void;
+  silence(channel: number, fence: number): void;
+}
+
+interface MonitorPlayback {
+  channels: number[];
+  lanes: Lane[];
+  cursor: WindowCursor<Event>;
+  start: number;
+  lastSent: number;
+}
+
+export function isolateTrack(plan: PlaybackPlan, trackId: string): PlaybackPlan {
+  const lanes: Lane[] = [];
+  const mapping = new Map<number, number>();
+
+  plan.lanes.forEach((lane, index) => {
+    if (lane.track.id !== trackId)
+      return;
+
+    mapping.set(index, lanes.length);
+    lanes.push(lane);
+  });
+
+  const events: Event[] = [];
+
+  for (const event of plan.events) {
+    const lane = mapping.get(event.lane);
+
+    if (lane !== undefined)
+      events.push({ ...event, lane });
+  }
+
+  return { lanes, events, end: plan.end };
+}
+
+export function monitorWindow(source: MonitorPlaybackSource, now: number) {
+  // When opened during playback, join the same audio clock. A short lead time
+  // lets the new worklet receive its messages before the first note sounds.
+  const start = Math.max(source.start, now + .03);
+  const position = positionAtElapsed(source.window, start - source.start);
+  const window = { ...source.window, start: position };
+
+  return { start, window };
+}
+
+export class TrackMonitor {
+  private playback: MonitorPlayback | undefined;
+  private source: MonitorPlaybackSource | undefined;
+  private previewTrack: Track | undefined;
+  private sound: SoundSettings | undefined;
+  private generation = 0;
+  private closed = false;
+  private queue = Promise.resolve();
+
+  constructor(
+    readonly trackId: string,
+    private driver: MonitorDriver,
+    private onError: (error: unknown) => void
+  ) { }
+
+  private withSound(track: Track, preview = false): Track {
+    if (!this.sound)
+      return track;
+
+    const sound = preview
+      ? this.sound
+      : { ...this.sound, repetition: track.sound.repetition };
+
+    return { ...track, sound };
+  }
+
+  setSound(sound: SoundSettings) {
+    this.sound = sound;
+
+    const playback = this.playback;
+
+    playback?.lanes.forEach((lane, index) => {
+      this.driver.applySound(playback.channels[index], this.withSound(lane.track), lane.voice);
+    });
+
+    if (this.previewTrack)
+      this.driver.applySound(0, this.withSound(this.previewTrack, true), 0, true);
+  }
+
+  follow(source: MonitorPlaybackSource | undefined): Promise<void> {
+    if (this.closed || this.source === source)
+      return this.queue;
+
+    this.stopPlayback();
+    this.source = source;
+
+    if (!source)
+      return this.queue;
+
+    const generation = this.generation;
+    const cancelled = () => this.closed || generation !== this.generation;
+
+    // Serialize channel allocation across rapid seeks, stops and restarts.
+    this.queue = this.queue.then(async () => {
+      if (cancelled())
+        return;
+
+      const plan = isolateTrack(source.plan, this.trackId);
+
+      if (!plan.lanes.length)
+        return;
+
+      const channels = await this.driver.acquire(plan.lanes.length);
+
+      if (cancelled()) {
+        if (!this.closed)
+          this.driver.release(channels, this.driver.now());
+
+        return;
+      }
+
+      try {
+        const { start, window } = monitorWindow(source, this.driver.now());
+
+        if (!window.loop && window.start >= window.end) {
+          this.driver.release(channels, this.driver.now());
+          return;
+        }
+
+        const first = windowEvents(plan.events, window.start, window.end);
+        const repeated = window.loop ? windowEvents(plan.events, window.loopStart, window.end) : [];
+
+        if (!first.length && !repeated.length) {
+          this.driver.release(channels, this.driver.now());
+          return;
+        }
+
+        plan.lanes.forEach((lane, index) => {
+          this.driver.configure(channels[index], this.withSound(lane.track), lane.voice);
+        });
+
+        this.playback = {
+          channels,
+          lanes: plan.lanes,
+          cursor: new WindowCursor(first, repeated, window),
+          start,
+          lastSent: start
+        };
+
+        this.pump(this.driver.now() + .12);
+      } catch (error) {
+        // A failing analyzer must not interrupt normal song playback.
+        this.driver.release(channels, this.driver.now());
+        throw error;
+      }
+    }).catch(error => {
+      if (!cancelled())
+        this.onError(error);
+    });
+
+    return this.queue;
+  }
+
+  pump(horizon: number) {
+    const playback = this.playback;
+
+    if (!playback || this.closed)
+      return;
+
+    try {
+      const now = this.driver.now();
+      let next = playback.cursor.peek();
+
+      while (next && playback.start + next.time <= horizon) {
+        const time = Math.max(now, playback.start + next.time);
+
+        this.driver.send(playback.channels[next.item.lane], next.item, time);
+        playback.lastSent = Math.max(playback.lastSent, time);
+        playback.cursor.advance();
+        next = playback.cursor.peek();
+      }
+    } catch (error) {
+      this.onError(error);
+    }
+  }
+
+  preview(track: Track, key: number, velocity: number) {
+    if (this.closed || track.id !== this.trackId)
+      return;
+
+    this.stopPreview();
+    this.previewTrack = track;
+    this.driver.configure(0, this.withSound(track, true), 0, true);
+    this.driver.send(0, { lane: 0, key, velocity, on: true, time: 0 }, this.driver.now());
+  }
+
+  releasePreview(key: number) {
+    if (this.previewTrack)
+      this.driver.send(0, { lane: 0, key, velocity: 0, on: false, time: 0 }, this.driver.now());
+  }
+
+  stopPreview() {
+    if (!this.previewTrack)
+      return;
+
+    this.previewTrack = undefined;
+    this.driver.silence(0, this.driver.now());
+  }
+
+  private stopPlayback() {
+    this.generation++;
+    this.stopPreview();
+
+    const playback = this.playback;
+    this.playback = undefined;
+
+    if (!playback)
+      return;
+
+    const fence = Math.max(this.driver.now(), playback.lastSent) + .025;
+
+    for (const channel of playback.channels)
+      this.driver.silence(channel, fence);
+
+    this.driver.release(playback.channels, fence + .025);
+  }
+
+  close() {
+    if (this.closed)
+      return;
+
+    this.closed = true;
+    this.source = undefined;
+    this.stopPlayback();
+  }
+}
