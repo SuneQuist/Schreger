@@ -114,7 +114,7 @@ test('duration fields accept seconds and minutes:seconds and preserve fractional
   assert.equal(parseDuration('2:30'), 150);
   assert.equal(parseDuration(' 90.5 '), 90.5);
   assert.equal(parseDuration('1:02.375'), 62.375);
-  assert.equal(formatDuration(62.375), '1:02.375');
+  assert.equal(formatDuration(62.375), '1:02.38');
   assert.equal(formatDuration(150), '2:30');
   assert.equal(formatDuration(59.9998), '1:00');
 

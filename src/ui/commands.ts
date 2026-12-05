@@ -26,8 +26,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Panic'], action: 'Silence all audio channels without rewinding', detail: 'Cancels an active WAV export. On mobile, find it under Application settings.' },
       { keys: ['Ctrl', '←'], action: 'Switch to Arrangement' },
       { keys: ['Ctrl', '→'], action: 'Switch to Instrument' },
-      { keys: ['Ctrl', 'Z'], action: 'Undo the last edit', detail: 'Also works in the Soundboard.' },
-      { keys: ['Ctrl', 'Shift', 'Z'], action: 'Redo the last undone edit', detail: 'Also works in the Soundboard.' },
+      { keys: ['Ctrl', 'Z'], action: 'Undo the last edit', detail: 'Also works in all Soundboard tabs; pauses playback if necessary.' },
+      { keys: ['Ctrl', 'Shift', 'Z'], action: 'Redo the last undone edit', detail: 'Also works in all Soundboard tabs; pauses playback if necessary.' },
       { keys: ['Loop button'], action: 'Enable or disable looping', detail: 'Desktop only.' },
       { keys: ['View', 'Metronome'], action: 'Enable or disable the audible beat reference', detail: 'Desktop only; not part of the project or exported audio.' }
     ]
@@ -36,6 +36,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     title: 'Arrangement',
     context: 'Arrangement workspace. Section editing requires playback to be paused or stopped.',
     commands: [
+      { keys: ['Duplicate track button'], action: 'Copy the selected instrument, notes and sound settings', detail: 'The copy is independent and can use another instrument. Available in both workspaces.' },
       { keys: ['Click ruler'], action: 'Seek to the clicked time' },
       { keys: ['Drag ruler'], action: 'Set a loop region', detail: 'Desktop only; the region snaps to beats.' },
       { keys: ['Ctrl', 'Left-click'], action: 'Set the playback marker without clearing selection' },
@@ -43,6 +44,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Shift', 'Left-click section'], action: 'Toggle a section in the selection' },
       { keys: ['Double-click empty lane'], action: 'Create a new section' },
       { keys: ['Double-click section'], action: 'Open its instrument editor' },
+      { keys: ['Right-click section or lane'], action: 'Open arrangement actions', detail: 'Set the indicator, select all, clear selection or split at the pointer.' },
+      { keys: ['Right-click instrument'], action: 'Duplicate or delete that instrument', detail: 'Works in either workspace; the last instrument cannot be deleted.' },
       { keys: ['Drag instrument'], action: 'Place or copy a section into its own lane' },
       { keys: ['Drag section centre'], action: 'Move a section' },
       {
@@ -92,7 +95,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Ctrl', 'Enter'], action: 'Seek to the keyboard cursor' },
       { keys: ['Ctrl', 'Left-click'], action: 'Seek without placing a note' },
       { keys: ['Shift', 'Left-click note'], action: 'Toggle a note in the selection' },
-      { keys: ['Right-click note'], action: 'Delete the clicked note' }
+      { keys: ['Right-click note'], action: 'Delete the clicked note', detail: 'Other selected notes are not deleted.' },
+      { keys: ['Right-click empty grid or staff'], action: 'Open navigation and selection actions', detail: 'Set the indicator, select all or clear selection.' }
     ]
   },
   {
@@ -189,6 +193,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     title: 'Soundboard',
     context: 'Open the Soundboard from Arrangement or instrument settings. Sound is analyzed locally.',
     commands: [
+      { keys: ['Space'], action: 'Play or pause the composition inside the Soundboard' },
+      { keys: ['Ctrl', 'Space'], action: 'Stop and rewind' },
       { keys: ['Drag knob'], action: 'Adjust a sound parameter vertically' },
       { keys: ['Shift', 'Drag knob'], action: 'Make a finer sound adjustment' },
       { keys: ['Arrow keys'], action: 'Adjust a focused knob by one step' },

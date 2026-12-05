@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatNumber, readDisplayedNumber } from '../ui/numbers';
   import { tick, untrack } from 'svelte';
   import { formatDuration } from '../core/duration';
   import { TempoMap } from '../core/tempo';
@@ -15,6 +16,8 @@
   import TimelineRuler from './TimelineRuler.svelte';
   import TimelinePosition from './TimelinePosition.svelte';
   import ZoomControls from './ZoomControls.svelte';
+  import ContextMenu from './ContextMenu.svelte';
+  import { isTouchContext, type TimelineContext, type ContextAction } from '../ui/context-menu';
 
   let { project, compact = false, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, memory, position, loop, loopStart, loopEnd,
     disabled, seekDisabled, colors, onZoom, onSeek, onLoop, onSelectTrack, onOpenTrack,
@@ -92,6 +95,7 @@
   let selection = $state.raw<SectionSelection[]>([]);
   let selectedTempo = $state<number | null>(null);
   let tempoValue = $state(120);
+  let context = $state.raw<TimelineContext | null>(null);
 
   let measureTicks = $derived(barTicks(project));
   let totalTicks = $derived(songTicks(project));
@@ -299,7 +303,7 @@
     const lane = selectedLane;
     const section = selectedSection;
 
-    if (!lane || !section || !Number.isFinite(delta))
+    if (!lane || !section || !Number.isFinite(delta) || delta === 0)
       return;
 
     perform(() => editSection(lane.track, lane.sections, section.id, edit, delta, totalTicks));
@@ -314,10 +318,13 @@
   }
 
   function split() {
+    splitAt(snap(position));
+  }
+
+  function splitAt(tick: number) {
     if (disabled || !selectedEntries.length)
       return;
 
-    const tick = snap(position);
     const changed: Track[] = [];
 
     try {
@@ -382,6 +389,35 @@
       split();
     else
       remove();
+  }
+
+  function desktopContext(event: MouseEvent, track: Track, section?: ArrangementSection) {
+    event.preventDefault();
+    if (isTouchContext(event) || disabled || gesture || tool === 'pan')
+      return;
+
+    sectionMenuOpen = false;
+    if (section && !isSelected(track.id, section.id))
+      selectSection(track, section);
+    else
+      onSelectTrack(track.id);
+
+    context = { clientX: event.clientX, clientY: event.clientY, tick: tickAt(event.clientX) };
+  }
+
+  function selectAllSections() {
+    selection = lanes.flatMap(lane => lane.sections.map(section => ({
+      trackId: lane.track.id, sectionId: section.id
+    })));
+  }
+
+  function contextActions(at: number): ContextAction[] {
+    return [
+      { label: 'Set indicator here', disabled: seekDisabled, run: () => onSeek(at) },
+      { label: 'Select all', disabled: !lanes.some(lane => lane.sections.length), run: selectAllSections },
+      { label: 'Clear selection', disabled: !selectedEntries.length, run: () => selection = [] },
+      { label: 'Split here', disabled: !selectedEntries.some(({ section }) => at > section.start && at < sectionEnd(section)), run: () => splitAt(at) }
+    ];
   }
 
   function dragOver(event: DragEvent, trackId: string) {
@@ -467,18 +503,18 @@
         <div class="editor-tools section-properties">
           <label>Name <input maxlength="200" value={selectedSection.name} disabled={disabled}
             onchange={(event) => rename(event.currentTarget.value)} /></label>
-          <label>Start (beats) <input type="number" min="0" step="0.25" value={selectedSection.start / PPQ} disabled={disabled}
-            onchange={(event) => editSelected('move', event.currentTarget.valueAsNumber * PPQ - selectedSection!.start)} /></label>
-          <label>Length (beats) <input type="number" min="0.125" step="0.25" value={selectedSection.duration / PPQ} disabled={disabled}
-            onchange={(event) => editSelected('end', event.currentTarget.valueAsNumber * PPQ - selectedSection!.duration)} /></label>
+          <label>Start (beats) <input type="number" min="0" step="any" value={formatNumber(selectedSection.start / PPQ)} disabled={disabled}
+            onchange={(event) => editSelected('move', Math.round(readDisplayedNumber(event.currentTarget, selectedSection!.start / PPQ) * PPQ) - selectedSection!.start)} /></label>
+          <label>Length (beats) <input type="number" min="0.125" step="any" value={formatNumber(selectedSection.duration / PPQ)} disabled={disabled}
+            onchange={(event) => editSelected('end', Math.round(readDisplayedNumber(event.currentTarget, selectedSection!.duration / PPQ) * PPQ) - selectedSection!.duration)} /></label>
           <button onclick={() => selectedSection && openSection(selectedId, selectedSection)}>Edit notes</button>
         </div>
       {/if}
 
       {#if selectedTempo !== null}
         <div class="editor-tools">
-          <label>Tempo at beat {(selectedTempo / PPQ + 1).toFixed(2)}
-            <input type="number" min={MIN_BPM} max={MAX_BPM} step="any" bind:value={tempoValue} disabled={disabled} />
+          <label>Tempo at beat {formatNumber(selectedTempo / PPQ + 1)}
+            <input type="number" min={MIN_BPM} max={MAX_BPM} step="any" value={formatNumber(tempoValue)} disabled={disabled} onchange={event => tempoValue = readDisplayedNumber(event.currentTarget, tempoValue)} />
           </label>
           <button disabled={disabled} onclick={saveTempo}>Set</button>
           <button disabled={disabled || selectedTempo === 0} onclick={() => { if (selectedTempo !== null) onTempo(selectedTempo, null); selectedTempo = null; }}>Remove</button>
@@ -521,11 +557,11 @@
 
       <div class="tempo-lane" aria-label="Tempo markers">
         <button class="tempo-marker" style:left="0%" disabled={disabled}
-          onclick={() => tool !== 'pan' && chooseTempo(0, project.bpm)}>{Number(project.bpm.toFixed(2))} BPM</button>
+          onclick={() => tool !== 'pan' && chooseTempo(0, project.bpm)}>{formatNumber(project.bpm)} BPM</button>
         {#each project.tempoChanges ?? [] as change (change.tick)}
           <button class="tempo-marker" style:left={`${percent(change.tick)}%`} disabled={disabled}
             title={`Edit tempo at tick ${change.tick}`}
-            onclick={() => tool !== 'pan' && chooseTempo(change.tick, change.bpm)}>{Number(change.bpm.toFixed(2))} BPM</button>
+            onclick={() => tool !== 'pan' && chooseTempo(change.tick, change.bpm)}>{formatNumber(change.bpm)} BPM</button>
         {/each}
       </div>
 
@@ -546,6 +582,7 @@
               sectionMenuOpen = true;
             }} aria-label={`Select ${lane.track.name}; double-click to add section`}
             onclick={(event) => laneClick(event, lane.track)}
+            oncontextmenu={event => desktopContext(event, lane.track)}
             ondblclick={(event) => { if (tool === 'edit' && !event.ctrlKey && !event.metaKey) addAt(lane.track, lane.sections, tickAt(event.clientX)); }}></button>
 
           {#each lane.entries as { section, members } (section.id)}
@@ -560,6 +597,7 @@
               aria-label={`${section.name}, ${members.length} notes`}
               aria-pressed={isSelected(lane.track.id, section.id)}
               onpointerdown={(event) => begin(event, lane.track, lane.sections, section)}
+              oncontextmenu={event => desktopContext(event, lane.track, section)}
               onpointermove={move} onpointerup={finish}
               onpointercancel={() => gesture = null} onlostpointercapture={() => gesture = null}
               onclick={(event) => { if (tool !== 'pan' && event.detail === 0 && !event.ctrlKey && !event.metaKey) selectSection(lane.track, section, event.shiftKey); }}
@@ -589,3 +627,9 @@
   </div>
 
 </div>
+
+{#if context}
+  {#key context}
+    <ContextMenu point={context} label="Arrangement actions" actions={contextActions(context.tick)} onClose={() => context = null} />
+  {/key}
+{/if}

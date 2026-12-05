@@ -12,6 +12,7 @@
   import type { WorkspaceView } from '../ui/workspace-views';
   import TimelineOverview from '../components/TimelineOverview.svelte';
   import { touchHold, type TouchPoint } from '../ui/touch-gestures';
+  import { isTouchContext, type TimelineContext } from '../ui/context-menu';
 
   let {
     compact = false,
@@ -68,7 +69,7 @@
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
     onPreview: (key: number, velocity: number) => void;
-    onContext: () => void;
+    onContext: (context?: TimelineContext) => void;
   } = $props();
 
   let coarsePointer = $state(false);
@@ -462,6 +463,30 @@
     onContext();
   }
 
+  function desktopContext(event: MouseEvent) {
+    event.preventDefault();
+    if (isTouchContext(event) || disabled || gesture || boxGesture || tool === 'pan')
+      return;
+
+    const { x, y } = coords(event);
+    const region = visibleRegion(x, y);
+    if (region !== 'notes' && region !== 'ruler')
+      return;
+
+    grid.focus({ preventScroll: true });
+    // Delete only the note under the pointer. Other selected notes remain
+    // selected, and a click just outside a note must not erase it.
+    const existing = region === 'notes' ? hitBody(x, y) : undefined;
+
+    if (existing) {
+      deleteNote(existing.id);
+      return;
+    }
+
+    onContext({ clientX: event.clientX, clientY: event.clientY,
+      tick: clamp(snap((x - LABEL_WIDTH) / pixelsPerTick), 0, totalTicks) });
+  }
+
   function finishTouchSeek(event: PointerEvent) {
     if (touchSeek?.pointer !== event.pointerId)
       return;
@@ -474,7 +499,7 @@
   }
 
   function down(event: PointerEvent) {
-    if (tool === 'pan' || !event.isPrimary || gesture || boxGesture || (event.button !== 0 && event.button !== 2))
+    if (tool === 'pan' || !event.isPrimary || gesture || boxGesture || event.button !== 0)
       return;
 
     const { x, y } = coords(event);
@@ -533,13 +558,11 @@
       ? track.notes.find(note => note.id === target.id)
       : hitBody(x, y);
 
-    if (event.button === 2 || tool === 'erase') {
+    if (tool === 'erase') {
       event.preventDefault();
 
-      if (existing) {
-        onChange(track.notes.filter(note => note.id !== existing.id));
-        onSelection(selection.filter(id => id !== existing.id));
-      }
+      if (existing)
+        deleteNote(existing.id);
 
       return;
     }
@@ -789,6 +812,14 @@
       grid.releasePointerCapture(pointer);
   }
 
+  function deleteNote(id: string) {
+    if (disabled)
+      return;
+
+    onChange(track.notes.filter(note => note.id !== id));
+    onSelection(selection.filter(selectedId => selectedId !== id));
+  }
+
   function remove() {
     if (disabled || !selection.length)
       return;
@@ -1014,7 +1045,7 @@
         onpointerup={finishTouchSeek}
         onpointercancel={cancel}
         onlostpointercapture={cancel}
-        oncontextmenu={(event) => event.preventDefault()}
+        oncontextmenu={desktopContext}
       >
         <rect x={LABEL_WIDTH} width={width - LABEL_WIDTH} height={HEADER_HEIGHT} fill="var(--grid-header)"></rect>
 
@@ -1090,7 +1121,7 @@
       onpointerup={up}
       onpointercancel={cancel}
       onlostpointercapture={cancel}
-      oncontextmenu={(event) => event.preventDefault()}
+      oncontextmenu={desktopContext}
       onkeydown={keydown}
     >
       <rect x={LABEL_WIDTH} y={HEADER_HEIGHT} width={width - LABEL_WIDTH} height={height - HEADER_HEIGHT} fill="var(--grid-bg)"></rect>

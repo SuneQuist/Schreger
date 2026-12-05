@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatZoom } from '../ui/numbers';
   import { DEFAULT_ZOOM, MAX_ZOOM, stepZoom } from '../core/timeline';
 
   let { label, zoom, minimum, onZoom, fitPage = false }: {
@@ -23,7 +24,7 @@
     aria-label={fitPage ? 'Fit scoresheet page to view' : `Reset ${label} zoom to 100 percent`}
     title={fitPage ? 'Fit page (0)' : 'Reset zoom (0)'}
     onclick={() => onZoom(DEFAULT_ZOOM)}
-  >{zoom}%</button>
+  >{formatZoom(zoom)}</button>
 
   <button
     aria-label={`Zoom in ${label}`}

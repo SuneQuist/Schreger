@@ -3,7 +3,9 @@
 .studio {
   display: flex;
   flex-direction: column;
-  min-height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .topbar,
@@ -81,8 +83,10 @@
 .workspace {
   display: grid;
   grid-template-columns: min(var(--tracks-width, 220px), 27vw) 6px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
-  flex: 1;
+  flex: 1 1 0;
+  overflow: hidden;
 }
 
 .panel-heading {
@@ -98,6 +102,9 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
   padding: 12px;
   gap: 8px;
 }
@@ -243,3 +250,6 @@ button.panel-resize:focus-visible {
   min-width: 9ch;
   font-variant-numeric: tabular-nums;
 }
+
+/* Keep the application shell fixed; only workspace panes scroll. */
+.studio > :not(.workspace) { flex-shrink: 0; }

@@ -40,11 +40,11 @@ export function fitArrangement(project: Project): Project {
 }
 
 export function formatDuration(seconds: number): string {
-  const milliseconds = Math.max(0, Math.round(seconds * 1000));
-  const minutes = Math.floor(milliseconds / 60000);
-  const remainder = milliseconds % 60000;
-  const wholeSeconds = Math.floor(remainder / 1000).toString().padStart(2, '0');
-  const fraction = (remainder % 1000).toString().padStart(3, '0').replace(/0+$/, '');
+  const hundredths = Math.max(0, Math.round(seconds * 100));
+  const minutes = Math.floor(hundredths / 6000);
+  const remainder = hundredths % 6000;
+  const wholeSeconds = Math.floor(remainder / 100).toString().padStart(2, '0');
+  const fraction = (remainder % 100).toString().padStart(2, '0').replace(/0+$/, '');
 
   return `${minutes}:${wholeSeconds}${fraction ? `.${fraction}` : ''}`;
 }

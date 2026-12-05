@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const buildDirectory = process.env.STUDIO_TEST_BUILD || path.resolve('.test-build');
-const { PPQ, createProject, makeTrack, makeNote, gm, parseProject, barTicks, songTicks, patchId } = require(path.join(buildDirectory, 'core/project.js'));
+const { PPQ, createProject, makeTrack, duplicateTrack, makeNote, gm, parseProject, barTicks, songTicks, patchId } = require(path.join(buildDirectory, 'core/project.js'));
 const { rowsFor, rowForNote, noteOnRow, layoutFor } = require(path.join(buildDirectory, 'core/instruments.js'));
 const { buildPlan, random01, voiceSettings } = require(path.join(buildDirectory, 'audio/plan.js'));
 const { capturePattern, insertPattern, duplicateNotes, toggleNote, placeCopies, pasteAtMarker, notesInRectangle } = require(path.join(buildDirectory, 'core/composition.js'));
@@ -1502,4 +1502,57 @@ test('long grid renders viewport divisions with stable absolute coordinates', ()
   assert.ok(ticks.at(-1) * pixelsPerTick + labelWidth >= scrollLeft + viewportWidth);
   assert.equal(visibleGridTicks(totalTicks, spacing, pixelsPerTick, labelWidth, 0, viewportWidth)[0], 0);
   assert.equal(visibleGridTicks(totalTicks, spacing, pixelsPerTick, labelWidth, totalTicks * pixelsPerTick + labelWidth - viewportWidth, viewportWidth).at(-1), totalTicks);
+});
+
+
+test('duplicating an instrument creates independent note, arrangement, tuning and automation data', () => {
+  const project = session();
+  const track = project.tracks[0];
+  track.instrument = { ...gm(24, 'Guitar'), tuning: [40, 45, 50, 55, 59, 64], layout: 'tablature' };
+  track.notes = [{ ...makeNote(64, 0, 7), fingering: { string: 5 }, notation: { spelling: 'E', voice: 1 } }];
+  track.sections = [{ id: 'original-section', name: 'Intro', start: 0, duration: PPQ }];
+  track.automation = [{ parameter: 'volume', tick: 0, value: 9.421421556107922, curve: 'smooth' }];
+  track.editorBars = 5;
+  track.muted = true;
+  track.solo = true;
+  const copy = duplicateTrack(track);
+
+  assert.notEqual(copy.id, track.id);
+  assert.notEqual(copy.notes[0].id, track.notes[0].id);
+  assert.notEqual(copy.sections[0].id, track.sections[0].id);
+  assert.equal(copy.name, `${track.name} copy`);
+  assert.equal(copy.editorBars, 5);
+  assert.deepEqual(copy.sound, track.sound);
+  assert.deepEqual(copy.instrument, track.instrument);
+  assert.deepEqual(copy.automation, track.automation);
+  assert.equal(copy.notes[0].duration, 7);
+  assert.equal(copy.muted, false);
+  assert.equal(copy.solo, false);
+  project.tracks.push(copy);
+  assert.deepEqual(parseProject(JSON.stringify(project)), project);
+
+  copy.notes[0].fingering.string = 2;
+  copy.notes[0].notation.voice = 2;
+  copy.sections[0].name = 'New';
+  copy.instrument.tuning[0] = 38;
+  copy.sound.repetition.voices = 3;
+  copy.automation[0].value = 20;
+  assert.equal(track.notes[0].fingering.string, 5);
+  assert.equal(track.notes[0].notation.voice, 1);
+  assert.equal(track.sections[0].name, 'Intro');
+  assert.equal(track.instrument.tuning[0], 40);
+  assert.equal(track.sound.repetition.voices, 1);
+  assert.equal(track.automation[0].value, 9.421421556107922);
+});
+
+test('duplicating a maximum-length name and an empty track remains valid', () => {
+  const project = session();
+  project.tracks[0].name = 'a'.repeat(200);
+  const copy = duplicateTrack(project.tracks[0]);
+  assert.equal(copy.name.length, 200);
+  assert.ok(copy.name.endsWith(' copy'));
+  assert.deepEqual(copy.notes, []);
+  assert.equal(copy.sections, undefined);
+  project.tracks.push(copy);
+  assert.doesNotThrow(() => parseProject(JSON.stringify(project)));
 });

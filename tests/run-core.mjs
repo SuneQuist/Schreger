@@ -9,7 +9,7 @@ import typescript from 'typescript';
 const require = createRequire(import.meta.url);
 const compiler = require.resolve('typescript/bin/tsc');
 const config = fileURLToPath(new URL('./tsconfig.json', import.meta.url));
-const testFiles = ['core.test.cjs', 'import.test.cjs', 'catalog.test.cjs', 'viewport.test.cjs', 'arrangement.test.cjs', 'duration.test.cjs', 'branding.test.cjs', 'file-drop.test.cjs', 'note-edit.test.cjs', 'commands.test.cjs', 'navigation.test.cjs', 'module-init.test.mjs', 'harmony.test.cjs', 'touch.test.cjs', 'theory.test.cjs', 'gestures.test.cjs', 'soundboard.test.cjs', 'performance.test.cjs', 'composition-tools.test.cjs', 'navigation-recording.test.cjs', 'refinement.test.cjs', 'reliability.test.cjs', 'automation.test.cjs', 'soundfont-formats.test.cjs'].map(file =>
+const testFiles = ['core.test.cjs', 'import.test.cjs', 'catalog.test.cjs', 'viewport.test.cjs', 'arrangement.test.cjs', 'duration.test.cjs', 'branding.test.cjs', 'file-drop.test.cjs', 'note-edit.test.cjs', 'commands.test.cjs', 'navigation.test.cjs', 'module-init.test.mjs', 'harmony.test.cjs', 'touch.test.cjs', 'theory.test.cjs', 'gestures.test.cjs', 'soundboard.test.cjs', 'performance.test.cjs', 'composition-tools.test.cjs', 'navigation-recording.test.cjs', 'refinement.test.cjs', 'reliability.test.cjs', 'automation.test.cjs', 'soundfont-formats.test.cjs', 'numbers.test.cjs'].map(file =>
   fileURLToPath(new URL(`./${file}`, import.meta.url))
 );
 

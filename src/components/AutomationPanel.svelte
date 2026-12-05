@@ -1,10 +1,11 @@
 <script lang="ts">
+  import { formatNumber, readDisplayedNumber } from '../ui/numbers';
   import { onMount, untrack } from 'svelte';
   import { AUTOMATION_PARAMETERS, baseValue, isSwitchParameter, lanePoints, limitValue, moveAutomationPoints, parameters, sortedPoints, transitionValue, valueAt, type AutomationParameter, type AutomationPoint, type Curve } from '../core/automation';
   import { barBoundaries, boundaryIndex, clamp, PPQ, songTicks, type Project, type Track } from '../core/project';
   import { knobValue } from '../ui/knob';
 
-  let { project, track, marker, playing, disabled, active, onChange, onUndo, onRedo, canUndo, canRedo }: {
+  let { project, track, marker, playing, disabled, active, onChange }: {
     project: Project;
     track: Track;
     marker: number;
@@ -12,10 +13,6 @@
     disabled: boolean;
     active: boolean;
     onChange: (points: AutomationPoint[]) => boolean;
-    onUndo: () => void;
-    onRedo: () => void;
-    canUndo: boolean;
-    canRedo: boolean;
   } = $props();
 
   let parameter = $state<AutomationParameter>('volume');
@@ -304,7 +301,7 @@
       const y = yAt(value);
       ctx.beginPath(); ctx.moveTo(axis, y); ctx.lineTo(width - padding, y); ctx.stroke();
       if (!switched || index === 0 || index === 4)
-        ctx.fillText(switched ? value ? 'On' : 'Off' : String(value), axis - 6, y + 3);
+        ctx.fillText(switched ? value ? 'On' : 'Off' : formatNumber(value), axis - 6, y + 3);
     }
     const first = boundaryIndex(boundaries, left);
     const last = boundaryIndex(boundaries, Math.max(left, right - .001));
@@ -383,8 +380,6 @@
       <option value={0}>Off</option><option value={PPQ}>1/4</option><option value={PPQ/2}>1/8</option><option value={PPQ/4}>1/16</option><option value={PPQ/8}>1/32</option>
     </select></label>
     <button class:primary={selecting} aria-pressed={selecting} disabled={disabled} onclick={() => selecting = !selecting}>Select</button>
-    <button disabled={disabled || !canUndo} onclick={onUndo}>Undo</button>
-    <button disabled={disabled || !canRedo} onclick={onRedo}>Redo</button>
   </div>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions a11y_no_noninteractive_tabindex (Custom graph keyboard controls; numeric editing alternatives below.) -->
   <canvas class="automation-graph" bind:this={canvas} bind:clientWidth={width} bind:clientHeight={height}
@@ -405,7 +400,7 @@
       <label>Value <select aria-label="Automation switch value" value={valueField} disabled={disabled || selectedTicks.length > 1}
         onchange={event => valueField = Number(event.currentTarget.value)}><option value={0}>Off</option><option value={100}>On</option></select></label>
     {:else}
-    <label>Value {definition.unit}<input aria-label="Automation value" type="number" min={definition.min} max={definition.max} step="any" value={Number(valueField.toFixed(5))} disabled={disabled || selectedTicks.length > 1} oninput={event => valueField = event.currentTarget.valueAsNumber}/></label>
+    <label>Value {definition.unit}<input aria-label="Automation value" type="number" min={definition.min} max={definition.max} step="any" value={formatNumber(valueField)} disabled={disabled || selectedTicks.length > 1} onchange={event => valueField = readDisplayedNumber(event.currentTarget, valueField)}/></label>
     {/if}
     <label>Transition <select bind:value={curve} disabled={disabled || switched}>
       {#if !switched}<option value="linear">Linear</option><option value="smooth">Smooth</option>{/if}<option value="step">Step</option>
@@ -415,7 +410,7 @@
     <button disabled={!points.length} onclick={() => { const next = points.find(point => point.tick > (selectedTicks.at(-1) ?? -1)) ?? points[0]; selectPoint(next); browse(next.tick-span*.2); }}>Next point</button>
     <button disabled={disabled} onclick={() => { selectedTicks = []; tickField = clamp(Math.round(marker),0,total-1); valueField = valueAt(points,base,tickField); }}>At marker</button>
   </div>
-  <small>{points.length} points · {selectedTicks.length} selected · Base {Number(base.toFixed(2))}{definition.unit} · {disabled ? 'Pause to edit.' : 'Click/drag points · Shift or Select for groups.'}</small>
+  <small>{points.length} points · {selectedTicks.length} selected · Base {formatNumber(base)}{definition.unit} · {disabled ? 'Pause to edit.' : 'Click/drag points · Shift or Select for groups.'}</small>
 </section>
 
 <style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatNumber, readDisplayedNumber } from './ui/numbers';
   import { onMount, onDestroy, tick } from 'svelte';
   import { MAX_AUTOMATION_POINTS, soundControlParameters, baseValue, sortedPoints, type AutomationPoint } from './core/automation';
   import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
@@ -24,6 +25,7 @@
     copyPatch,
     createProject,
     defaultSound,
+    duplicateTrack,
     demoProject,
     gm,
     makeTrack,
@@ -90,6 +92,8 @@
   import About from './components/About.svelte';
   import TheoryReference from './components/TheoryReference.svelte';
   import NoteActions from './components/NoteActions.svelte';
+  import ContextMenu from './components/ContextMenu.svelte';
+  import { isTouchContext, type ContextPoint, type TimelineContext, type ContextAction } from './ui/context-menu';
   import HarmonyPanel from './components/HarmonyPanel.svelte';
   import { placeHarmonyParts, type HarmonyPart } from './core/harmony';
   import { attachFileDrop } from './ui/file-drop';
@@ -185,6 +189,8 @@
   let aboutOpen = $state(false);
   let theoryOpen = $state(false);
   let noteActionsOpen = $state(false);
+  let noteContext = $state.raw<TimelineContext | null>(null);
+  let trackContext = $state.raw<{ trackId: string; point: ContextPoint } | null>(null);
   let soundboardOpen = $state(false);
   let performanceOpen = $state(false);
   let performanceMarker = $state(0);
@@ -321,6 +327,22 @@
     setSelection([]);
   }
 
+  function soundboardHistory(direction: 'undo' | 'redo') {
+    if (transportLocked || !(direction === 'undo' ? past.length : future.length))
+      return;
+
+    if (playing)
+      pause();
+
+    if (direction === 'undo')
+      undo();
+    else
+      redo();
+
+    engine?.setMaster(project.masterVolume);
+    engine?.setTrackSound(selected.id, selected.sound);
+  }
+
   async function replace(next: Project, preservePrevious = true) {
     const previous = project;
 
@@ -443,6 +465,8 @@
     editorTool = 'edit';
     arrangementActionsOpen = false;
     noteActionsOpen = false;
+    noteContext = null;
+    trackContext = null;
     positionTick = clamp(positionTick, 0, markerLimit());
   }
 
@@ -469,16 +493,33 @@
     setSelection(selected.notes.map(note => note.id));
   }
 
-  function showNoteActions() {
-    if (!busy)
-      noteActionsOpen = true;
+  function showNoteActions(context?: TimelineContext) {
+    if (busy)
+      return;
+
+    noteContext = context ?? null;
+    noteActionsOpen = true;
   }
 
-  function splitNotes() {
+  function closeNoteActions() {
+    noteActionsOpen = false;
+    noteContext = null;
+  }
+
+  // Capture the clicked tick before closing the menu clears noteContext.
+  function noteContextActions(at: number): ContextAction[] {
+    return [
+      { label: 'Set indicator here', disabled: transportLocked, run: () => seek(at) },
+      { label: 'Select all', shortcut: 'Ctrl+A', disabled: !selected.notes.length, run: selectAll },
+      { label: 'Clear selection', disabled: !selectedNotes.length, run: () => setSelection([]) }
+    ];
+  }
+
+  function splitNotes(at = positionTick) {
     if (busy || !selectedNotes.length)
       return;
 
-    const notes = splitSelectedNotes(selected.notes, new Set(selection), Math.round(positionTick));
+    const notes = splitSelectedNotes(selected.notes, new Set(selection), Math.round(at));
 
     commitNotes(notes);
   }
@@ -590,7 +631,7 @@
     }
   }
 
-  function pastePattern(pattern: Pattern) {
+  function pastePattern(pattern: Pattern, at = positionTick) {
     if (busy)
       return;
 
@@ -598,7 +639,7 @@
       const placement = pasteAtMarker(
         selected.notes,
         pattern,
-        positionTick,
+        at,
         workingTicks,
         selected.instrument
       );
@@ -1131,10 +1172,16 @@
     if (transportLocked)
       return;
 
+    const original = selected.sound;
+    if (JSON.stringify(original) === JSON.stringify(sound))
+      return;
+
     const next = updateTrack(project, selected.id, track => ({ ...track, sound }));
 
     if (commit(next, true))
       engine?.setTrackSound(selected.id, sound);
+    else
+      engine?.setTrackSound(selected.id, original);
   }
 
   function changeAutomation(points: AutomationPoint[]) {
@@ -1253,20 +1300,63 @@
     }
   }
 
-  function deleteTrack() {
-    if (project.tracks.length <= 1 || busy)
+  async function copyTrack(id = selected.id) {
+    if (busy || project.tracks.length >= 64)
       return;
 
-    const tracks = project.tracks.filter(track => track.id !== selected.id);
+    const index = project.tracks.findIndex(track => track.id === id);
 
-    const removed = selected.id;
+    if (index < 0)
+      return;
+
+    const copy = duplicateTrack(project.tracks[index]);
+    const tracks = [...project.tracks];
+    tracks.splice(index + 1, 0, copy);
+
+    if (!commit({ ...project, tracks }))
+      return;
+
+    selectTrack(copy.id);
+    await tick();
+    document.querySelector('.tracks .track.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function deleteTrack(id = selected.id) {
+    if (project.tracks.length <= 1 || busy || !project.tracks.some(track => track.id === id))
+      return;
+
+    const tracks = project.tracks.filter(track => track.id !== id);
+    const wasSelected = id === selected.id;
 
     if (commit({ ...project, tracks })) {
       const next = new Set(ghostIds);
-      next.delete(removed);
+      next.delete(id);
       ghostIds = next;
-      selectTrack(tracks[0].id);
+
+      if (wasSelected)
+        selectTrack(tracks[0].id);
     }
+  }
+
+  function openTrackContext(event: MouseEvent, trackId: string) {
+    if (isTouchContext(event))
+      return;
+
+    event.preventDefault();
+
+    if (busy || draggedTrackId)
+      return;
+
+    trackContext = { trackId, point: { clientX: event.clientX, clientY: event.clientY } };
+  }
+
+  function trackContextActions(id: string): ContextAction[] {
+    const exists = project.tracks.some(track => track.id === id);
+
+    return [
+      { label: 'Duplicate', disabled: busy || !exists || project.tracks.length >= 64, run: () => void copyTrack(id) },
+      { label: 'Delete', disabled: busy || !exists || project.tracks.length <= 1, destructive: true, run: () => deleteTrack(id) }
+    ];
   }
 
   function setInstrument(preset: Patch) {
@@ -1379,6 +1469,9 @@
 
     try {
       const seconds = parseDuration(value);
+      if (seconds === parseDuration(durationFor(view)))
+        return;
+
       const bars = barsForDuration(project, seconds);
 
       changeDurationBars(bars, view);
@@ -1470,7 +1563,7 @@
   }
 
   function receiveDroppedScore(files: File[]) {
-    if (commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen || aboutOpen) {
+    if (commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen || aboutOpen || document.querySelector('dialog[open]') && !scoreImportOpen) {
       error = 'Close the current dialog before importing a score.';
       return;
     }
@@ -1499,7 +1592,7 @@
   }
 
   onMount(() => attachFileDrop(window, {
-    canDrop: () => !busy && !catalogLoading && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !soundboardOpen && !performanceOpen && !aboutOpen,
+    canDrop: () => !busy && !catalogLoading && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !soundboardOpen && !performanceOpen && !aboutOpen && (scoreImportOpen || !document.querySelector('dialog[open]')),
     onActive: active => fileDragActive = active,
     onFiles: receiveDroppedScore
   }));
@@ -1519,7 +1612,7 @@
   }));
 
   function keyboard(event: KeyboardEvent) {
-    if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen || aboutOpen)
+    if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen || aboutOpen || document.querySelector('dialog[open]'))
       return;
 
     const target = event.target instanceof Element ? event.target : null;
@@ -1798,6 +1891,13 @@
 </script>
 
 
+{#snippet copyTrackIcon()}
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <rect x="8" y="8" width="12" height="12" rx="2" />
+    <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+  </svg>
+{/snippet}
+
 {#snippet projectFiles()}
   <button
     onclick={() => void replace(createProject())}
@@ -1931,12 +2031,14 @@
       min={MIN_BPM}
       max={MAX_BPM}
       step="any"
-      value={project.bpm}
+      value={formatNumber(project.bpm)}
       disabled={busy}
-      onchange={(event) => commit({
-        ...project,
-        bpm: clamp(Number(event.currentTarget.value) || 120, MIN_BPM, MAX_BPM)
-      })}
+      onchange={(event) => {
+        const bpm = readDisplayedNumber(event.currentTarget, project.bpm);
+
+        if (bpm !== project.bpm)
+          commit({ ...project, bpm });
+      }}
     />
   </label>
 
@@ -1998,7 +2100,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.1">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.5">Schreger</div>
 
       <input
         class="project-name"
@@ -2100,7 +2202,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.1">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.5">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2176,7 +2278,8 @@
           <option value="track">Track</option><option value="ghosts">Ghosts</option><option value="all">All</option>
         </select>
         <button class="mini" aria-label="Add track" disabled={busy || project.tracks.length >= 64} onclick={addTrack}>+</button>
-        <button class="mini" aria-label="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={deleteTrack}>−</button>
+        <button class="mini duplicate-track" aria-label="Duplicate selected track" title="Duplicate selected track" disabled={busy || project.tracks.length >= 64} onclick={() => void copyTrack()}>{@render copyTrackIcon()}</button>
+        <button class="mini" aria-label="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={() => deleteTrack()}>−</button>
       </div>
     {/if}
   </div>
@@ -2216,7 +2319,9 @@
         <div class="track-actions">
           <button onclick={addTrack} disabled={busy || project.tracks.length >= 64}
             title="Add track" aria-label="Add track">+</button>
-          <button onclick={deleteTrack} disabled={busy || project.tracks.length <= 1}
+          <button class="duplicate-track" title="Duplicate selected track" aria-label="Duplicate selected track"
+            disabled={busy || project.tracks.length >= 64} onclick={() => void copyTrack()}>{@render copyTrackIcon()}</button>
+          <button onclick={() => deleteTrack()} disabled={busy || project.tracks.length <= 1}
             title="Remove selected track" aria-label="Remove selected track">−</button>
         </div>
       </div>
@@ -2227,62 +2332,66 @@
             disabled={transportLocked} title={mode.title} onclick={() => changeListeningMode(mode.id as ListeningMode)}>{mode.label}</button>
         {/each}
       </div>
-      {#each project.tracks as track, index (track.id)}
-        <div
-          class="track"
-          class:active={track.id === selected.id}
-        >
-          <button
-            class="track-select"
-            disabled={transportLocked}
-            draggable={!busy && workspaceView === 'arrangement'}
-            title={workspaceView === 'arrangement' ? 'Drag onto this instrument’s timeline lane to place a section' : 'Select instrument'}
-            ondragstart={(event) => beginTrackDrag(event, track)}
-            ondragend={() => draggedTrackId = ''}
-            onclick={() => selectTrack(track.id)}
-            ondblclick={() => openTrack(track.id)}
+      <div class="tracks-scroll" aria-label="Instrument tracks and libraries">
+        {#each project.tracks as track, index (track.id)}
+          <div
+            class="track"
+            class:active={track.id === selected.id}
+            role="group" aria-label={`${track.name} track controls`}
+            oncontextmenu={event => openTrackContext(event, track.id)}
           >
-            <span
-              class="track-symbol"
-              aria-hidden="true"
-              data-glyph={instrumentGlyph(track.instrument)}
-              style:--track-color={colors[index % colors.length]}
-            ></span>
-            <span>{track.name}<small>{track.instrument.name}</small></span>
-          </button>
+            <button
+              class="track-select"
+              disabled={transportLocked}
+              draggable={!busy && workspaceView === 'arrangement'}
+              title={workspaceView === 'arrangement' ? 'Drag onto this instrument’s timeline lane to place a section' : 'Select instrument'}
+              ondragstart={(event) => beginTrackDrag(event, track)}
+              ondragend={() => draggedTrackId = ''}
+              onclick={() => selectTrack(track.id)}
+              ondblclick={() => openTrack(track.id)}
+            >
+              <span
+                class="track-symbol"
+                aria-hidden="true"
+                data-glyph={instrumentGlyph(track.instrument)}
+                style:--track-color={colors[index % colors.length]}
+              ></span>
+              <span>{track.name}<small>{track.instrument.name}</small></span>
+            </button>
 
-          <button
-            class:engaged={track.muted}
-            class="mini"
-            disabled={busy}
-            title="Mute"
-            aria-label={`Mute ${track.name}`}
-            aria-pressed={track.muted}
-            onclick={() => changeTrack(track.id, (track) => ({ ...track, muted: !track.muted }))}
-          >
-            M
-          </button>
+            <button
+              class:engaged={track.muted}
+              class="mini"
+              disabled={busy}
+              title="Mute"
+              aria-label={`Mute ${track.name}`}
+              aria-pressed={track.muted}
+              onclick={() => changeTrack(track.id, (track) => ({ ...track, muted: !track.muted }))}
+            >
+              M
+            </button>
 
-          <button class="mini ghost-toggle" class:engaged={ghostIds.has(track.id)} disabled={transportLocked}
-            title="Show reference notes" aria-label={`Ghost ${track.name}`} aria-pressed={ghostIds.has(track.id)}
-            onclick={() => toggleGhost(track.id)}>G</button>
+            <button class="mini ghost-toggle" class:engaged={ghostIds.has(track.id)} disabled={transportLocked}
+              title="Show reference notes" aria-label={`Ghost ${track.name}`} aria-pressed={ghostIds.has(track.id)}
+              onclick={() => toggleGhost(track.id)}>G</button>
 
-          <button
-            class:engaged={track.solo}
-            class="mini"
-            disabled={busy}
-            title="Solo"
-            aria-label={`Solo ${track.name}`}
-            aria-pressed={track.solo}
-            onclick={() => changeTrack(track.id, (track) => ({ ...track, solo: !track.solo }))}
-          >
-            S
-          </button>
-        </div>
-      {/each}
+            <button
+              class:engaged={track.solo}
+              class="mini"
+              disabled={busy}
+              title="Solo"
+              aria-label={`Solo ${track.name}`}
+              aria-pressed={track.solo}
+              onclick={() => changeTrack(track.id, (track) => ({ ...track, solo: !track.solo }))}
+            >
+              S
+            </button>
+          </div>
+        {/each}
 
-      <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading}
-        onImport={importBank} onRemove={removeBank} onAddMuseScore={addMuseScoreGeneral} />
+        <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading}
+          onImport={importBank} onRemove={removeBank} onAddMuseScore={addMuseScoreGeneral} />
+      </div>
     </aside>
 
     <PanelResize label="Instruments panel" width={preferences.tracksWidth}
@@ -2321,7 +2430,7 @@
             onclick={() => harmonyOpen = true}>{selected.instrument.isDrum ? 'Rhythm' : 'Chords'}</button>
 
           {#if selection.length || clipboard}
-            <button class="desktop-note-actions" disabled={busy} onclick={showNoteActions}>Actions{selection.length ? ` (${selection.length})` : ''}</button>
+            <button class="desktop-note-actions" disabled={busy} onclick={() => showNoteActions()}>Actions{selection.length ? ` (${selection.length})` : ''}</button>
           {/if}
 
           <div class="editor-zoom">
@@ -2475,12 +2584,24 @@
   <TheoryReference onClose={() => theoryOpen = false} />
 {/if}
 
-{#if noteActionsOpen}
+{#if trackContext}
+  {#key trackContext}
+    <ContextMenu point={trackContext.point} label={project.tracks.find(track => track.id === trackContext?.trackId)?.name ?? 'Instrument'}
+      actions={trackContextActions(trackContext.trackId)} onClose={() => trackContext = null} />
+  {/key}
+{/if}
+
+{#if noteActionsOpen && noteContext}
+  {#key noteContext}
+    <ContextMenu point={noteContext} label="Grid actions"
+      actions={noteContextActions(noteContext.tick)} onClose={closeNoteActions} />
+  {/key}
+{:else if noteActionsOpen}
   <NoteActions notes={selectedNotes} marker={positionTick} canPaste={Boolean(clipboard)}
     onCopy={copySelection} onCut={cutSelection} onPaste={() => clipboard && pastePattern(clipboard)}
-    onDuplicate={duplicateSelection} onSplit={splitNotes} onDelete={deleteSelection}
+    onDuplicate={duplicateSelection} onSplit={() => splitNotes()} onDelete={deleteSelection}
     onClear={() => setSelection([])} onAll={selectAll} defaultStep={gridStep} onAdjust={adjustSelection}
-    onClose={() => noteActionsOpen = false} />
+    onClose={closeNoteActions} />
 {/if}
 
 {#if compact && mobileSettingsOpen}
@@ -2593,11 +2714,11 @@
 
 {#if soundboardOpen}
   <Soundboard name={selected.name} trackId={selected.id} track={selected} {project} marker={positionTick} settings={selected.sound}
-    onAutomation={changeAutomation} onUndo={undo} onRedo={redo} canUndo={past.length > 0} canRedo={future.length > 0}
+    onAutomation={changeAutomation} onUndo={() => soundboardHistory('undo')} onRedo={() => soundboardHistory('redo')} canUndo={past.length > 0} canRedo={future.length > 0}
     engine={ready ? engine : undefined} {playing} disabled={transportLocked} repetitionDisabled={busy}
     canEnable={!transportLocked && !catalogLoading} notice={error || storageError}
     onEnable={() => void initialize()} onAudition={auditionSound}
-    onPlay={() => playing ? pause() : void play()} onStop={stop}
+    onPlay={() => void toggleMobilePlayback()} onStop={stop}
     onPreview={(sound) => engine?.setTrackSound(selected.id, sound)}
     onChange={changeSound} onClose={closeSoundboard} />
 {/if}

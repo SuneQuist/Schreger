@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatZoom } from '../ui/numbers';
   import { MIN_EDITOR_ZOOM, MIN_ARRANGEMENT_ZOOM, MIN_SCORE_ZOOM, MAX_ZOOM } from '../core/timeline';
   import { DEFAULT_PREFERENCES, type Preferences, type Theme } from '../core/preferences';
 
@@ -34,19 +35,19 @@
     </label>
 
     <label>
-      Simplified zoom · {preferences.zoom}%
+      Simplified zoom · {formatZoom(preferences.zoom)}
       <input type="range" min={MIN_EDITOR_ZOOM} max={MAX_ZOOM} step="10" value={preferences.zoom}
         oninput={(event) => onChange({ ...preferences, zoom: Number(event.currentTarget.value) })} />
     </label>
 
     <label>
-      Scoresheet zoom · {preferences.scoreZoom}% (100% fits page)
+      Scoresheet zoom · {formatZoom(preferences.scoreZoom)} (100% fits page)
       <input type="range" min={MIN_SCORE_ZOOM} max={MAX_ZOOM} step="5" value={preferences.scoreZoom}
         oninput={(event) => onChange({ ...preferences, scoreZoom: Number(event.currentTarget.value) })} />
     </label>
 
     <label>
-      Arrangement zoom · {preferences.arrangementZoom}%
+      Arrangement zoom · {formatZoom(preferences.arrangementZoom)}
       <input type="range" min={MIN_ARRANGEMENT_ZOOM} max={MAX_ZOOM} step="5"
         value={preferences.arrangementZoom}
         oninput={(event) => onChange({ ...preferences, arrangementZoom: Number(event.currentTarget.value) })} />

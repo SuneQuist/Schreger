@@ -265,6 +265,53 @@ export function removeSection(track: Track, sections: readonly ArrangementSectio
   };
 }
 
+// Clipboard entries are independent of later edits to their source notes.
+// Section copying follows the existing same-instrument placement rules.
+export interface SectionCopy {
+  trackId: string;
+  name: string;
+  duration: number;
+  notes: Note[];
+}
+
+export function captureSection(track: Track, section: ArrangementSection): SectionCopy {
+  return {
+    trackId: track.id,
+    name: section.name,
+    duration: section.duration,
+    notes: notesInSection(track.notes, section).map(note => ({
+      ...structuredClone(note), start: note.start - section.start
+    }))
+  };
+}
+
+export function pasteSection(track: Track, sections: readonly ArrangementSection[], copy: SectionCopy, tick: number, totalTicks: number): Track {
+  if (track.id !== copy.trackId)
+    throw Error('Paste a section into its original instrument. Use the note clipboard to copy between instruments.');
+
+  const placed = addSection(track, sections, tick, copy.duration, totalTicks);
+  const previousIds = new Set(sections.map(section => section.id));
+  const added = placed.sections!.find(section => !previousIds.has(section.id))!;
+  const copies: Note[] = [];
+
+  for (const note of copy.notes) {
+    const duration = Math.min(note.duration, added.duration - note.start);
+    if (duration < MIN_COPY_TICKS)
+      continue;
+
+    copies.push({ ...structuredClone(note), id: uid(), start: added.start + note.start, duration });
+  }
+
+  if (copy.notes.length && !copies.length)
+    throw Error('Not enough room to copy the section’s notes.');
+
+  return {
+    ...placed,
+    notes: [...track.notes, ...copies],
+    sections: placed.sections!.map(section => section.id === added.id ? { ...section, name: copy.name } : section)
+  };
+}
+
 // Dragging a sidebar instrument places its selected section (or its earliest
 // populated section). The copy is independent and never overwrites a range.
 export const TRACK_DRAG_TYPE = 'application/x-music-studio-track';
@@ -275,42 +322,10 @@ export function placeInstrumentSection(
 ): Track {
   const source = sections.find(section => section.id === sourceId) ??
     sectionEntries(track, sections).find(entry => entry.members.length)?.section ?? sections[0];
-  const length = source?.duration ?? (track.editorBars ?? 1) * measureTicks;
-  const placed = addSection(track, sections, tick, length, totalTicks);
-  const previousIds = new Set(sections.map(section => section.id));
-  const added = placed.sections!.find(section => !previousIds.has(section.id))!;
 
-  if (!source)
-    return placed;
-
-  const members = notesInSection(track.notes, source);
-  const copies: Note[] = [];
-
-  for (const note of members) {
-    const offset = note.start - source.start;
-    const duration = Math.min(note.duration, added.duration - offset);
-
-    if (duration < MIN_COPY_TICKS)
-      continue;
-
-    copies.push({
-      ...structuredClone(note),
-      id: uid(),
-      start: added.start + offset,
-      duration
-    });
-  }
-
-  if (members.length && !copies.length)
-    throw Error('Not enough room to copy the section’s notes.');
-
-  return {
-    ...placed,
-    notes: [...track.notes, ...copies],
-    sections: placed.sections!.map(section => section.id === added.id
-      ? { ...section, name: source.name }
-      : section)
-  };
+  return source
+    ? pasteSection(track, sections, captureSection(track, source), tick, totalTicks)
+    : addSection(track, sections, tick, (track.editorBars ?? 1) * measureTicks, totalTicks);
 }
 
 export function removeSections(

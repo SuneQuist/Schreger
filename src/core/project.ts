@@ -341,6 +341,27 @@ export function makeTrack(instrument: Patch): Track {
   };
 }
 
+// A track copy owns its notes, section identities and nested sound data.
+// Muting, soloing and temporary ghosting are not inherited: duplicating a
+// soloed track must not unexpectedly alter the listening scope.
+export function duplicateTrack(source: Track): Track {
+  const copy = structuredClone(source);
+  const suffix = ' copy';
+
+  copy.id = uid();
+  copy.name = source.name.slice(0, 200 - suffix.length) + suffix;
+  copy.muted = false;
+  copy.solo = false;
+
+  for (const note of copy.notes)
+    note.id = uid();
+
+  for (const section of copy.sections ?? [])
+    section.id = uid();
+
+  return copy;
+}
+
 export function createProject(): Project {
   return {
     version: VERSION,

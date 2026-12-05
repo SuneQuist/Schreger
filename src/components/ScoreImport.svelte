@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatNumber } from '../ui/numbers';
   import { onMount, onDestroy, untrack } from 'svelte';
   import {
     measureAt, copyPatch, MAX_PROJECT_BARS, MAX_PROJECT_TICKS, PPQ,
@@ -62,7 +63,7 @@
   let exceedsLimit = $derived(requiredBars > MAX_PROJECT_BARS);
   let meterMismatch = $derived(Boolean(score?.meter && (score.meter.join('/') !== project.timeSignature.join('/') || score.meterChanges?.length || project.meterChanges?.length)));
   let destinationMeasure = $derived(measureAt(project, marker));
-  let markerLabel = $derived(`Bar ${destinationMeasure.bar + 1}, beat ${((marker - destinationMeasure.start) / (PPQ * 4 / destinationMeasure.meter[1]) + 1).toFixed(2).replace(/\.?0+$/, '')}`);
+  let markerLabel = $derived(`Bar ${destinationMeasure.bar + 1}, beat ${formatNumber((marker - destinationMeasure.start) / (PPQ * 4 / destinationMeasure.meter[1]) + 1)}`);
 
   function destinationInstrument(row: ImportChoice): Patch {
     const existing = mode === 'insert' ? project.tracks.find(track => track.id === row.destination) : undefined;
@@ -301,8 +302,8 @@
     {#if score}
       <div class="score-import-summary">
         <strong>{score.title}</strong>
-        <small>{filename} · {score.parts.length} parts · {(score.duration / PPQ).toFixed(2)} quarter-note beats</small>
-        <small>Source: {Number(sourceTempo.toFixed(2))} BPM · {sourceMeter.join('/')} · {score.keySignature ?? 'C (default)'} key signature · {score.tempos.filter(change => change.tick > 0).length} later tempo marks · {score.meterChanges?.length ?? 0} meter changes</small>
+        <small>{filename} · {score.parts.length} parts · {formatNumber(score.duration / PPQ)} quarter-note beats</small>
+        <small>Source: {formatNumber(sourceTempo)} BPM · {sourceMeter.join('/')} · {score.keySignature ?? 'C (default)'} key signature · {score.tempos.filter(change => change.tick > 0).length} later tempo marks · {score.meterChanges?.length ?? 0} meter changes</small>
         {#if selectedCount}
           <small>Arrangement after import: {requiredBars} bars · limit {MAX_PROJECT_BARS.toLocaleString()} bars.</small>
         {/if}
@@ -356,7 +357,7 @@
             <div class="score-import-part">
               <label>
                 <input type="checkbox" checked={row.enabled} onchange={(event) => updateAssignment(index, { enabled: event.currentTarget.checked })} />
-                <span>{part.name} <small>({part.notes.length} notes · {(part.duration / PPQ).toFixed(2)} beats)</small></span>
+                <span>{part.name} <small>({part.notes.length} notes · {formatNumber(part.duration / PPQ)} beats)</small></span>
               </label>
 
               <select

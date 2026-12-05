@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { formatNumber } from '../ui/numbers';
   import { defaultSound, type SoundSettings } from '../core/project';
-  import { AUTOMATION_PARAMETERS, baseValue } from '../core/automation';
+  import { AUTOMATION_PARAMETERS, baseValue, type AutomationParameter } from '../core/automation';
   import SoundKnob from './SoundKnob.svelte';
 
-  let { settings, disabled, repetitionDisabled = disabled, shaping = false, onChange, onPreview }: {
+  let { settings, automated = [], disabled, repetitionDisabled = disabled, shaping = false, onChange, onPreview }: {
     settings: SoundSettings;
+    automated?: readonly AutomationParameter[];
     disabled: boolean;
     repetitionDisabled?: boolean;
     shaping?: boolean;
@@ -53,7 +55,7 @@
         {#each group.controls as key (key)}
           {@const control = AUTOMATION_PARAMETERS[key]}
           <SoundKnob label={control.label} value={baseValue(settings, key)} min={key === 'pitch' ? -12 : control.min} max={key === 'pitch' ? 12 : control.max}
-            step={key === 'pitch' ? .1 : control.step} unit={control.unit} bipolar={key === 'pan'} {disabled}
+            automated={automated.includes(key)} step={key === 'pitch' ? .1 : control.step} unit={control.unit} bipolar={key === 'pan'} {disabled}
             onPreview={(value) => onPreview?.({ ...settings, [key]: value })}
             onChange={(value) => onChange({ ...settings, [key]: value })} />
         {/each}
@@ -90,7 +92,7 @@
         onchange={(event) => onChange({ ...settings, repetition: { ...settings.repetition, voices: Number(event.currentTarget.value) } })} />
     </label>
     <label>
-      <span>Spread <output>{settings.repetition.offsetMs} ms</output></span>
+      <span>Spread <output>{formatNumber(settings.repetition.offsetMs)} ms</output></span>
       <input type="range" min="0" max="200" step="1" value={settings.repetition.offsetMs}
         disabled={repetitionDisabled} title="Adjust while playback is paused"
         onchange={(event) => onChange({ ...settings, repetition: { ...settings.repetition, offsetMs: Number(event.currentTarget.value) } })} />

@@ -30,7 +30,7 @@ test('mobile layout uses one instrument dropdown and category settings instead o
   assert.ok(app.includes('class:mobile-studio={compact}'));
   assert.ok(app.includes('aria-label="Active instrument track"'));
   assert.ok(app.includes('onclick={addTrack}'));
-  assert.ok(app.includes('onclick={deleteTrack}'));
+  assert.ok(app.includes('onclick={() => deleteTrack()}'));
   assert.ok(app.includes('<MobileSettings category={mobileCategory}'));
   assert.ok(!app.includes('class="compact-panel-controls"'));
   assert.ok(!app.includes('compactPanel'));

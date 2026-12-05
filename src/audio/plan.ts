@@ -1,4 +1,4 @@
-import { sampledAutomation, MAX_AUTOMATION_EVENTS, type AutomationPoint } from '../core/automation';
+import { sampledAutomation, hasAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS, type AutomationPoint } from '../core/automation';
 import { audibleTracks, songTicks, clamp, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
 
@@ -170,4 +170,21 @@ export function voiceSettings(track: Track, voice: number) {
     pan: clamp(sound.pan + spread * 12, -100, 100),
     pitch: clamp(sound.pitch + (track.instrument.isDrum ? 0 : spread * .055), -12, 12)
   };
+}
+
+// Use one absolute pitch-wheel path for pitched instruments. A zero value
+// explicitly returns the wheel to its center; it is not an incremental tune.
+// Automation owns the wheel while a lane is playing, so knob edits cannot
+// overwrite scheduled bends. Preserve the small repetition detune separately.
+export function channelPitch(track: Track, voice: number, preview = false) {
+  const pitch = preview ? track.sound.pitch : voiceSettings(track, voice).pitch;
+  if (!preview && hasAutomation(track, 'pitch'))
+    return { fineTune: (pitch - track.sound.pitch) * 100, wheel: null };
+
+  // Drum presets may not respond to the default pitch-wheel modulator.
+  // Retain the existing direct tuning path for percussion.
+  if (track.instrument.isDrum)
+    return { fineTune: pitch * 100, wheel: 8192 };
+
+  return { fineTune: 0, wheel: wheelFromPitch(pitch) };
 }

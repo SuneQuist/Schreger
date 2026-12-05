@@ -5,6 +5,7 @@
   import type { EngravingLayout } from '../../core/notation/page';
   import { bottomStep, spellingAtStep, type Clef } from '../../core/notation/pitch';
   import { touchHold, type TouchPoint } from '../../ui/touch-gestures';
+  import { isTouchContext, type TimelineContext } from '../../ui/context-menu';
   import { renderMeasure, tickAtX, xAtTick, type ScoreGeometry, type NoteHit } from './renderer';
 
   let { zoom = 100, tool = 'edit', measure, lastMeasure, clef, signature, meter, showMeter = false, engraving, selection, playhead, disabled, seekDisabled,
@@ -28,7 +29,7 @@
     onMove: (id: string, steps: number) => void;
     onDelete: (id: string) => void;
     onKeydown: (event: KeyboardEvent) => void;
-    onContext: (id?: string, tick?: number) => void;
+    onContext: (id?: string, tick?: number, context?: TimelineContext) => void;
   } = $props();
 
   let host!: HTMLDivElement;
@@ -142,7 +143,7 @@
     };
   }
 
-  function hitAt(point: TouchPoint, touch: boolean): NoteHit | undefined {
+  function hitAt(point: TouchPoint, touch: boolean, preserveSelection = false): NoteHit | undefined {
     if (!geometry)
       return;
 
@@ -155,6 +156,9 @@
     ).sort((left, right) =>
       Math.hypot(left.x - x, left.y - y) - Math.hypot(right.x - x, right.y - y)
     );
+    if (preserveSelection)
+      return candidates.find(candidate => selection.includes(candidate.id)) ?? candidates[0];
+
     const selectedIndex = candidates.findIndex(candidate => selection.includes(candidate.id));
 
     return candidates.length ? candidates[(selectedIndex + 1) % candidates.length] : undefined;
@@ -172,6 +176,26 @@
     onContext(hit?.id, tick);
   }
 
+  function desktopContext(event: MouseEvent) {
+    event.preventDefault();
+    if (isTouchContext(event) || disabled || !geometry || tool === 'pan' || drag)
+      return;
+
+    surface.focus({ preventScroll: true });
+    const hit = hitAt(event, false, true);
+
+    if (hit) {
+      onDelete(hit.id);
+      return;
+    }
+
+    const { x } = coordinates(event);
+    const tick = clamp(Math.round(tickAtX(geometry.anchors, x) / SCORE_STEP) * SCORE_STEP,
+      measure.start, measure.start + measure.duration);
+
+    onContext(undefined, tick, { clientX: event.clientX, clientY: event.clientY, tick });
+  }
+
   function commitOrDefer(event: PointerEvent, apply: () => void) {
     if (event.pointerType === 'touch') {
       pendingTouch = { pointer: event.pointerId, apply };
@@ -187,7 +211,7 @@
   }
 
   function pointerDown(event: PointerEvent) {
-    if (tool === 'pan' || !event.isPrimary || !geometry || (event.button !== 0 && event.button !== 2))
+    if (tool === 'pan' || !event.isPrimary || !geometry || event.button !== 0)
       return;
 
     const { x, y } = coordinates(event);
@@ -214,7 +238,7 @@
 
     const hit = hitAt(event, event.pointerType === 'touch');
 
-    if (event.button === 2 || tool === 'erase') {
+    if (tool === 'erase') {
       event.preventDefault();
       if (hit)
         onDelete(hit.id);
@@ -298,7 +322,7 @@
     onpointerup={pointerUp}
     onpointercancel={cancelPointer}
     onlostpointercapture={cancelPointer}
-    oncontextmenu={(event) => event.preventDefault()}
+    oncontextmenu={desktopContext}
   >
     <div bind:this={host}></div>
 

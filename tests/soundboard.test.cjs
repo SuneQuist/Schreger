@@ -351,3 +351,74 @@ test('analyzer opens once for the track and remains stable through playback and 
   assert.ok(css.includes('--primary: #26738f'));
   assert.ok(css.includes('--transport-running: #6554bb'));
 });
+
+test('Soundboard history controls are shared across tabs and own modal transport shortcuts', () => {
+  const board = read('src/components/Soundboard.svelte');
+  const app = read('src/App.svelte');
+  const knob = read('src/components/SoundKnob.svelte');
+  assert.match(board, /return attachTransportKeys\(window, \{/);
+  assert.match(board, /onToggle: onPlay/);
+  assert.match(board, /onReset: onStop/);
+  assert.ok(board.indexOf('class="board-history"') < board.indexOf('class="board-panels"'));
+  assert.match(app, /function soundboardHistory\([^]*?if \(playing\)\s+pause\(\);[^]*?engine\?\.setTrackSound\(selected\.id, selected\.sound\)/);
+  assert.match(knob, /if \(previous\.value !== previous\.original\)\s*\{\s*onChange\(previous\.value\)/);
+});
+
+test('static pitch uses an absolute wheel and explicitly returns to its neutral position', () => {
+  const { createProject } = require(path.join(build, 'core/project.js'));
+  const { channelPitch } = require(path.join(build, 'audio/plan.js'));
+  const { pitchFromWheel } = require(path.join(build, 'core/automation.js'));
+  const track = createProject().tracks[0];
+  for (const preview of [false, true]) {
+    for (const pitch of [0, 7.2, 0, -12, 0, 12, 0]) {
+      track.sound.pitch = pitch;
+      const tuning = channelPitch(track, 0, preview);
+      assert.equal(tuning.fineTune, 0);
+      assert.ok(Math.abs(pitchFromWheel(tuning.wheel, 48) - pitch) < .0031);
+      if (!pitch) assert.equal(tuning.wheel, 8192);
+    }
+  }
+});
+
+test('automation owns pitch wheel during playback but not during audition', () => {
+  const { createProject } = require(path.join(build, 'core/project.js'));
+  const { channelPitch, buildPlan } = require(path.join(build, 'audio/plan.js'));
+  const project = createProject();
+  const track = project.tracks[0];
+  track.notes = [makeNote(69, 0, PPQ * 2)];
+  track.sound.pitch = 4;
+  track.automation = [{ parameter: 'pitch', tick: 0, value: 2, curve: 'step' }];
+  track.sound.repetition.voices = 2;
+  const first = channelPitch(track, 0);
+  assert.equal(first.wheel, null);
+  assert.ok(Math.abs(first.fineTune + 5.5) < 1e-10);
+  assert.ok(channelPitch(track, 0, true).wheel > 8192);
+  const plan = buildPlan(project);
+  assert.ok(plan.events.some(event => event.control?.parameter === 'pitch' && event.control.value === 2));
+  track.sound.pitch = 0;
+  assert.equal(channelPitch(track, 0).wheel, null);
+  assert.equal(channelPitch(track, 0, true).wheel, 8192);
+  track.automation = [];
+  track.sound.repetition.voices = 1;
+  assert.deepEqual(channelPitch(track, 0), { fineTune: 0, wheel: 8192 });
+});
+
+test('percussion retains its existing absolute tuning path without transposing drum keys', () => {
+  const { createProject } = require(path.join(build, 'core/project.js'));
+  const { channelPitch } = require(path.join(build, 'audio/plan.js'));
+  const track = createProject().tracks[0];
+  track.instrument = gm(0, 'Drums', true);
+  track.sound.pitch = -3.5;
+  assert.deepEqual(channelPitch(track, 0), { fineTune: -350, wheel: 8192 });
+  track.sound.pitch = 0;
+  assert.deepEqual(channelPitch(track, 0), { fineTune: 0, wheel: 8192 });
+});
+
+test('live sound updates explicitly clear old fine tuning and leave automated pitch wheel alone', () => {
+  const engine = read('src/audio/engine.ts');
+  assert.ok(engine.includes('const tuning = channelPitch(track, voice, preview)'));
+  assert.ok(engine.includes("part.setSystemParameter('fineTune', tuning.fineTune)"));
+  assert.ok(engine.includes('if (tuning.wheel !== null)\n      synthesizer.pitchWheel(channel, tuning.wheel)'));
+  const panel = read('src/components/Soundboard.svelte');
+  assert.ok(panel.includes('A marks automated knobs'));
+});

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatNumber } from '../ui/numbers';
   import { onMount, onDestroy, tick } from 'svelte';
   import { limitValue, type AutomationParameter } from '../core/automation';
   import type { AudioEngine } from '../audio/engine';
@@ -423,7 +424,7 @@
       onchange={(event) => velocity = Math.max(1, Math.min(127, Math.round(event.currentTarget.valueAsNumber || 100)))} /></label>
     <button class:engaged={midiEnabled} aria-pressed={midiEnabled} disabled={midiConnecting || recordBusy || reviewing} title="Connect MIDI input: notes, sustain, pitch wheel, expression and modulation"
       onclick={() => void connectMidi()}>{midiConnecting ? 'MIDI…' : midiEnabled ? `MIDI · ${midiCount}` : 'Connect MIDI'}</button>
-    <small>Insert at bar {measureAt(project, marker).bar + 1} · {project.bpm} BPM at song start</small>
+    <small>Insert at bar {measureAt(project, marker).bar + 1} · {formatNumber(project.bpm)} BPM at song start</small>
   </div>
 
   <div class="record-options" role="group" aria-label="Recording options">

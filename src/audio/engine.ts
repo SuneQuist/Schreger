@@ -11,7 +11,7 @@ import {
   buildClicks, countInClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
   WindowCursor, type Click, type PlaybackWindow, type TransportOptions
 } from './transport';
-import { buildPlan, voiceSettings, type Event, type PlaybackPlan } from './plan';
+import { buildPlan, voiceSettings, channelPitch, type Event, type PlaybackPlan } from './plan';
 import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type SoundSettings } from '../core/project';
 import { pcmWav } from '../export/wav';
 import type { CatalogBank } from '../core/catalog';
@@ -421,7 +421,10 @@ export class AudioEngine {
       if (!automated(parameter))
         this.sendControl(bank, channel, parameter, baseValue(settings, parameter));
     }
-    part.setSystemParameter('fineTune', (automated('pitch') ? voiceMix.pitch - settings.pitch : voiceMix.pitch) * 100);
+    const tuning = channelPitch(track, voice, preview);
+    part.setSystemParameter('fineTune', tuning.fineTune);
+    if (tuning.wheel !== null)
+      synthesizer.pitchWheel(channel, tuning.wheel);
   }
 
   private sendControl(bank: Bank, channel: number, parameter: AutomationParameter, value: number, time?: number) {
@@ -492,8 +495,12 @@ export class AudioEngine {
 
     // A live MIDI bend is added to the Soundboard's base pitch by the
     // performance editor. Use the same absolute wheel units as automation.
-    bank.synth.midiChannels[0].setSystemParameter('fineTune', 0);
-    this.sendControl(bank, 0, 'pitch', track.sound.pitch);
+    // Pitched instruments were already set to their base wheel value by
+    // configure(). Drums need this conversion only for live MIDI bends.
+    if (track.instrument.isDrum) {
+      bank.synth.midiChannels[0].setSystemParameter('fineTune', 0);
+      this.sendControl(bank, 0, 'pitch', track.sound.pitch);
+    }
     const voice = heldVoice(
       () => this.context.currentTime,
       (key, velocity) => bank.synth.noteOn(0, key, velocity),

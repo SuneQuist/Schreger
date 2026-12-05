@@ -16,6 +16,7 @@
   } from '../../core/notation/page';
   import type { WorkspaceView } from '../../ui/workspace-views';
   import { timelineViewport } from '../../ui/timeline-viewport';
+  import type { TimelineContext } from '../../ui/context-menu';
 
   let { compact = false, length = $bindable(PPQ), velocity = $bindable(100),
     accidental = $bindable<Accidental>(''), drumKey = $bindable(36), manualClef = $bindable<Clef | 'auto'>('auto'),
@@ -50,7 +51,7 @@
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
     onPreview: (key: number, velocity: number) => void;
-    onContext: () => void;
+    onContext: (context?: TimelineContext) => void;
   } = $props();
 
   let page = $state(untrack(() => memory?.page ?? 0));
@@ -131,17 +132,17 @@
       onPreview(note.key, note.velocity);
   }
 
-  function noteContext(id?: string, tick?: number) {
+  function noteContext(id?: string, tick?: number, context?: TimelineContext) {
     if (id) {
       if (!selection.includes(id))
         onSelection([id]);
-    } else {
+    } else if (!context) {
       onSelection([]);
       if (!seekDisabled && tick !== undefined)
         onSeek(tick);
     }
 
-    onContext();
+    onContext(context);
   }
 
   function addNote(start: number, step: number) {

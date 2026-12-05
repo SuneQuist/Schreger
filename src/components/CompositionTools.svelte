@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatNumber } from '../ui/numbers';
   import type { Pattern } from '../core/project';
 
   let {
@@ -59,7 +60,7 @@
     const barNumber = Math.floor(ticks / measureTicks) + 1;
     const beatNumber = 1 + ticks % measureTicks / beatTicks;
 
-    return `Bar ${barNumber}, beat ${Number(beatNumber.toFixed(3))}`;
+    return `Bar ${barNumber}, beat ${formatNumber(beatNumber)}`;
   }
 
   function storePattern() {

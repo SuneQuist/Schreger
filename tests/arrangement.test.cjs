@@ -380,3 +380,33 @@ test('arrangement keyboard shortcuts are unmodified and do not interfere with ty
   assert.equal(arrangementShortcut('Delete', false, true), null);
   assert.equal(arrangementShortcut('z', false, false), null);
 });
+
+test('section clipboard snapshots notes and pastes independent copies with a single new section', () => {
+  const { captureSection, pasteSection } = require(path.join(build, 'core/arrangement.js'));
+  const { project, track, sections, end } = fixture();
+  const copy = captureSection(track, sections[0]);
+  const original = JSON.stringify(copy);
+  const changed = { ...track, notes: track.notes.map(note => ({ ...note, velocity: 37 })) };
+  const pasted = pasteSection(changed, sections, copy, PPQ * 16, end);
+  assert.equal(JSON.stringify(copy), original);
+  assert.deepEqual(pasted.notes.slice(0, 3), changed.notes);
+  assert.deepEqual(pasted.notes.slice(3).map(note => note.start), [PPQ * 17, PPQ * 19]);
+  assert.deepEqual(pasted.notes.slice(3).map(note => note.velocity), copy.notes.map(note => note.velocity));
+  assert.equal(new Set(pasted.notes.map(note => note.id)).size, pasted.notes.length);
+  assert.equal(pasted.sections.length, 3);
+  assertValid(project, pasted);
+  assert.throws(() => pasteSection(track, sections, copy, PPQ, end), /empty area/);
+  assert.throws(() => pasteSection({ ...track, id: 'other' }, sections, copy, PPQ * 16, end), /original instrument/);
+});
+
+test('section clipboard respects the existing minimum copy duration and leaves originals untouched', () => {
+  const { captureSection, pasteSection } = require(path.join(build, 'core/arrangement.js'));
+  const { project, track, sections, end } = fixture();
+  track.notes.push(makeNote(71, 2 * PPQ, 30));
+  const before = JSON.stringify(track.notes);
+  const copy = captureSection(track, sections[0]);
+  const pasted = pasteSection(track, sections, copy, PPQ * 16, end);
+  assert.equal(JSON.stringify(track.notes), before);
+  assert.equal(pasted.notes.filter(note => note.key === 71).length, 1);
+  assertValid(project, pasted);
+});

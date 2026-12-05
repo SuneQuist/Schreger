@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { formatNumber } from '../ui/numbers';
   import { draggedKnob, knobFraction, knobValue } from '../ui/knob';
 
-  let { label, value, min, max, step = 1, unit = '', bipolar = false,
+  let { label, value, min, max, step = 1, unit = '', bipolar = false, automated = false,
     disabled = false, onPreview, onChange }: {
     label: string;
     value: number;
@@ -10,6 +11,7 @@
     step?: number;
     unit?: string;
     bipolar?: boolean;
+    automated?: boolean;
     disabled?: boolean;
     onPreview?: (value: number) => void;
     onChange: (value: number) => void;
@@ -29,8 +31,8 @@
   let fraction = $derived(knobFraction(display, range));
   let angle = $derived(135 + fraction * 270);
   let formatted = $derived(bipolar
-    ? display === 0 ? 'Center' : `${Math.abs(display)} ${display < 0 ? 'L' : 'R'}`
-    : `${display}${unit}`);
+    ? formatNumber(display) === '0' ? 'Center' : `${formatNumber(Math.abs(display))} ${display < 0 ? 'L' : 'R'}`
+    : `${formatNumber(display)}${unit}`);
 
   function down(event: PointerEvent) {
     if (disabled || event.button !== 0 || drag)
@@ -78,7 +80,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (disabled || drag)
+    if (disabled || drag || event.ctrlKey || event.metaKey || event.altKey)
       return;
 
     let next = value;
@@ -101,8 +103,8 @@
   }
 </script>
 
-<label class="hardware-knob">
-  <span class="knob-label">{label}</span>
+<label class="hardware-knob" title={automated ? `${label}: automation controls this parameter during playback. This knob edits its base value.` : undefined}>
+  <span class="knob-label">{label}{#if automated}<span class="automation-indicator" aria-hidden="true"> A</span>{/if}</span>
   <span class="knob-face">
     <svg viewBox="0 0 100 100" aria-hidden="true">
       {#each Array.from({ length: 25 }, (_, index) => index) as index}
@@ -117,11 +119,11 @@
         transform={`rotate(${angle} 50 50)`} />
     </svg>
     <!-- Native slider semantics, with hardware-style vertical dragging. -->
-    <input class="knob-input" type="range" aria-label={label} aria-valuetext={formatted}
-      {min} {max} {step} value={display} {disabled}
+    <input class="knob-input" type="range" aria-label={label} aria-valuetext={formatted} title={automated ? 'Automation overrides the base value during playback.' : undefined}
+      {min} {max} {step} value={display} {disabled} data-dragging={Boolean(drag)}
       onpointerdown={down} onpointermove={move} onpointerup={(event) => finish(event)}
       onpointercancel={(event) => finish(event, true)} onlostpointercapture={(event) => finish(event, true)}
-      onkeydown={keydown} oninput={(event) => onChange(Number(event.currentTarget.value))} />
+      onkeydown={keydown} oninput={(event) => { if (!drag) onChange(Number(event.currentTarget.value)); }} />
   </span>
   <output>{formatted}</output>
 </label>
@@ -139,6 +141,7 @@
   }
 
   .knob-label { font-size: 13px; }
+  .automation-indicator { color: #b7a5ed; font-size: 10px; }
   .knob-face { position: relative; display: block; width: min(100%, 112px); aspect-ratio: 1; }
   svg { display: block; width: 100%; height: 100%; overflow: visible; }
   .knob-shadow { fill: #101010; filter: drop-shadow(0 3px 4px #0009); }

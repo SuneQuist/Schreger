@@ -67,6 +67,8 @@
     "../src/audio/performance.ts",
     "../src/ui/midi-input.ts",
     "../src/ui/workspace-views.ts",
-    "../src/core/automation.ts"
+    "../src/core/automation.ts",
+    "../src/ui/numbers.ts",
+    "../src/ui/context-menu.ts"
   ]
 }

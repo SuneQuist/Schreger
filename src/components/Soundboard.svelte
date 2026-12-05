@@ -2,7 +2,8 @@
   import { onMount, untrack } from 'svelte';
   import type { AudioEngine } from '../audio/engine';
   import type { OutputMonitor } from '../audio/monitor';
-  import type { Project, SoundSettings, Track } from '../core/project';
+  import { patchId, type Project, type SoundSettings, type Track } from '../core/project';
+  import { attachTransportKeys } from '../ui/transport-keys';
   import SoundPanel from './SoundPanel.svelte';
   import AutomationPanel from './AutomationPanel.svelte';
   import type { AutomationPoint } from '../core/automation';
@@ -46,10 +47,17 @@
   let monitorStatus = $state('');
   let backdropPress = false;
   let panel = $state<'sound' | 'shaping' | 'automation'>('sound');
+  let instrumentIdentity = $derived(patchId(track.instrument));
+  let automated = $derived([...new Set((track.automation ?? []).map(point => point.parameter))]);
 
   onMount(() => {
     dialog.showModal();
     closeButton.focus();
+    return attachTransportKeys(window, {
+      isBlocked: () => !dialog.open || disabled || (!engine && !canEnable),
+      onToggle: onPlay,
+      onReset: onStop
+    });
   });
 
   $effect(() => {
@@ -59,9 +67,10 @@
       return;
 
     const id = trackId;
+    const patch = instrumentIdentity;
     const selected = untrack(() => track);
 
-    if (selected.id !== id)
+    if (selected.id !== id || patchId(selected.instrument) !== patch)
       return;
 
     // Sound adjustments update the existing monitor, not its SoundFont.
@@ -80,12 +89,14 @@
   });
 
   function historyKeys(event: KeyboardEvent) {
-    if (event.defaultPrevented || disabled || playing || !(event.ctrlKey || event.metaKey) || event.altKey) return;
+    if (event.defaultPrevented || disabled || !(event.ctrlKey || event.metaKey) || event.altKey) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('input:not([type=range]), textarea, select, [contenteditable=true]')) return;
     const key = event.key.toLowerCase();
     if (key !== 'z' && key !== 'y') return;
     event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat || dialog.querySelector('[data-dragging=true]')) return;
     if (key === 'y' || event.shiftKey) onRedo();
     else onUndo();
   }
@@ -112,6 +123,10 @@
           <span>{name}</span>
         </div>
         <div class="board-grille" aria-hidden="true"></div>
+        <div class="board-history" role="group" aria-label="Soundboard edit history">
+          <button disabled={disabled || !canUndo} title="Undo (Ctrl+Z)" onclick={onUndo}>Undo</button>
+          <button disabled={disabled || !canRedo} title="Redo (Ctrl+Shift+Z)" onclick={onRedo}>Redo</button>
+        </div>
         <button class="board-close" bind:this={closeButton} aria-label="Close Soundboard" title="Close (Esc)" onclick={() => dialog.close()}>×</button>
       </header>
 
@@ -122,16 +137,16 @@
       </div>
       <div class="board-panels">
         <div class="board-pane" class:inactive={panel !== 'sound'} inert={panel !== 'sound'}>
-          <SoundPanel {settings} disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
+          <SoundPanel {settings} {automated} disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
         </div>
         <div class="board-pane" class:inactive={panel !== 'shaping'} inert={panel !== 'shaping'}>
-          <SoundPanel {settings} shaping disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
+          <SoundPanel {settings} {automated} shaping disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
         </div>
         <div class="board-pane" class:inactive={panel !== 'automation'} inert={panel !== 'automation'}>
-          <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} {onUndo} {onRedo} {canUndo} {canRedo} />
+          <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} />
         </div>
       </div>
-      <small class="board-parameter-note">Automation overrides the corresponding base sound setting. Pause playback to edit automated instruments.</small>
+      <small class="board-parameter-note">A marks automated knobs. Automation overrides base settings during playback.</small>
       <SoundAnalyzer {monitor} status={monitorStatus} />
 
       <div class="board-transport">
@@ -201,6 +216,7 @@
   .board-title h2 { font-size: 20px; margin: 0 0 4px; }
   .board-title span { display: block; color: #ccc; font-size: 13px; overflow-wrap: anywhere; }
   .board-grille { flex: 1.4; max-width: 300px; height: 36px; background: radial-gradient(circle, #0b0b0b 1.6px, #383838 1.8px, transparent 2.2px) 0 0 / 9px 9px; }
+  .board-history { display:flex; flex:none; gap:4px; }
   .board-close { font-size: 24px; width: 38px; height: 38px; padding: 0; flex: none; }
   .board-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 3px; }
   .board-play { min-width: 116px; }
@@ -211,6 +227,8 @@
     .soundboard-frame { padding: 6px; }
     .soundboard-face { padding: 7px; }
     .board-grille { display: none; }
+    .board-header { gap:8px; }
+    .board-history button { padding:5px 7px; min-height:38px; }
     .board-transport small { flex-basis: 100%; text-align: left; }
     .board-transport button { min-height: 40px; }
   }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatNumber } from '../ui/numbers';
   import { onMount, untrack } from 'svelte';
   import { instrumentFamily, noteName, tuning } from '../core/instruments';
   import { PPQ, measureAt, type Project, type Patch, type Track } from '../core/project';
@@ -262,14 +263,14 @@
     <p class="harmony-error" role="status">{preview.error}</p>
   {:else}
     <div class="harmony-preview" aria-live="polite">
-      <strong>{noteCount} notes · {preview.parts.length} {preview.parts.length === 1 ? 'instrument' : 'instruments'} · {(duration / PPQ).toFixed(2).replace(/\.?0+$/, '')} quarter-note beats</strong>
+      <strong>{noteCount} notes · {preview.parts.length} {preview.parts.length === 1 ? 'instrument' : 'instruments'} · {formatNumber(duration / PPQ)} quarter-note beats</strong>
       {#if !instrument.isDrum && firstNotes.length}
         <small>First chord: {firstPitches.join(' · ')}</small>
         {#if firstFingerings.length}
           <small>{firstFingerings.join(' / ')}</small>
         {/if}
       {/if}
-      <small>Insert at bar {insertionMeasure.bar + 1}, beat {((marker - insertionMeasure.start) / (PPQ * 4 / meter[1]) + 1).toFixed(2).replace(/\.?0+$/, '')}. Existing notes take priority.
+      <small>Insert at bar {insertionMeasure.bar + 1}, beat {formatNumber((marker - insertionMeasure.start) / (PPQ * 4 / meter[1]) + 1)}. Existing notes take priority.
         {#if project?.meterChanges?.length} Generated lengths use the meter at the marker ({meter.join('/')}).{/if}</small>
     </div>
   {/if}

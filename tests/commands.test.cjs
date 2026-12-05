@@ -93,3 +93,78 @@ test('reference is wired beside history and global handlers respect the modal', 
   assert.ok(reference.includes('onclose={onClose}'));
   assert.ok(reference.includes('aria-labelledby="command-reference-title"'));
 });
+
+test('context menus fit the viewport and touch events retain long-press behavior', () => {
+  const { contextMenuPosition, isTouchContext } = require(path.join(build, 'ui/context-menu.js'));
+  assert.deepEqual(contextMenuPosition({ clientX: 990, clientY: 590 }, 230, 240, 1000, 600), { left: 762, top: 352 });
+  assert.deepEqual(contextMenuPosition({ clientX: 1, clientY: 1 }, 230, 240, 1000, 600), { left: 8, top: 8 });
+  assert.deepEqual(contextMenuPosition({ clientX: 200, clientY: 300 }, 230, 240, 1000, 600), { left: 200, top: 300 });
+  assert.equal(isTouchContext({ pointerType: 'touch' }), true);
+  assert.equal(isTouchContext({ pointerType: 'mouse' }), false);
+  assert.equal(isTouchContext({ sourceCapabilities: { firesTouchEvents: true } }), true);
+  assert.equal(isTouchContext({}), false);
+});
+
+test('desktop right-click deletes only the clicked note; empty space opens a minimal menu', () => {
+  const read = file => readFileSync(path.join(root, file), 'utf8');
+  const grid = read('src/editors/GridEditor.svelte');
+  const score = read('src/editors/score/ScoreMeasure.svelte');
+  const app = read('src/App.svelte');
+  for (const source of [grid, score]) {
+    assert.ok(source.includes('oncontextmenu={desktopContext}'));
+    assert.match(source, /function desktopContext[^]*?isTouchContext\(event\) \|\| disabled/);
+  }
+  assert.match(grid, /if \(existing\) \{\s*deleteNote\(existing.id\);\s*return;/);
+  assert.match(grid, /function deleteNote\(id: string\)[^]*?track.notes.filter\(note => note.id !== id\)/);
+  assert.match(score, /if \(hit\) \{\s*onDelete\(hit.id\);\s*return;/);
+  const menu = app.slice(app.indexOf('function noteContextActions('), app.indexOf('function splitNotes('));
+  assert.deepEqual([...menu.matchAll(/label: '([^']+)'/g)].map(match => match[1]), ['Set indicator here', 'Select all', 'Clear selection']);
+  assert.ok(app.includes('onClose={closeNoteActions}'));
+});
+
+test('arrangement context menu includes only navigation, selection and split at the clicked tick', () => {
+  const source = readFileSync(path.join(root, 'src/components/ArrangementEditor.svelte'), 'utf8');
+  const menu = source.slice(source.indexOf('function contextActions('), source.indexOf('function dragOver('));
+  assert.deepEqual([...menu.matchAll(/label: '([^']+)'/g)].map(match => match[1]), ['Set indicator here', 'Select all', 'Clear selection', 'Split here']);
+  assert.ok(menu.includes('run: () => splitAt(at)'));
+  assert.ok(menu.includes('at > section.start && at < sectionEnd(section)'));
+  assert.ok(source.includes('function selectAllSections()'));
+});
+
+test('instrument context actions target the clicked track and guard the final track', () => {
+  const source = readFileSync(path.join(root, 'src/App.svelte'), 'utf8');
+  const menu = source.slice(source.indexOf('function trackContextActions('), source.indexOf('function setInstrument('));
+  assert.deepEqual([...menu.matchAll(/label: '([^']+)'/g)].map(match => match[1]), ['Duplicate', 'Delete']);
+  assert.ok(menu.includes('copyTrack(id)'));
+  assert.ok(menu.includes('deleteTrack(id)'));
+  assert.ok(menu.includes('project.tracks.length <= 1'));
+  assert.ok(source.includes('oncontextmenu={event => openTrackContext(event, track.id)}'));
+  assert.ok(source.includes('const copy = duplicateTrack(project.tracks[index]);'));
+  assert.ok(source.includes('project.tracks.filter(track => track.id !== id)'));
+});
+
+test('context menus allow secondary clicks through while ordinary outside clicks only dismiss', () => {
+  const source = readFileSync(path.join(root, 'src/components/ContextMenu.svelte'), 'utf8');
+  assert.ok(source.includes('dialog.show()'));
+  assert.ok(!source.includes('dialog.showModal()'));
+  const outsidePress = source.slice(source.indexOf('function outsidePointerDown('), source.indexOf('function finishDismiss('));
+  assert.match(outsidePress, /if \(event.button === 2\) \{\s*close\(\);\s*return;/);
+  assert.ok(outsidePress.indexOf('event.preventDefault()') > outsidePress.indexOf('if (event.button === 2)'));
+  assert.ok(outsidePress.includes('dialog.setPointerCapture(event.pointerId)'));
+  assert.match(source, /event.key === 'Escape'[^]*?close\(\)/);
+  for (const [event, handler] of [
+    ['pointerdown', 'outsidePointerDown'], ['pointerup', 'finishDismiss'],
+    ['pointercancel', 'finishDismiss'], ['contextmenu', 'nextContext']
+  ]) {
+    assert.ok(source.includes(`window.addEventListener('${event}', ${handler}, true)`));
+    assert.ok(source.includes(`window.removeEventListener('${event}', ${handler}, true)`));
+  }
+});
+
+test('new context locations remount menus even when replacement happens in the same event', () => {
+  const app = readFileSync(path.join(root, 'src/App.svelte'), 'utf8');
+  const arrangement = readFileSync(path.join(root, 'src/components/ArrangementEditor.svelte'), 'utf8');
+  assert.match(app, /\{#key trackContext\}\s*<ContextMenu/);
+  assert.match(app, /\{#key noteContext\}\s*<ContextMenu/);
+  assert.match(arrangement, /\{#key context\}\s*<ContextMenu/);
+});
