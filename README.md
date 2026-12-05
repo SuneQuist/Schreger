@@ -27,9 +27,14 @@ Schreger is designed for desktop browsers, tablets and phones. A larger screen i
 - Ghost notes, mute, solo, independent track duplication and timeline navigation.
 - Tempo and meter changes, looping and playback controls.
 
+<img width="1914" height="736" alt="Skærmbillede 2026-12-06 004522" src="https://github.com/user-attachments/assets/a8aad6c2-04cc-4cb2-ba26-0d55c734e6b1" />
+<img width="1912" height="800" alt="Skærmbillede 2026-12-06 004620" src="https://github.com/user-attachments/assets/102d3d3a-857c-46ad-b998-82147117aba8" />
+
 ### Play and record
 
 Play virtual instruments in Realistic mode or connect a compatible MIDI controller. Record a take alongside your composition, listen back, and decide whether to keep it. Recordings capture editable notes and supported MIDI controller changes rather than microphone audio.
+
+<img width="1134" height="642" alt="image" src="https://github.com/user-attachments/assets/55720e7e-933a-4639-b65a-e5995fdaab1b" />
 
 ### Shape your sound
 
@@ -42,6 +47,8 @@ The Soundboard combines three panels:
 | Automation | Time-based parameter changes with Step, Linear and Smooth transitions where applicable |
 
 A live spectrum and waveform analyzer helps you inspect the selected instrument. GeneralUser GS provides the default instrument library; additional SF2 and SF3 SoundFonts can be imported locally. MuseScore General is available as an optional library when supplied by the installation.
+
+<img width="1019" height="903" alt="Skærmbillede 2026-12-06 004553" src="https://github.com/user-attachments/assets/e0e1bb58-3c75-484e-acc8-571b3d25ac7b" />
 
 ## Import and export
 
