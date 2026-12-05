@@ -893,6 +893,7 @@
     zoom,
     minimum: MIN_EDITOR_ZOOM,
     onZoom,
+    panEnabled: tool === 'pan',
     scale: pixelsPerTick,
     origin: LABEL_WIDTH,
     pinnedLeft: LABEL_WIDTH,

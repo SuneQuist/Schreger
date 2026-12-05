@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Schreger — touch navigation fixture</title>
+  <link rel="stylesheet" href="../src/app.css">
+</head>
+<body>
+  <!-- Run using the Vite development server at /tests/mobile-pan.html. -->
+  <div class="studio mobile-studio">
+    <div class="studio-toolbar">
+      <button id="pan" aria-pressed="false">Pan</button>
+      <button id="switch">Switch grid / arrangement</button>
+      <span id="status">No edits</span>
+    </div>
+    <div class="workspace">
+      <main class="center">
+        <div class="grid-scroll" id="grid">
+          <div class="grid-panes" style="width:2078px;height:1828px;grid-template-columns:78px 2000px;grid-template-rows:28px 1800px">
+            <div class="grid-corner"></div>
+            <div class="grid-ruler"><svg width="2000" height="28"><rect width="2000" height="28" fill="#444"/></svg></div>
+            <div class="grid-labels"><svg width="78" height="1800"><rect width="78" height="1800" fill="white"/></svg></div>
+            <svg class="grid-notes" width="2000" height="1800"><rect width="2000" height="1800" fill="#333"/></svg>
+          </div>
+        </div>
+        <div class="arrangement arrangement-workspace" id="arrangement" style="display:none">
+          <div class="arrangement-viewport">
+            <div class="arrangement-content" style="width:2000px">
+              <div class="bar-ruler">Bars</div>
+              <div id="tracks"></div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+  <script type="module">
+    import { timelineViewport } from '../src/ui/timeline-viewport.ts';
+
+    const grid = document.getElementById('grid');
+    const arrangement = document.getElementById('arrangement');
+    const laneViewport = arrangement.querySelector('.arrangement-viewport');
+    const toggle = document.getElementById('pan');
+    const status = document.getElementById('status');
+    const tracks = document.getElementById('tracks');
+    let panEnabled = false;
+    let edits = 0;
+    let pending = false;
+
+    for (let index = 0; index < 14; index++) {
+      const lane = document.createElement('div');
+      lane.className = 'section-lane';
+      lane.style.height = '56px';
+      lane.textContent = `Instrument ${index + 1}`;
+      tracks.append(lane);
+    }
+
+    const actions = [grid, laneViewport].map(viewport => {
+      let options = {
+        zoom: 100, minimum: 50, scale: 1, markerTick: null, resetVersion: 0,
+        panEnabled, onZoom(zoom) {
+          options = { ...options, zoom, scale: zoom / 100 };
+          action.update(options);
+          viewport.dataset.zoom = String(zoom);
+        }
+      };
+      const action = timelineViewport(viewport, options);
+
+      // Simulated note editor: record an edit only when a pointer reaches the
+      // editing surface and is released without cancellation.
+      viewport.addEventListener('pointerdown', () => pending = true);
+      viewport.addEventListener('pointercancel', () => pending = false);
+      viewport.addEventListener('pointerup', () => {
+        if (pending) {
+          edits++;
+          status.textContent = `${edits} edits`;
+        }
+        pending = false;
+      });
+
+      return enabled => {
+        options = { ...options, panEnabled: enabled };
+        viewport.classList.toggle('tool-pan', enabled);
+        action.update(options);
+      };
+    });
+
+    toggle.addEventListener('click', () => {
+      panEnabled = !panEnabled;
+      toggle.setAttribute('aria-pressed', String(panEnabled));
+      actions.forEach(update => update(panEnabled));
+    });
+
+    document.getElementById('switch').addEventListener('click', () => {
+      const showArrangement = arrangement.style.display === 'none';
+      arrangement.style.display = showArrangement ? '' : 'none';
+      grid.style.display = showArrangement ? 'none' : '';
+    });
+  </script>
+</body>
+</html>

@@ -46,7 +46,8 @@ interface Contact {
 }
 
 interface TouchCallbacks {
-  onStart: (pair: TouchPair) => void;
+  panEnabled: () => boolean;
+  onStart: (pair: TouchPair, single: boolean) => void;
   onMove: (pair: TouchPair) => void;
   onEnd: () => void;
 }
@@ -72,8 +73,8 @@ export function touchHold(node: Element, handler: (point: TouchPoint) => void) {
   };
 }
 
-// One pointer still reaches the existing editing handlers. Once a second
-// contact arrives, cancel their draft and own the rest of the gesture.
+// Pan mode owns the first contact. In Edit mode, one pointer reaches the
+// editing handlers until a second contact cancels the draft and starts navigation.
 export function attachTouchGestures(node: HTMLElement, callbacks: TouchCallbacks) {
   const contacts = new Map<number, Contact>();
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
@@ -89,10 +90,30 @@ export function attachTouchGestures(node: HTMLElement, callbacks: TouchCallbacks
     holdTimer = undefined;
   }
 
-  function pair(): TouchPair | null {
+  function navigationPair(): TouchPair | null {
     const [first, second] = contacts.values();
 
-    return first && second ? touchPair(first.point, second.point) : null;
+    if (contacts.size === 2 && first && second)
+      return touchPair(first.point, second.point);
+
+    if (contacts.size === 1 && first && callbacks.panEnabled())
+      return { center: first.point, distance: 1 };
+
+    return null;
+  }
+
+  function restartNavigation() {
+    if (navigating) {
+      navigating = false;
+      callbacks.onEnd();
+    }
+
+    const currentPair = navigationPair();
+
+    if (currentPair) {
+      navigating = true;
+      callbacks.onStart(currentPair, contacts.size === 1);
+    }
   }
 
   function cancelDraft(pointer: number, contact: Contact) {
@@ -147,6 +168,17 @@ export function attachTouchGestures(node: HTMLElement, callbacks: TouchCallbacks
     contacts.set(event.pointerId, { start: point, point, target: event.target, path });
 
     if (contacts.size === 1) {
+      // In Pan mode, never send the initial contact to an editing surface.
+      // This also avoids a long press accidentally opening note actions.
+      if (callbacks.panEnabled()) {
+        consumed = true;
+        suppressClick = true;
+        restartNavigation();
+        node.setPointerCapture(event.pointerId);
+        own(event);
+        return;
+      }
+
       const surface = event.target.closest('[data-touch-hold]');
 
       if (surface && node.contains(surface)) {
@@ -168,7 +200,6 @@ export function attachTouchGestures(node: HTMLElement, callbacks: TouchCallbacks
     }
 
     clearHold();
-    const currentPair = pair();
 
     if (!consumed) {
       consumed = true;
@@ -180,13 +211,7 @@ export function attachTouchGestures(node: HTMLElement, callbacks: TouchCallbacks
       }
     }
 
-    if (contacts.size === 2 && currentPair) {
-      navigating = true;
-      callbacks.onStart(currentPair);
-    } else if (navigating) {
-      navigating = false;
-      callbacks.onEnd();
-    }
+    restartNavigation();
 
     for (const pointer of contacts.keys())
       node.setPointerCapture(pointer);
@@ -211,9 +236,9 @@ export function attachTouchGestures(node: HTMLElement, callbacks: TouchCallbacks
     if (!consumed)
       return;
 
-    const currentPair = pair();
+    const currentPair = navigationPair();
 
-    if (navigating && contacts.size === 2 && currentPair)
+    if (navigating && currentPair)
       callbacks.onMove(currentPair);
 
     own(event);
@@ -226,17 +251,8 @@ export function attachTouchGestures(node: HTMLElement, callbacks: TouchCallbacks
     clearHold();
     contacts.delete(event.pointerId);
 
-    if (navigating && contacts.size !== 2) {
-      navigating = false;
-      callbacks.onEnd();
-    } else if (consumed && contacts.size === 2) {
-      const currentPair = pair();
-
-      if (currentPair) {
-        navigating = true;
-        callbacks.onStart(currentPair);
-      }
-    }
+    if (consumed)
+      restartNavigation();
 
     if (consumed)
       own(event);
@@ -269,6 +285,7 @@ export function attachTouchGestures(node: HTMLElement, callbacks: TouchCallbacks
   node.addEventListener('pointercancel', finish, true);
   node.addEventListener('lostpointercapture', lostCapture, true);
   node.addEventListener('click', click, true);
+  node.addEventListener('dblclick', click, true);
   node.addEventListener('contextmenu', contextmenu, true);
 
   return () => {
@@ -279,6 +296,7 @@ export function attachTouchGestures(node: HTMLElement, callbacks: TouchCallbacks
     node.removeEventListener('pointercancel', finish, true);
     node.removeEventListener('lostpointercapture', lostCapture, true);
     node.removeEventListener('click', click, true);
+    node.removeEventListener('dblclick', click, true);
     node.removeEventListener('contextmenu', contextmenu, true);
     contacts.clear();
   };

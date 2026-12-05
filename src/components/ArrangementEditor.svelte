@@ -454,6 +454,7 @@
     bind:clientWidth={viewportWidth}
     use:timelineViewport={{
       zoom, minimum: MIN_ARRANGEMENT_ZOOM, onZoom,
+      panEnabled: tool === 'pan',
       scale: width / totalTicks, markerTick: position, resetVersion
     }}>
     <div class="arrangement-content" bind:this={content} style:width={`${width}px`}>

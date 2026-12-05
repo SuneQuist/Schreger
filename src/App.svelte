@@ -1472,8 +1472,10 @@
         metronome = false;
       }
 
-      if (!next)
+      if (!next) {
         closeMobileSettings();
+        editorTool = 'edit';
+      }
 
       compact = next;
       arrangementActionsOpen = false;
@@ -1699,7 +1701,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v0.19">Schreger</div>
+      <div class="brand" title="Schreger · v0.19.1">Schreger</div>
 
       <input
         class="project-name"
@@ -1792,7 +1794,21 @@
 
     {:else}
       <div class="mobile-header">
-        <div class="brand" title="Schreger · v0.19">Schreger</div>
+        <div class="mobile-brand-row">
+          <div class="brand" title="Schreger · v0.19.1">Schreger</div>
+          <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
+            <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 0 12" transform="translate(0 -2)" />
+              </svg>
+            </button>
+            <button class="mobile-icon" aria-label="Redo" title="Redo" disabled={busy || !future.length} onclick={redo}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M15 5l5 5-5 5m5-5H10a6 6 0 0 0 0 12" transform="translate(0 -2)" />
+              </svg>
+            </button>
+          </div>
+        </div>
         <div class="mobile-toolbar">
           <div class="mobile-button-group">
             <button class="mobile-icon" aria-label="Music theory" title="Music theory" onclick={() => theoryOpen = true}>
@@ -1827,6 +1843,14 @@
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="1" /><path d="M9 4v16m6-16v16" /><path d="M7 4h3v9H7zm6 0h3v9h-3z" fill="currentColor" /></svg>
             </button>
           </div>
+          <button class="mobile-icon mobile-pan" class:engaged={editorTool === 'pan'}
+            aria-label="Pan" aria-pressed={editorTool === 'pan'}
+            title={editorTool === 'pan' ? 'Pan on: drag to scroll. Tap to edit.' : 'Pan: drag to scroll'}
+            onclick={() => editorTool = editorTool === 'pan' ? 'edit' : 'pan'}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3" />
+            </svg>
+          </button>
         </div>
       </div>
       <div class="mobile-track-bar">

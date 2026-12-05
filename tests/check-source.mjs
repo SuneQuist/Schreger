@@ -72,6 +72,7 @@ const requiredFiles = [
   'tests/harmony.test.cjs',
   'tests/touch.test.cjs',
   'tests/compact-layout.html',
+  'tests/mobile-pan.html',
   'src/components/TheoryReference.svelte',
   'src/components/MobileSettings.svelte',
   'src/components/NoteActions.svelte',

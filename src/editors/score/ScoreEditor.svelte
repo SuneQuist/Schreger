@@ -89,7 +89,8 @@
 
     // Depend on the exact position, not just the measure, so a seek within
     // the same bar also returns from a manually browsed score page.
-    page = rewound ? 0 : markerPage;
+    if (rewound || !untrack(() => tool === 'pan'))
+      page = rewound ? 0 : markerPage;
   });
 
   function goToPage(index: number) {
@@ -306,6 +307,7 @@
     zoom,
     minimum: MIN_SCORE_ZOOM,
     onZoom,
+    panEnabled: tool === 'pan',
     scale: paperScale,
     markerTick: playhead,
     markerSelector: '.score-playhead',

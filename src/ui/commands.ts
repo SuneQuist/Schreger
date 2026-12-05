@@ -167,11 +167,13 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
   },
   {
     title: 'Touch editing',
-    context: 'Phones and tablets. Edit by default; use Select for groups or two fingers for navigation.',
+    context: 'Phones and tablets. Edit by default; use Select for groups, or Pan and drag to navigate.',
     commands: [
       { keys: ['Tap or drag'], action: 'Create, move or resize notes and sections' },
       { keys: ['Settings', 'Select multiple'], action: 'Toggle selections; drag a rectangle in the simplified editor' },
+      { keys: ['Pan', 'Drag'], action: 'Scroll horizontally or vertically with one finger without editing' },
       { keys: ['Two-finger drag'], action: 'Pan a music viewport without editing' },
+      { keys: ['Undo / Redo icons'], action: 'Undo or redo an edit from the mobile header' },
       { keys: ['Pinch'], action: 'Zoom around the midpoint of two fingers' },
       { keys: ['Tap ruler'], action: 'Set the playback marker' },
       { keys: ['Long-press note or section'], action: 'Open contextual editing actions' },

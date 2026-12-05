@@ -15,6 +15,7 @@ export interface ViewportOptions {
   fallbackSelector?: string;
   resetVersion: number;
   vertical?: boolean;
+  panEnabled?: boolean;
 }
 
 interface ZoomAnchor {
@@ -36,10 +37,12 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
   let reveal = true;
   let rewind = false;
   let pan: { pointer: number; x: number; y: number; left: number; top: number } | null = null;
+  let suppressPanClick = false;
 
   interface PinchSession {
     initial: TouchPair;
     current: TouchPair;
+    single: boolean;
     zoom: number;
     scale: number;
     left: number;
@@ -102,14 +105,20 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       const origin = options.origin ?? 0;
       const inset = options.pinnedLeft ?? 0;
       const ratio = gesture.scale > 0 ? options.scale / gesture.scale : 1;
-      const initialX = Math.max(inset, gesture.initial.center.clientX - bounds.left - node.clientLeft);
-      const currentX = Math.max(inset, gesture.current.center.clientX - bounds.left - node.clientLeft);
+      const initialX = gesture.initial.center.clientX - bounds.left - node.clientLeft;
+      const currentX = gesture.current.center.clientX - bounds.left - node.clientLeft;
       const initialY = gesture.initial.center.clientY - bounds.top - node.clientTop;
       const currentY = gesture.current.center.clientY - bounds.top - node.clientTop;
 
-      node.scrollLeft = pinchScroll(gesture.left, initialX, currentX, ratio, origin, maxScroll);
-      node.scrollTop = pinchScroll(gesture.top, initialY, currentY, options.vertical ? ratio : 1, 0,
-        Math.max(0, node.scrollHeight - node.clientHeight));
+      if (gesture.single) {
+        // A one-finger pan must also work when it starts over a pinned label.
+        node.scrollLeft = gesture.left + initialX - currentX;
+        node.scrollTop = gesture.top + initialY - currentY;
+      } else {
+        node.scrollLeft = pinchScroll(gesture.left, Math.max(inset, initialX), Math.max(inset, currentX), ratio, origin, maxScroll);
+        node.scrollTop = pinchScroll(gesture.top, initialY, currentY, options.vertical ? ratio : 1, 0,
+          Math.max(0, node.scrollHeight - node.clientHeight));
+      }
 
       pendingPinch = null;
       anchor = null;
@@ -137,7 +146,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       anchor = null;
     }
 
-    if (reveal && !pinch && !pendingPinch) {
+    if (reveal && !options.panEnabled && !pan && !pinch && !pendingPinch) {
       const marker = markerPosition();
 
       if (marker !== null) {
@@ -230,10 +239,21 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
   }
 
   function beginPan(event: PointerEvent) {
-    if (!options.vertical || event.button !== 1)
+    suppressPanClick = false;
+
+    if (event.pointerType === 'touch')
+      return;
+
+    const middleMouse = options.vertical && event.button === 1;
+    const explicitPan = options.panEnabled && event.button === 0;
+
+    if (!middleMouse && !explicitPan)
       return;
 
     event.preventDefault();
+    event.stopImmediatePropagation();
+    reveal = false;
+    suppressPanClick = true;
 
     pan = {
       pointer: event.pointerId,
@@ -251,6 +271,9 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
     if (!pan || pan.pointer !== event.pointerId)
       return;
 
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    reveal = false;
     node.scrollLeft = pan.left - (event.clientX - pan.x);
     node.scrollTop = pan.top - (event.clientY - pan.y);
   }
@@ -259,17 +282,40 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
     if (!pan || pan.pointer !== event.pointerId)
       return;
 
+    if (event.type !== 'lostpointercapture') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+
     pan = null;
+    reveal = false;
     node.classList.remove('paper-panning');
 
     if (node.hasPointerCapture(event.pointerId))
       node.releasePointerCapture(event.pointerId);
   }
 
+  function cancelPanClick(event: MouseEvent) {
+    if (suppressPanClick && event.detail !== 0) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }
+
   const detachTouch = attachTouchGestures(node, {
-    onStart: pair => {
+    panEnabled: () => Boolean(options.panEnabled),
+    onStart: (pair, single) => {
+      // Apply the last pending movement before rebasing a new contact count.
+      if (pendingPinch) {
+        if (frame !== null)
+          cancelAnimationFrame(frame);
+
+        reveal = false;
+        flush();
+      }
+
       pinch = {
-        initial: pair, current: pair, zoom: options.zoom, scale: options.scale,
+        initial: pair, current: pair, single, zoom: options.zoom, scale: options.scale,
         left: node.scrollLeft, top: node.scrollTop
       };
       reveal = false;
@@ -283,10 +329,12 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       pendingPinch = pinch;
       reveal = false;
 
-      const zoom = pinchZoom(pinch.zoom, pinch.initial.distance, pair.distance, options.minimum);
+      if (!pinch.single) {
+        const zoom = pinchZoom(pinch.zoom, pinch.initial.distance, pair.distance, options.minimum);
 
-      if (zoom !== options.zoom)
-        options.onZoom(zoom);
+        if (zoom !== options.zoom)
+          options.onZoom(zoom);
+      }
 
       schedule();
     },
@@ -299,11 +347,14 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
   node.addEventListener('wheel', wheel, { passive: false });
   node.addEventListener('keydown', keydown);
   node.addEventListener('scroll', scrolled);
-  node.addEventListener('pointerdown', beginPan);
-  node.addEventListener('pointermove', movePan);
-  node.addEventListener('pointerup', finishPan);
-  node.addEventListener('pointercancel', finishPan);
-  node.addEventListener('lostpointercapture', finishPan);
+  node.addEventListener('pointerdown', beginPan, true);
+  node.addEventListener('pointermove', movePan, true);
+  node.addEventListener('pointerup', finishPan, true);
+  node.addEventListener('pointercancel', finishPan, true);
+  node.addEventListener('lostpointercapture', finishPan, true);
+
+  node.addEventListener('click', cancelPanClick, true);
+  node.addEventListener('dblclick', cancelPanClick, true);
 
   schedule();
 
@@ -312,7 +363,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       if (next.resetVersion !== options.resetVersion) {
         rewind = true;
         reveal = true;
-      } else if (next.markerTick !== options.markerTick) {
+      } else if (next.markerTick !== options.markerTick && !next.panEnabled) {
         reveal = true;
       }
 
@@ -320,8 +371,13 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
         rememberAnchor(horizontalCenter(), lastScrollLeft, node.clientHeight / 2, lastScrollTop);
 
       // A score page can be replaced while its marker is still at the same tick.
-      if (next.fallbackSelector !== options.fallbackSelector && next.markerTick !== null)
+      if (next.fallbackSelector !== options.fallbackSelector && next.markerTick !== null && !next.panEnabled)
         reveal = true;
+
+      // Browsing in Pan mode must not snap back to a stationary marker
+      // when returning to Edit. A subsequent playback tick resumes following.
+      if (next.panEnabled && !rewind)
+        reveal = false;
 
       options = next;
 
@@ -330,14 +386,16 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
     },
     destroy() {
       detachTouch();
+      node.removeEventListener('click', cancelPanClick, true);
+      node.removeEventListener('dblclick', cancelPanClick, true);
       node.removeEventListener('wheel', wheel);
       node.removeEventListener('keydown', keydown);
       node.removeEventListener('scroll', scrolled);
-      node.removeEventListener('pointerdown', beginPan);
-      node.removeEventListener('pointermove', movePan);
-      node.removeEventListener('pointerup', finishPan);
-      node.removeEventListener('pointercancel', finishPan);
-      node.removeEventListener('lostpointercapture', finishPan);
+      node.removeEventListener('pointerdown', beginPan, true);
+      node.removeEventListener('pointermove', movePan, true);
+      node.removeEventListener('pointerup', finishPan, true);
+      node.removeEventListener('pointercancel', finishPan, true);
+      node.removeEventListener('lostpointercapture', finishPan, true);
 
       if (pan) {
         node.classList.remove('paper-panning');

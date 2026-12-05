@@ -447,3 +447,25 @@ test('pinned-grid viewport follows a marker hidden beneath labels and preserves 
     assert.equal(viewport.scrollLeft, oldScroll * 1.25);
   });
 });
+
+test('explicit Pan mode prevents playhead following until editing resumes, but rewind still works', () => {
+  fixture(({ viewport, update, flush }) => {
+    viewport.scrollLeft = 600;
+    viewport.emit('scroll');
+    update({ panEnabled: true, markerTick: 3000 });
+    flush();
+    assert.equal(viewport.scrollLeft, 600);
+
+    update({ panEnabled: false });
+    flush();
+    assert.equal(viewport.scrollLeft, 600);
+
+    update({ markerTick: 3100 });
+    flush();
+    assert.equal(viewport.scrollLeft, 2975);
+
+    update({ panEnabled: true, markerTick: 0, resetVersion: 1 });
+    flush();
+    assert.equal(viewport.scrollLeft, 0);
+  });
+});

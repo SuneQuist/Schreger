@@ -104,3 +104,20 @@ test('harmony modal shares existing placement and blocks global editing shortcut
   assert.ok(modal.includes('dialog.showModal()'));
   assert.ok(modal.includes('onInsert(preview.notes)'));
 });
+
+test('mobile header exposes existing undo and redo handlers and the navigation toggle', () => {
+  const app = read('src/App.svelte');
+  const mobile = app.slice(app.indexOf('<div class="mobile-header">'), app.indexOf('{#if exporting}'));
+  assert.match(mobile, /aria-label="Undo"[^>]+onclick=\{undo\}/);
+  assert.match(mobile, /aria-label="Redo"[^>]+onclick=\{redo\}/);
+  assert.ok(mobile.includes("editorTool = editorTool === 'pan' ? 'edit' : 'pan'"));
+  assert.ok(mobile.includes("aria-pressed={editorTool === 'pan'}"));
+});
+
+test('Pan mode reaches all three viewport actions, not just the editing guards', () => {
+  for (const file of ['src/editors/GridEditor.svelte', 'src/components/ArrangementEditor.svelte', 'src/editors/score/ScoreEditor.svelte']) {
+    const component = read(file);
+    assert.match(component, /use:timelineViewport=\{\{[^]*?panEnabled: tool === 'pan'/);
+  }
+  assert.ok(read('src/app.css').includes('.mobile-settings .instrument-picker {\n  flex: none;'));
+});

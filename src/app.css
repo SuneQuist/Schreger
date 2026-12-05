@@ -2166,40 +2166,49 @@ select:not([multiple]):not([size]) {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding-bottom: 8px;
+  gap: 6px;
+  padding-bottom: 6px;
+}
+
+.mobile-brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
 }
 
 .mobile-header .brand {
   font-size: clamp(30px, 8vw, 36px);
   line-height: 1.15;
-  text-align: center;
+  text-align: left;
+  white-space: nowrap;
 }
 
 .mobile-toolbar {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: clamp(6px, 3vw, 24px);
+  gap: clamp(3px, 1.2vw, 10px);
   width: 100%;
 }
 
 .mobile-button-group {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 .mobile-button-group.segmented-controls {
   gap: 0;
 }
 
-.mobile-toolbar .mobile-icon {
+.mobile-header .mobile-icon {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: clamp(34px, 10.2vw, 44px);
+  width: clamp(33px, 9.5vw, 44px);
   min-height: 44px;
   padding: 0;
   border-radius: 3px;
@@ -2208,26 +2217,26 @@ select:not([multiple]):not([size]) {
   touch-action: manipulation;
 }
 
-.mobile-toolbar .segmented-controls > button {
+.mobile-header .segmented-controls > button {
   border-radius: 0;
 }
 
-.mobile-toolbar .segmented-controls > button:first-child {
+.mobile-header .segmented-controls > button:first-child {
   border-radius: 3px 0 0 3px;
 }
 
-.mobile-toolbar .segmented-controls > button:last-child {
+.mobile-header .segmented-controls > button:last-child {
   border-radius: 0 3px 3px 0;
 }
 
-.mobile-toolbar .mobile-icon svg {
+.mobile-header .mobile-icon svg {
   display: block;
   width: 22px;
   height: 22px;
   flex: none;
 }
 
-.mobile-toolbar .mobile-icon.primary {
+.mobile-header .mobile-icon.primary {
   color: var(--primary-text);
   background: var(--primary);
 }
@@ -2240,6 +2249,22 @@ select:not([multiple]):not([size]) {
 
 .mobile-toolbar .mobile-stop {
   color: var(--error);
+}
+
+.mobile-header .mobile-icon.engaged {
+  background: var(--engaged);
+  border-color: var(--engaged);
+  color: var(--engaged-text);
+}
+
+.tool-pan,
+.tool-pan :is(svg, button, .grid-notes, .score-surface) {
+  cursor: grab !important;
+}
+
+.tool-pan:active,
+.tool-pan:active :is(svg, button, .grid-notes, .score-surface) {
+  cursor: grabbing !important;
 }
 
 .mobile-track-bar {
@@ -2309,12 +2334,14 @@ select:not([multiple]):not([size]) {
 .mobile-studio .arrangement-workspace {
   flex: 1 1 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .mobile-studio .arrangement-workspace .arrangement-viewport {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   max-height: none;
   min-height: 0;
+  overflow: auto;
 }
 
 .mobile-studio .arrangement-track-name {
@@ -2485,6 +2512,13 @@ select:not([multiple]):not([size]) {
   min-width: 0;
 }
 
+/* The picker is a horizontal flex item on desktop. In this vertical
+   form it must use its natural height, not its desktop width as height. */
+.mobile-settings .instrument-picker {
+  flex: none;
+  max-width: none;
+}
+
 .mobile-settings .editor-field label {
   font-size: 15px;
 }
@@ -2536,12 +2570,33 @@ select:not([multiple]):not([size]) {
   font-size: 18px;
 }
 
-@media (min-width: 560px) and (orientation: landscape) {
+@media (min-width: 720px) and (orientation: landscape) {
   .mobile-header {
-    flex-direction: row;
-    justify-content: center;
-    gap: 24px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
     padding-bottom: 4px;
+  }
+
+  .mobile-brand-row {
+    display: contents;
+  }
+
+  .mobile-header .brand {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .mobile-history {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .mobile-toolbar {
+    grid-column: 2;
+    grid-row: 1;
   }
 
   .mobile-header .brand {

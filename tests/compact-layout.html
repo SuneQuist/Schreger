@@ -11,7 +11,12 @@
   <div class="studio mobile-studio">
     <div class="studio-toolbar">
       <div class="mobile-header">
-        <div class="brand">Schreger</div>
+        <div class="mobile-brand-row">
+          <div class="brand">Schreger</div>
+          <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
+            <button class="mobile-icon" aria-label="Undo">↶</button><button class="mobile-icon" aria-label="Redo">↷</button>
+          </div>
+        </div>
         <div class="mobile-toolbar">
           <div class="mobile-button-group">
             <button class="mobile-icon" aria-label="Music theory">◇</button>
@@ -26,6 +31,7 @@
             <button class="mobile-icon" aria-label="Arrangement">☰</button>
             <button class="mobile-icon engaged" aria-label="Instrument editor">▥</button>
           </div>
+          <button class="mobile-icon mobile-pan" aria-label="Pan" aria-pressed="false">✥</button>
         </div>
       </div>
       <div class="mobile-track-bar">
@@ -55,15 +61,34 @@
     <div class="mobile-settings-body">
       <button class="settings-category"><span>Project<small>Open, save, import and export</small></span><span>›</span></button>
       <button class="settings-category"><span>Arrangement<small>Tempo, meter and song duration</small></span><span>›</span></button>
-      <button class="settings-category"><span>Instrument<small>Instrument, notation and editing</small></span><span>›</span></button>
+      <button class="settings-category" id="instrument-settings"><span>Instrument<small>Instrument, notation and editing</small></span><span>›</span></button>
       <button class="settings-category"><span>Sound<small>Volume, effects and repetition</small></span><span>›</span></button>
       <button class="settings-category"><span>Application<small>Appearance, recovery and offline</small></span><span>›</span></button>
+    </div>
+    <div class="mobile-settings-body" id="instrument-fields" hidden>
+      <div class="editor-field"><label>Name</label><input value="Lead Guitar" /></div>
+      <div class="editor-field instrument-field">
+        <label>Instrument</label>
+        <div class="instrument-picker"><div class="instrument-picker-input"><input value="Nylon Guitar" /></div></div>
+      </div>
+      <div class="editor-field"><label>Layout</label><select><option>Auto (tablature)</option></select></div>
     </div>
   </dialog>
   <script>
     const dialog = document.querySelector('.mobile-settings');
     document.getElementById('settings').addEventListener('click', () => dialog.showModal());
-    document.getElementById('close').addEventListener('click', () => dialog.close());
+    const categories = dialog.querySelector('.mobile-settings-body');
+    const fields = document.getElementById('instrument-fields');
+    fields.style.display = 'none';
+    document.getElementById('instrument-settings').addEventListener('click', () => {
+      categories.style.display = 'none';
+      fields.style.display = 'flex';
+    });
+    document.getElementById('close').addEventListener('click', () => {
+      dialog.close();
+      categories.style.display = '';
+      fields.style.display = 'none';
+    });
   </script>
 </body>
 </html>

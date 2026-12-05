@@ -68,3 +68,102 @@ test('touch cancellation is shared and the score defers its edits until release'
   assert.ok(grid.includes('use:touchHold={openNoteContext}'));
   assert.ok(arrangement.includes('use:touchHold='));
 });
+
+// Exercise the capture-phase gesture controller independently of Svelte.
+// Real pointer capture and scroll geometry are covered by the browser fixture.
+function withTouchFixture(run) {
+  const OriginalElement = global.Element;
+  const OriginalPointerEvent = global.PointerEvent;
+  const listeners = new Map();
+  const captures = new Set();
+  const events = [];
+  let panEnabled = true;
+
+  class Surface {
+    closest() { return null; }
+    hasPointerCapture(pointer) { return captures.has(pointer); }
+    setPointerCapture(pointer) { captures.add(pointer); }
+    releasePointerCapture(pointer) { captures.delete(pointer); }
+    addEventListener(type, handler) { listeners.set(type, handler); }
+    removeEventListener(type) { listeners.delete(type); }
+    dispatchEvent(event) { events.push(['cancel', event.pointerId]); }
+  }
+
+  global.Element = Surface;
+  global.PointerEvent = class { constructor(type, data) { Object.assign(this, { type, ...data }); } };
+  const node = new Surface();
+  const child = new Surface();
+  const { attachTouchGestures } = require(path.join(build, 'ui/touch-gestures.js'));
+  const detach = attachTouchGestures(node, {
+    panEnabled: () => panEnabled,
+    onStart: (pair, single) => events.push(['start', single, pair.center]),
+    onMove: pair => events.push(['move', pair.center]),
+    onEnd: () => events.push(['end'])
+  });
+
+  function send(type, pointerId, clientX, clientY) {
+    const event = {
+      type, pointerId, clientX, clientY, pointerType: 'touch', target: child, detail: 1,
+      prevented: false, stopped: false,
+      composedPath: () => [child, node],
+      preventDefault() { this.prevented = true; },
+      stopImmediatePropagation() { this.stopped = true; }
+    };
+    listeners.get(type)?.(event);
+    return event;
+  }
+
+  try {
+    run({ send, events, captures, setPan: value => panEnabled = value });
+  } finally {
+    detach();
+    global.Element = OriginalElement;
+    global.PointerEvent = OriginalPointerEvent;
+  }
+}
+
+test('one-finger Pan owns the first contact and suppresses editing and compatibility clicks', () => {
+  withTouchFixture(({ send, events, captures }) => {
+    const start = send('pointerdown', 1, 200, 300);
+    assert.equal(start.stopped, true);
+    assert.ok(captures.has(1));
+    assert.equal(send('pointermove', 1, 120, 200).prevented, true);
+    assert.equal(send('pointerup', 1, 120, 200).stopped, true);
+    assert.equal(send('click', 1, 120, 200).stopped, true);
+    assert.equal(send('dblclick', 1, 120, 200).stopped, true);
+    assert.deepEqual(events, [
+      ['start', true, { clientX: 200, clientY: 300 }],
+      ['move', { clientX: 120, clientY: 200 }],
+      ['end']
+    ]);
+    assert.equal(captures.size, 0);
+  });
+});
+
+test('Pan can become a pinch and then continue as a one-finger drag without cancelling a nonexistent draft', () => {
+  withTouchFixture(({ send, events }) => {
+    send('pointerdown', 1, 100, 200);
+    send('pointerdown', 2, 200, 200);
+    send('pointermove', 2, 250, 200);
+    send('pointerup', 2, 250, 200);
+    send('pointermove', 1, 80, 160);
+    send('pointerup', 1, 80, 160);
+    assert.deepEqual(events.filter(event => event[0] === 'start').map(event => event[1]), [true, false, true]);
+    assert.equal(events.filter(event => event[0] === 'cancel').length, 0);
+    assert.equal(events.filter(event => event[0] === 'end').length, 3);
+  });
+});
+
+test('turning Pan off restores single-finger editing and second-contact draft cancellation', () => {
+  withTouchFixture(({ send, events, setPan }) => {
+    setPan(false);
+    assert.equal(send('pointerdown', 1, 100, 200).stopped, false);
+    assert.equal(send('pointerup', 1, 100, 200).stopped, false);
+    assert.equal(send('click', 1, 100, 200).stopped, false);
+    send('pointerdown', 3, 100, 200);
+    assert.equal(send('pointerdown', 4, 200, 200).stopped, true);
+    assert.deepEqual(events, [['cancel', 3], ['start', false, { clientX: 150, clientY: 200 }]]);
+    send('pointerup', 4, 200, 200);
+    assert.equal(send('pointerup', 3, 100, 200).stopped, true);
+  });
+});
