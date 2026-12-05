@@ -1285,12 +1285,30 @@ button.panel-resize:focus-visible {
 .score-import-dialog {
   width: min(940px, calc(100vw - 32px));
   max-height: calc(100dvh - 32px);
-  padding: 18px;
-  overflow: auto;
+  padding: 14px;
+  overflow: hidden;
   border: 1px solid var(--control-line);
   border-radius: 8px;
   background: var(--panel);
   color: var(--text);
+}
+
+.score-import-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.score-import-dialog > .panel-heading,
+.score-import-dialog > .score-import-footer {
+  flex: none;
+}
+
+.score-import-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .score-import-dialog::backdrop {
@@ -1301,10 +1319,40 @@ button.panel-resize:focus-visible {
   margin: 10px 0;
 }
 
+.score-import-modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.score-import-modes label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  background: var(--control);
+  border: 1px solid var(--control-line);
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.score-import-modes label.engaged {
+  border-color: var(--primary);
+}
+
+.score-import-modes small {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.4;
+}
+
 .score-import-file,
 .score-import-summary,
 .score-import-preview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
   padding: 12px 0;
   border-top: 1px solid var(--line);
@@ -1372,6 +1420,8 @@ button.panel-resize:focus-visible {
 }
 
 .score-import-table-scroll {
+  min-width: 0;
+  max-width: 100%;
   margin-top: 10px;
   overflow: auto;
 }
@@ -1398,6 +1448,15 @@ button.panel-resize:focus-visible {
 .score-import-footer {
   justify-content: space-between;
   border-top: 1px solid var(--line);
+  padding-bottom: 0;
+}
+
+@media (max-width: 600px) {
+  .score-import-dialog { padding: 10px; }
+  .score-import-part > label,
+  .score-import-part > select,
+  .score-import-part .instrument-picker { flex: 1 1 100%; max-width: none; }
+  .score-import-footer > button { width: 100%; min-height: 42px; }
 }
 
 

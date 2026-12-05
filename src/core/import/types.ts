@@ -13,6 +13,8 @@ export interface ImportedScore {
   parts: ImportedPart[];
   warnings: string[];
   meter?: [number, number];
+  // Signature identifies accidentals, including the relative major of a minor key.
+  keySignature?: string;
   tempos: TempoChange[];
   duration: number;
 }

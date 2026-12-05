@@ -279,7 +279,7 @@ test('score placement rejects incompatible instruments and oversize arrangements
   const part = parseMusicXml(fixtureXml()).parts[0];
 
   assert.throws(() => importParts(project, [{ part, instrument: gm(0, 'Drum kit', true) }], 0), /matching/i);
-  assert.throws(() => importParts(project, [{ part: { ...part, duration: PPQ * 4 * (MAX_PROJECT_BARS + 1) }, instrument: gm(0, 'Piano') }], 0), /512-bar/i);
+  assert.throws(() => importParts(project, [{ part: { ...part, duration: PPQ * 4 * (MAX_PROJECT_BARS + 1) }, instrument: gm(0, 'Piano') }], 0), new RegExp(`${MAX_PROJECT_BARS}-bar`, 'i'));
   assert.equal(project.tracks[0].notes.length, 0);
 });
 
@@ -426,7 +426,7 @@ test('import accepts exactly the shared bar limit and rejects one additional tic
 
   assert.equal(result.project.bars, MAX_PROJECT_BARS);
   assert.deepEqual(parseProject(JSON.stringify(result.project)), result.project);
-  assert.throws(() => importParts(project, [{ part: { ...part, duration: duration + 1 }, instrument }], 0), /513 bars.*512-bar/);
+  assert.throws(() => importParts(project, [{ part: { ...part, duration: duration + 1 }, instrument }], 0), new RegExp(`${MAX_PROJECT_BARS + 1} bars.*${MAX_PROJECT_BARS}-bar`));
 });
 
 test('overfull recognized MusicXML measures produce warnings without changing durations', () => {
@@ -555,4 +555,194 @@ test('demo loader retains explicit MIDI programs if the catalog is unavailable',
 
 test('demo loader rejects scores without supported notes', async () => {
   await assert.rejects(demoProject('<score-partwise/>', []));
+});
+
+const { openImportedScore, requiredOpenBars } = require(path.join(build, 'core/import/placement.js'));
+const { repeatOrder } = require(path.join(build, 'core/import/repeats.js'));
+const { TempoMap } = require(path.join(build, 'core/tempo.js'));
+const { buildScore } = require(path.join(build, 'core/notation/measure.js'));
+
+function openScore(score) {
+  return openImportedScore(score, score.parts.map(part => ({
+    part, instrument: gm(part.program ?? 0, part.name, part.percussion)
+  }))).project;
+}
+
+test('open score replaces default settings and tracks with the source metadata and exact short rhythms', () => {
+  const score = parseMusicXml(xmlScore(`<measure number="1">
+    <attributes><divisions>960</divisions><key><fifths>2</fifths><mode>minor</mode></key>
+    <time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+    <direction><sound tempo="87.5" dynamics="80"/></direction>
+    ${pitched('D', 4, 60)}${pitched('F', 4, 900, '', 1)}
+    <direction><sound tempo="132"/></direction>
+    ${pitched('A', 4, 1920)}
+  </measure>`));
+  const opened = openScore(score);
+
+  assert.equal(opened.name, 'Test score');
+  assert.equal(opened.tracks.length, 1);
+  assert.equal(opened.bars, 1);
+  assert.equal(opened.bpm, 87.5);
+  assert.deepEqual(opened.timeSignature, [3, 4]);
+  assert.equal(opened.keySignature, 'D'); // two sharps; also B minor
+  assert.deepEqual(opened.tempoChanges, [{ tick: PPQ, bpm: 132 }]);
+  assert.deepEqual(opened.tracks[0].notes.map(note => [note.key, note.start, note.duration, note.velocity]), [
+    [62, 0, 60, 72], [66, 60, 900, 72], [69, 960, 1920, 72]
+  ]);
+  assert.deepEqual(parseProject(JSON.stringify(opened)), opened);
+  assert.equal(requiredOpenBars(score, score.parts), opened.bars);
+});
+
+test('insert keeps destination metadata and preserves intact sub-snap notes on existing tracks', () => {
+  const project = createProject();
+  project.bpm = 112;
+  project.keySignature = 'F';
+  const existing = makeNote(60, PPQ * 2, PPQ);
+  project.tracks[0].notes = [existing];
+  const part = { name: 'Short notes', percussion: false, duration: PPQ,
+    notes: [makeNote(64, 0, 45, 70), makeNote(60, PPQ, 60, 80)] };
+  const placement = importParts(project, [{ part, instrument: project.tracks[0].instrument, trackId: project.tracks[0].id }], PPQ);
+
+  assert.equal(placement.project.bpm, 112);
+  assert.equal(placement.project.keySignature, 'F');
+  assert.deepEqual(placement.project.timeSignature, [4, 4]);
+  assert.equal(placement.skipped, 1);
+  assert.equal(placement.insertedIds.length, 1);
+  assert.ok(placement.project.tracks[0].notes.some(note => note.duration === 45));
+  assert.deepEqual(placement.project.tracks[0].notes.find(note => note.id === existing.id), existing);
+});
+
+test('MusicXML dotted beat tempo is converted, with sound tempo taking precedence', () => {
+  const xml = xmlScore(`<measure number="1">${attributes}
+    <direction><direction-type><metronome><beat-unit>quarter</beat-unit><beat-unit-dot/><per-minute>60</per-minute></metronome></direction-type></direction>
+    ${pitched('C', 4, 4)}
+    <direction><direction-type><metronome><beat-unit>half</beat-unit><per-minute>50</per-minute></metronome></direction-type><sound tempo="115"/></direction>
+    ${pitched('D', 4, 12)}
+  </measure>`);
+  const score = parseMusicXml(xml);
+  assert.deepEqual(score.tempos, [{ tick: 0, bpm: 90 }, { tick: PPQ, bpm: 115 }]);
+  assert.equal(openScore(score).bpm, 90);
+});
+
+test('MusicXML dynamics follow time and staff, not the order of backup elements', () => {
+  const xml = xmlScore(`<measure number="1">${attributes}
+    <direction><offset>4</offset><staff>1</staff><sound dynamics="50"/></direction>
+    ${pitched('C', 4, 4, '<staff>1</staff>')}
+    ${pitched('D', 4, 12, '<staff>1</staff>')}
+    <backup><duration>16</duration></backup>
+    <direction><direction-type><dynamics><ff/></dynamics></direction-type><staff>2</staff></direction>
+    ${pitched('G', 3, 4, '<staff>2</staff>')}
+    ${pitched('A', 3, 12, '<staff>2</staff>').replace('<note>', '<note dynamics="60">')}
+  </measure>`);
+  const score = parseMusicXml(xml);
+  const velocities = Object.fromEntries(score.parts[0].notes.map(note => [note.key, note.velocity]));
+  assert.deepEqual(velocities, { 60: 90, 62: 45, 55: 105, 57: 54 });
+});
+
+test('score measures align across short voices and tempo can be declared on another part', () => {
+  const measures = `<measure number="1">${attributes}${pitched('C', 4, 4)}</measure>
+    <measure number="2">${pitched('D', 4, 16)}</measure>`;
+  const other = `<part id="P2"><measure number="1">${attributes}<direction><sound tempo="76"/></direction>${pitched('C', 3, 16)}</measure>
+    <measure number="2">${pitched('D', 3, 16)}</measure></part>`;
+  const xml = xmlScore(measures).replace('</score-partwise>', other + '</score-partwise>');
+  const score = parseMusicXml(xml);
+  assert.deepEqual(score.parts.map(part => part.notes.map(note => note.start)), [[0, 4 * PPQ], [0, 4 * PPQ]]);
+  assert.equal(score.duration, 8 * PPQ);
+  assert.equal(openScore(score).bpm, 76);
+  assert.ok(score.warnings.some(warning => warning.includes('aligned')));
+});
+
+test('standard repeats and first/second endings expand together with tempo and dynamics', () => {
+  const start = '<barline location="left"><repeat direction="forward"/></barline>';
+  const first = '<barline location="left"><ending number="1" type="start"/></barline>';
+  const end = '<barline location="right"><ending number="1" type="stop"/><repeat direction="backward"/></barline>';
+  const second = '<barline location="left"><ending number="2" type="start"/></barline>';
+  const last = '<barline location="right"><ending number="2" type="discontinue"/></barline>';
+  const xml = xmlScore(`<measure number="1">${attributes}${start}<direction><sound tempo="100" dynamics="60"/></direction>${pitched('C', 4, 16)}</measure>
+    <measure number="2">${first}<direction><sound tempo="140" dynamics="110"/></direction>${pitched('D', 4, 16)}${end}</measure>
+    <measure number="3">${second}${pitched('E', 4, 16)}${last}</measure>`);
+  const score = parseMusicXml(xml);
+  assert.equal(score.duration, 16 * PPQ);
+  assert.deepEqual(score.parts[0].notes.map(note => [note.key, note.start, note.velocity]), [[60, 0, 54], [62, 4 * PPQ, 99], [60, 8 * PPQ, 54], [64, 12 * PPQ, 54]]);
+  assert.deepEqual(openScore(score).tempoChanges, [{ tick: 4 * PPQ, bpm: 140 }, { tick: 8 * PPQ, bpm: 100 }]);
+  assert.equal(parseMusicXml(xml, { expandRepeats: false }).parts[0].notes.length, 3);
+});
+
+test('repeat playback uses inherited written divisions when a first ending is skipped', () => {
+  const xml = xmlScore(`<measure number="1">${attributes}<barline location="left"><repeat direction="forward"/></barline>${pitched('C', 4, 16)}</measure>
+    <measure number="2"><barline location="left"><ending number="1" type="start"/></barline><attributes><divisions>8</divisions></attributes>${pitched('D', 4, 32)}<barline><ending number="1" type="stop"/><repeat direction="backward"/></barline></measure>
+    <measure number="3"><barline location="left"><ending number="2" type="start"/></barline>${pitched('E', 4, 32)}<barline><ending number="2" type="discontinue"/></barline></measure>`);
+  const score = parseMusicXml(xml);
+  assert.deepEqual(score.parts[0].notes.map(note => note.duration), [4, 4, 4, 4].map(beats => beats * PPQ));
+});
+
+test('repeat expansion is bounded and ambiguous nested repeat structures are rejected explicitly', () => {
+  assert.deepEqual(repeatOrder([{ forward: true }, { backward: 3 }]), [0, 1, 0, 1, 0, 1]);
+  assert.deepEqual(repeatOrder([{}, { backward: 2 }]), [0, 1, 0, 1]);
+  assert.equal(repeatOrder([{ forward: true }, { forward: true }, { backward: 2 }, { backward: 2 }]), null);
+  assert.throws(() => repeatOrder(Array.from({ length: 100 }, (_, index) => index === 99 ? { backward: 64 } : {})), /safety limit/);
+});
+
+test('transposing instrument initial key maps to the sounding concert signature', () => {
+  const xml = xmlScore(`<measure number="1"><attributes><divisions>4</divisions><key><fifths>2</fifths></key>
+    <time><beats>4</beats><beat-type>4</beat-type></time><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>
+    ${pitched('D', 4, 16)}</measure>`);
+  const score = parseMusicXml(xml);
+  assert.equal(score.keySignature, 'C');
+  assert.equal(score.parts[0].notes[0].key, 60);
+});
+
+test('changing meter preserves absolute note timing and warns that display uses initial meter', () => {
+  const xml = xmlScore(`<measure number="1">${attributes}${pitched('C', 4, 16)}</measure>
+    <measure number="2"><attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>${pitched('D', 4, 12)}</measure>
+    <measure number="3">${pitched('E', 4, 12)}</measure>`);
+  const score = parseMusicXml(xml);
+  assert.deepEqual(score.meter, [4, 4]);
+  assert.deepEqual(score.parts[0].notes.map(note => note.start), [0, 4 * PPQ, 7 * PPQ]);
+  assert.ok(score.warnings.some(warning => warning.includes('Later meter changes')));
+});
+
+test('MusicXML export/reimport retains note velocities as well as rhythmic timing', () => {
+  const project = createProject();
+  project.tracks[0].notes = [makeNote(60, 0, PPQ, 37), makeNote(64, PPQ, PPQ, 117)];
+  const score = parseMusicXml(exportMusicXml(project));
+  assert.deepEqual(score.parts[0].notes.map(note => note.velocity), [37, 117]);
+});
+
+test('MIDI sustain pedal extends released note durations within its own channel', () => {
+  const midi = midiFixture([0, 0xb0, 64, 127, 0, 0x90, 60, 82,
+    0, 0x91, 64, 70, 0x81, 0x70, 0x80, 60, 0, 0, 0x81, 64, 0,
+    0x81, 0x70, 0xb0, 64, 0, 0, 0xff, 0x2f, 0]);
+  const score = parseMidi(midi);
+  assert.deepEqual(score.parts.flatMap(part => part.notes).map(note => [note.key, note.duration]).sort((a,b) => a[0]-b[0]), [[60, PPQ], [64, PPQ / 2]]);
+});
+
+test('long MIDI opens beyond 512 bars with source key, meter and hundreds of tempo changes', () => {
+  const project = createProject();
+  project.bars = 3000;
+  project.timeSignature = [3, 4];
+  project.keySignature = 'Eb';
+  project.bpm = 24;
+  project.tempoChanges = Array.from({ length: 500 }, (_, index) => ({ tick: (index + 1) * 3 * PPQ, bpm: 80 + index % 20 }));
+  project.tracks[0].notes = [makeNote(60, 0, PPQ), makeNote(67, (project.bars - 1) * 3 * PPQ, 3 * PPQ)];
+  const score = parseMidi(exportMidi(project));
+  const imported = openScore(score);
+  assert.equal(imported.bars, 3000);
+  assert.equal(imported.bpm, 24);
+  assert.deepEqual(imported.timeSignature, [3, 4]);
+  assert.equal(imported.keySignature, 'Eb');
+  assert.equal(imported.tempoChanges.length, 500);
+  assert.deepEqual(imported.tracks[0].notes.map(note => [note.key, note.start, note.duration]), project.tracks[0].notes.map(note => [note.key, note.start, note.duration]));
+  assert.ok(Math.abs(new TempoMap(imported).duration - new TempoMap(project).duration) < .01);
+  assert.deepEqual(parseProject(JSON.stringify(imported)), imported);
+});
+
+test('large scoresheet traversal preserves every bar, including long notes across boundaries', () => {
+  const notes = Array.from({ length: 4096 }, (_, index) => makeNote(60 + index % 12, index * 4 * PPQ, PPQ));
+  notes.push(makeNote(48, 0, 4096 * 4 * PPQ));
+  const score = buildScore(notes, 4 * PPQ, 4096);
+  assert.equal(score.measures.length, 4096);
+  assert.equal(score.measures[4095].index, 4095);
+  assert.ok(score.measures[4095].voices.flat().some(segment => segment.notes.some(note => note.key === 48)));
+  assert.equal(score.measures.flatMap(measure => measure.voices.flat()).filter(segment => segment.notes.some(note => note.key >= 60)).length, 4096);
 });

@@ -1,4 +1,5 @@
-import { makeNote, PPQ, type Note, type TempoChange } from '../project';
+import { makeNote, PPQ, MIN_BPM, MAX_BPM, type Note, type TempoChange } from '../project';
+import { signatureFromFifths } from '../notation/pitch';
 import { MAX_IMPORT_BYTES, MAX_IMPORT_NOTES, MAX_IMPORT_PARTS, type ImportedScore, type ImportedPart } from './types';
 
 class MidiReader {
@@ -98,7 +99,9 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
   const parts: ImportedPart[] = [];
   const warnings = new Set<string>();
   const tempoByTick = new Map<number, number>();
-  let meter: [number, number] | undefined;
+  const meters = new Map<number, [number, number]>();
+  const keys = new Map<number, string>();
+  let lastNoteEnd = 0;
   let noteCount = 0;
   let startedCount = 0;
   let duration = 0;
@@ -111,6 +114,9 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
     const programs = new Array<number>(16).fill(0);
     const active = new Map<string, ActiveNote[]>();
     const lanes = new Map<string, MidiLane>();
+    const localTempos = new Map<number, number>();
+    const sustained = new Map<number, { key: number; note: ActiveNote }[]>();
+    const pedal = new Set<number>();
     let tick = 0;
     let runningStatus = 0;
     let trackName = '';
@@ -126,10 +132,21 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
       if (!queue?.length)
         active.delete(identity);
 
+      if (pedal.has(channel) && channel !== 9) {
+        const held = sustained.get(channel) ?? [];
+        held.push({ key, note: started });
+        sustained.set(channel, held);
+      } else {
+        finishNote(channel, key, started);
+      }
+    }
+
+    function finishNote(channel: number, key: number, started: ActiveNote) {
       const laneId = `${channel}:${started.program}`;
       const lane = lanes.get(laneId) ?? { channel, program: started.program, notes: [] };
       const start = toTicks(started.start);
       const end = toTicks(tick);
+      lastNoteEnd = Math.max(lastNoteEnd, start + Math.max(1, end - start));
 
       lane.notes.push(makeNote(key, start, Math.max(1, end - start), started.velocity));
       lanes.set(laneId, lane);
@@ -137,6 +154,15 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
 
       if (noteCount > MAX_IMPORT_NOTES)
         throw Error('MIDI exceeds 20,000 notes.');
+    }
+
+    function releasePedal(channel: number) {
+      pedal.delete(channel);
+
+      for (const held of sustained.get(channel) ?? [])
+        finishNote(channel, held.key, held.note);
+
+      sustained.delete(channel);
     }
 
     while (track.remaining) {
@@ -170,8 +196,8 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
           const micros = data[0] * 65536 + data[1] * 256 + data[2];
           const bpm = 60000000 / micros;
 
-          if (bpm >= 30 && bpm <= 300)
-            tempoByTick.set(toTicks(tick), bpm);
+          if (bpm >= MIN_BPM && bpm <= MAX_BPM)
+            localTempos.set(toTicks(tick), bpm);
           else
             warnings.add('Tempos outside the studio range were ignored.');
         }
@@ -181,11 +207,19 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
           const denominator = 2 ** data[1];
 
           if (beats >= 1 && beats <= 12 && [2, 4, 8, 16].includes(denominator)) {
-            meter ??= [beats, denominator];
-
-            if (meter[0] !== beats || meter[1] !== denominator)
-              warnings.add('Meter changes were not applied to the project.');
+            if (!meters.has(toTicks(tick)))
+              meters.set(toTicks(tick), [beats, denominator]);
+          } else {
+            warnings.add('An unsupported MIDI time signature was ignored.');
           }
+        }
+
+        if (type === 0x59 && data.length === 2) {
+          const fifths = data[0] > 127 ? data[0] - 256 : data[0];
+          const signature = signatureFromFifths(fifths);
+
+          if (signature && !keys.has(toTicks(tick)))
+            keys.set(toTicks(tick), signature);
         }
 
         continue;
@@ -222,13 +256,23 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
 
       } else if (command === 8 || command === 9) {
         closeNote(channel, first);
+      } else if (command === 0xb && first === 64) {
+        if (second >= 64 && channel !== 9)
+          pedal.add(channel);
+        else
+          releasePedal(channel);
       } else if (command === 0xb || command === 0xe || command === 0xa || command === 0xd) {
-        warnings.add('Controller, sustain pedal, pitch bend and expression events are not imported.');
+        warnings.add('Other MIDI controllers, pitch bend and expression events are not imported.');
       }
     }
 
+    if (active.size || sustained.size)
+      warnings.add('Unreleased or sustained MIDI notes were ended at the track boundary.');
+
+    for (const channel of [...pedal])
+      releasePedal(channel);
+
     if (active.size) {
-      warnings.add('Unreleased MIDI notes were ended at the track boundary.');
 
       for (const [identity, queue] of active) {
         const [channel, key] = identity.split(':').map(Number);
@@ -236,6 +280,13 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
         while (queue.length)
           closeNote(channel, key);
       }
+    }
+
+    for (const [position, bpm] of localTempos) {
+      if (!tempoByTick.has(position))
+        tempoByTick.set(position, bpm);
+      else if (tempoByTick.get(position) !== bpm)
+        warnings.add('Conflicting tempo events at the same tick; the first track takes precedence.');
     }
 
     const trackDuration = toTicks(tick);
@@ -264,11 +315,24 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
   const tempos: TempoChange[] = [...tempoByTick].map(([tick, bpm]) => ({ tick, bpm }));
   tempos.sort((left, right) => left.tick - right.tick);
 
+  const meter = meters.get(0) ?? [4, 4] as [number, number];
+  const keySignature = keys.get(0);
+
+  if ([...meters.values()].some(value => value.join('/') !== meter.join('/')))
+    warnings.add('Later meter changes preserve note timing but are not displayed as changing bar lengths.');
+
+  if ([...keys.values()].some(value => value !== keySignature))
+    warnings.add('Later key signature changes are not displayed; MIDI pitches are preserved.');
+
+  if (duration - lastNoteEnd > 32 * PPQ)
+    warnings.add('The MIDI includes substantial silence after its last note. The source timeline length is retained.');
+
   return {
     title,
     parts,
     warnings: [...warnings],
     meter,
+    keySignature,
     tempos,
     duration: Math.max(duration, ...parts.map(part => part.duration))
   };

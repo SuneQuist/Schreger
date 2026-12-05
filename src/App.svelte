@@ -20,6 +20,8 @@
     makeTrack,
     makeNote,
     MAX_PROJECT_BARS,
+    MIN_BPM,
+    MAX_BPM,
     MAX_TRACK_SECTIONS,
     parseProject,
     patchId,
@@ -1245,9 +1247,15 @@
     }
   }
 
-  function commitScoreImport(placement: ScorePlacement): boolean {
-    if (!commit(placement.project))
+  async function commitScoreImport(placement: ScorePlacement, replaceProject: boolean): Promise<boolean> {
+    const committed = replaceProject ? await replace(placement.project) : commit(placement.project);
+
+    if (!committed) {
+      if (error)
+        throw Error(error);
+
       return false;
+    }
 
     openTrack(placement.trackIds[0]);
 
@@ -1716,13 +1724,14 @@
 
     <input
       type="number"
-      min="30"
-      max="300"
+      min={MIN_BPM}
+      max={MAX_BPM}
+      step="any"
       value={project.bpm}
       disabled={busy}
       onchange={(event) => commit({
         ...project,
-        bpm: clamp(Math.round(Number(event.currentTarget.value) || 120), 30, 300)
+        bpm: clamp(Number(event.currentTarget.value) || 120, MIN_BPM, MAX_BPM)
       })}
     />
   </label>
@@ -1780,7 +1789,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v0.21">Schreger</div>
+      <div class="brand" title="Schreger · v0.22">Schreger</div>
 
       <input
         class="project-name"
@@ -1881,7 +1890,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v0.21">Schreger</div>
+          <div class="brand" title="Schreger · v0.22">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

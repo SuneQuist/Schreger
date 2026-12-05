@@ -1,9 +1,9 @@
 import {
-  barTicks, copyPatch, makeTrack, MAX_PROJECT_BARS,
+  barTicks, copyPatch, createProject, makeTrack, MAX_PROJECT_BARS, MAX_TEMPO_CHANGES, MIN_BPM, MAX_BPM, PPQ, songTicks,
   parseProject, uid, type Patch, type Project
 } from '../project';
 import { reconcileSections } from '../arrangement';
-import { placeCopies, type CopyPlacement } from '../composition';
+import { placeCopies, MIN_COPY_TICKS, type CopyPlacement } from '../composition';
 import { MAX_IMPORT_NOTES, type ImportedPart, type ImportedScore } from './types';
 
 export interface ImportAssignment {
@@ -21,23 +21,30 @@ export interface ScorePlacement {
   skipped: number;
 }
 
-// Share the exact arrangement-length calculation with the import preview.
-// Parts can include leading or trailing rests; never sum parallel parts.
-export function requiredImportBars(
-  project: Project,
-  parts: readonly ImportedPart[],
-  marker: number
-): number {
-  let requiredEnd = marker;
+function requiredEnd(parts: readonly ImportedPart[], marker: number): number {
+  let end = marker;
 
   for (const part of parts) {
-    requiredEnd = Math.max(requiredEnd, marker + part.duration);
+    end = Math.max(end, marker + part.duration);
 
     for (const note of part.notes)
-      requiredEnd = Math.max(requiredEnd, marker + note.start + note.duration);
+      end = Math.max(end, marker + note.start + note.duration);
   }
 
-  return Math.max(project.bars, Math.ceil(requiredEnd / barTicks(project)));
+  return end;
+}
+
+// Share the exact arrangement-length calculation with the import preview.
+// Parts can include leading or trailing rests; never sum parallel parts.
+export function requiredImportBars(project: Project, parts: readonly ImportedPart[], marker: number): number {
+  return Math.max(project.bars, Math.ceil(requiredEnd(parts, marker) / barTicks(project)));
+}
+
+export function requiredOpenBars(score: ImportedScore, parts: readonly ImportedPart[]): number {
+  const [beats, denominator] = score.meter ?? [4, 4];
+  const measure = PPQ * 4 * beats / denominator;
+
+  return Math.max(1, Math.ceil(Math.max(score.duration, requiredEnd(parts, 0)) / measure));
 }
 
 // A score import is an atomic project edit. Leading rests are preserved,
@@ -93,12 +100,12 @@ export function importParts(
       ...(differentType ? { notation: undefined } : {})
     }));
 
-    // A new track keeps the source rhythms. Imports into an existing track
-    // use the ordinary paste policy, including its minimum copy duration.
+    // Keep source durations on new tracks. On existing tracks, protect
+    // existing music without rejecting intact short notes.
     let placement: CopyPlacement;
 
     if (existing) {
-      placement = placeCopies(track.notes, copies, track.instrument);
+      placement = placeCopies(track.notes, copies, track.instrument, MIN_COPY_TICKS, true);
     } else {
       placement = { notes: copies, inserted: copies, trimmedCopies: 0, skippedCopies: 0 };
     }
@@ -122,6 +129,60 @@ export function importParts(
   // Use the ordinary save/load validator so an import cannot make a project
   // which the studio is unable to reopen.
   return { project: parseProject(JSON.stringify(next)), trackIds, insertedIds, trimmed, skipped };
+}
+
+// Opening a score uses a fresh destination, never the existing project's
+// tempo, meter, tracks or insertion marker. Preview and actual import share
+// this calculation, including intentional leading/trailing silence.
+export function importedProjectBase(score: ImportedScore, parts: readonly ImportedPart[]): Project {
+  const base = createProject();
+  base.name = score.title.slice(0, 200) || 'Imported score';
+  base.timeSignature = score.meter ?? base.timeSignature;
+  base.keySignature = score.keySignature;
+  base.tracks = [];
+  base.bars = requiredOpenBars(score, parts);
+
+  if (base.bars > MAX_PROJECT_BARS)
+    throw Error(`The imported score requires ${base.bars} bars, exceeding the ${MAX_PROJECT_BARS}-bar project limit.`);
+
+  const tempoByTick = new Map<number, number>();
+
+  for (const change of score.tempos) {
+    if (Number.isInteger(change.tick) && change.tick >= 0 &&
+      change.bpm >= MIN_BPM && change.bpm <= MAX_BPM)
+      tempoByTick.set(change.tick, change.bpm);
+  }
+
+  base.bpm = tempoByTick.get(0) ?? base.bpm;
+  const changes = [...tempoByTick].filter(([tick]) => tick > 0 && tick < songTicks(base))
+    .sort(([left], [right]) => left - right)
+    .map(([tick, bpm]) => ({ tick, bpm }));
+
+  // Remove redundant markings without discarding real changes.
+  let previous = base.bpm;
+  base.tempoChanges = changes.filter(change => {
+    const changed = change.bpm !== previous;
+    previous = change.bpm;
+    return changed;
+  });
+
+  if (base.tempoChanges.length > MAX_TEMPO_CHANGES)
+    throw Error(`The score exceeds the ${MAX_TEMPO_CHANGES}-change tempo limit.`);
+
+  if (!base.tempoChanges.length)
+    delete base.tempoChanges;
+
+  return base;
+}
+
+export function openImportedScore(score: ImportedScore, assignments: readonly ImportAssignment[]): ScorePlacement {
+  const project = importedProjectBase(score, assignments.map(assignment => assignment.part));
+
+  // Explicit destination IDs from the current project cannot leak into a
+  // replacement composition, even if a caller bypasses the import dialog.
+  const fresh = assignments.map(assignment => ({ ...assignment, trackId: undefined }));
+
+  return importParts(project, fresh, 0);
 }
 
 export function combinePages(pages: readonly ImportedScore[]): ImportedScore {

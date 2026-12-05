@@ -118,6 +118,7 @@ export function buildScore(notes: Note[], measureTicks: number, bars: number): S
   }
 
   const measures: ScoreMeasure[] = [];
+  const voiceCursors = voices.map(() => 0);
 
   for (let index = 0; index < bars; index++) {
     const start = index * measureTicks;
@@ -126,7 +127,18 @@ export function buildScore(notes: Note[], measureTicks: number, bars: number): S
     const voiceNumbers: number[] = [];
 
     for (const [voiceIndex, voice] of voices.entries()) {
-      const active = voice.filter(chord => chord.start < finish && chord.end > start);
+      let first = voiceCursors[voiceIndex];
+
+      while (first < voice.length && voice[first].end <= start)
+        first++;
+
+      voiceCursors[voiceIndex] = first;
+      let last = first;
+
+      while (last < voice.length && voice[last].start < finish)
+        last++;
+
+      const active = voice.slice(first, last);
 
       if (!active.length)
         continue;

@@ -32,6 +32,7 @@ const requiredFiles = [
   'scripts/prepare-omr.mjs',
   'src/components/ScoreImport.svelte',
   'src/core/import/musicxml.ts',
+  'src/core/import/repeats.ts',
   'src/core/import/midi.ts',
   'src/core/import/mxl.ts',
   'src/core/import/placement.ts',

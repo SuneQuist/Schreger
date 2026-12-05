@@ -13,6 +13,13 @@ export const KEY_SIGNATURES = [
   'F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb', 'Cb'
 ] as const;
 
+export function signatureFromFifths(fifths: number): string | undefined {
+  if (!Number.isInteger(fifths) || Math.abs(fifths) > 7)
+    return undefined;
+
+  return KEY_SIGNATURES[fifths >= 0 ? fifths : 7 - fifths];
+}
+
 export function clefFor(instrument: Patch): Clef {
   if (instrument.isDrum)
     return 'percussion';

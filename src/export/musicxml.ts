@@ -95,7 +95,9 @@ function segmentXml(segment: ScoreSegment, voice: number, track: Track, partId: 
     const instrument = track.instrument.isDrum ? `<instrument id="${drumId(partId, note.key)}"/>` : '';
     const chord = index ? '<chord/>' : '';
 
-    return `<note>${chord}${pitch}${ticks}${ties}${instrument}${rhythm}${notation}</note>`;
+    const dynamics = Number((note.velocity / .9).toFixed(4));
+
+    return `<note dynamics="${dynamics}">${chord}${pitch}${ticks}${ties}${instrument}${rhythm}${notation}</note>`;
   }).join('');
 }
 

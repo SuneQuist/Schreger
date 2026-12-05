@@ -1477,7 +1477,7 @@ test('long projects and patterns use the same persistent timing limit', () => {
 test('long arrangement ruler uses bounded labels with the exact total bar span', () => {
   assert.deepEqual(rulerMarks(4), [0, 1, 2, 3].map(bar => ({ bar, length: 1 })));
 
-  for (const bars of [111, 148, 512]) {
+  for (const bars of [111, 148, 512, MAX_PROJECT_BARS]) {
     const marks = rulerMarks(bars);
 
     assert.ok(marks.length <= 16);
@@ -1492,13 +1492,13 @@ test('long grid renders viewport divisions with stable absolute coordinates', ()
   const pixelsPerTick = 60 / PPQ;
   const labelWidth = 130;
   const viewportWidth = 1000;
-  const scrollLeft = labelWidth + 400 * 4 * PPQ * pixelsPerTick;
-  const totalTicks = 512 * 4 * PPQ;
+  const scrollLeft = labelWidth + 4000 * 4 * PPQ * pixelsPerTick;
+  const totalTicks = MAX_PROJECT_BARS * 4 * PPQ;
   const ticks = visibleGridTicks(totalTicks, spacing, pixelsPerTick, labelWidth, scrollLeft, viewportWidth);
 
   assert.ok(ticks.length < 300);
   assert.ok(ticks.every(tick => tick % spacing === 0));
-  assert.ok(ticks.includes(400 * 4 * PPQ));
+  assert.ok(ticks.includes(4000 * 4 * PPQ));
   assert.ok(ticks.at(-1) * pixelsPerTick + labelWidth >= scrollLeft + viewportWidth);
   assert.equal(visibleGridTicks(totalTicks, spacing, pixelsPerTick, labelWidth, 0, viewportWidth)[0], 0);
   assert.equal(visibleGridTicks(totalTicks, spacing, pixelsPerTick, labelWidth, totalTicks * pixelsPerTick + labelWidth - viewportWidth, viewportWidth).at(-1), totalTicks);

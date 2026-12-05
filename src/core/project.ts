@@ -1,5 +1,8 @@
 export const PPQ = 960;
-export const MAX_PROJECT_BARS = 512;
+export const MAX_PROJECT_BARS = 4096;
+export const MIN_BPM = 4;
+export const MAX_BPM = 600;
+export const MAX_TEMPO_CHANGES = 8192;
 export const MAX_TRACK_SECTIONS = 20000;
 
 // The largest supported meter is 12/2 (24 quarter-note beats per bar).
@@ -178,18 +181,10 @@ export async function demoProject(
   // The importer depends on project.ts through composition.ts. Load these
   // modules only after project.ts has initialized its shared constants.
   const { parseMusicXml } = await import('./import/musicxml');
-  const { importParts } = await import('./import/placement');
+  const { openImportedScore } = await import('./import/placement');
   const { preferredInstrument } = await import('./catalog');
-  const { setTempoAt } = await import('./tempo');
 
   const score = parseMusicXml(xml);
-  const project = createProject();
-
-  project.name = score.title.slice(0, 200);
-  project.timeSignature = score.meter ?? project.timeSignature;
-  project.bars = 1;
-  project.tracks = [];
-
   const assignments = score.parts.map(part => {
     const fallback = gm(
       part.program ?? 0,
@@ -203,15 +198,7 @@ export async function demoProject(
     };
   });
 
-  let demo = importParts(project, assignments, 0).project;
-  const end = songTicks(demo);
-
-  for (const change of score.tempos) {
-    if (change.tick < end)
-      demo = setTempoAt(demo, change.tick, change.bpm);
-  }
-
-  return demo;
+  return openImportedScore(score, assignments).project;
 }
 
 export function makeNote(key: number, start: number, duration: number, velocity = 100): Note {
@@ -289,7 +276,7 @@ export function parseProject(text: string): Project {
   const project: Project = {
     version: 1,
     name: readString(data.name),
-    bpm: readNumber(data.bpm, 30, 300),
+    bpm: readNumber(data.bpm, MIN_BPM, MAX_BPM),
     timeSignature: [readNumber(meter[0], 1, 12, true), denominator],
     bars: readNumber(data.bars, 1, MAX_PROJECT_BARS, true),
     seed: readNumber(data.seed, 0, 4294967295, true),
@@ -309,12 +296,12 @@ export function parseProject(text: string): Project {
   const end = songTicks(project);
 
   if (data.tempoChanges !== undefined) {
-    project.tempoChanges = readArray(data.tempoChanges, 256).map(rawChange => {
+    project.tempoChanges = readArray(data.tempoChanges, MAX_TEMPO_CHANGES).map(rawChange => {
       const change = readObject(rawChange);
 
       return {
         tick: readNumber(change.tick, 1, end - 1, true),
-        bpm: readNumber(change.bpm, 30, 300)
+        bpm: readNumber(change.bpm, MIN_BPM, MAX_BPM)
       };
     });
 

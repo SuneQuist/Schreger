@@ -103,6 +103,9 @@ export function preferredInstrument(part: ImportedPart, presets: readonly Patch[
   if (programMatch)
     return copyPatch(programMatch);
 
+  if (!presets.length && part.program !== undefined)
+    return gm(part.program, part.name.slice(0, 200), part.percussion);
+
   const partName = ` ${normalized(part.name)} `;
   const named = [...standard, ...compatible].filter(preset => {
     const name = normalized(preset.name);

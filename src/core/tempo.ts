@@ -1,4 +1,4 @@
-import { PPQ, clamp, songTicks, type Project } from './project';
+import { PPQ, MIN_BPM, MAX_BPM, MAX_TEMPO_CHANGES, clamp, songTicks, type Project } from './project';
 
 export interface TempoPoint {
   tick: number;
@@ -66,8 +66,8 @@ export function setTempoAt(project: Project, tick: number, bpm: number | null): 
   if (!Number.isInteger(tick) || tick < 0 || tick >= songTicks(project))
     throw Error('Tempo position must be within the arrangement.');
 
-  if (bpm !== null && (!Number.isFinite(bpm) || bpm < 30 || bpm > 300))
-    throw Error('Tempo must be between 30 and 300 BPM.');
+  if (bpm !== null && (!Number.isFinite(bpm) || bpm < MIN_BPM || bpm > MAX_BPM))
+    throw Error(`Tempo must be between ${MIN_BPM} and ${MAX_BPM} BPM.`);
 
   if (tick === 0)
     return bpm === null ? project : { ...project, bpm };
@@ -75,9 +75,9 @@ export function setTempoAt(project: Project, tick: number, bpm: number | null): 
   const changes = (project.tempoChanges ?? []).filter(change => change.tick !== tick);
 
   if (bpm !== null)
-    changes.push({ tick, bpm: clamp(bpm, 30, 300) });
+    changes.push({ tick, bpm: clamp(bpm, MIN_BPM, MAX_BPM) });
 
-  if (changes.length > 256)
+  if (changes.length > MAX_TEMPO_CHANGES)
     throw Error('Tempo change limit reached.');
 
   changes.sort((left, right) => left.tick - right.tick);

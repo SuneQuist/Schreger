@@ -230,7 +230,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       {
         keys: ['Import / Drop file'],
         action: 'Import MIDI, MusicXML, MXL, PDF or a score image',
-        detail: 'PDF and images require the optional recognition assets.'
+        detail: 'Open as a new composition with source settings, or insert at the marker. PDF and images require optional recognition assets.'
       },
       { keys: ['Export'], action: 'Export MIDI, MusicXML or WAV' },
       { keys: ['+ / − instrument buttons'], action: 'Add or remove an instrument track' },

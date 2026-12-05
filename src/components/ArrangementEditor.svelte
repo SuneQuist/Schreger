@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { PPQ, barTicks, clamp, songTicks, type ArrangementSection, type Project, type Track } from '../core/project';
+  import { PPQ, MIN_BPM, MAX_BPM, barTicks, clamp, songTicks, type ArrangementSection, type Project, type Track } from '../core/project';
   import {
     SECTION_SNAP, TRACK_DRAG_TYPE, addSection, editSection, sectionEntries, removeSections,
     placeInstrumentSection, renameSection, sectionBounds, sectionEnd, sectionsForTrack, splitSection,
@@ -393,7 +393,7 @@
     if (selectedTempo === null || !Number.isFinite(tempoValue))
       return;
 
-    onTempo(selectedTempo, clamp(Math.round(tempoValue), 30, 300));
+    onTempo(selectedTempo, clamp(tempoValue, MIN_BPM, MAX_BPM));
     selectedTempo = null;
   }
 </script>
@@ -433,7 +433,7 @@
       {#if selectedTempo !== null}
         <div class="editor-tools">
           <label>Tempo at beat {(selectedTempo / PPQ + 1).toFixed(2)}
-            <input type="number" min="30" max="300" bind:value={tempoValue} disabled={disabled} />
+            <input type="number" min={MIN_BPM} max={MAX_BPM} step="any" bind:value={tempoValue} disabled={disabled} />
           </label>
           <button disabled={disabled} onclick={saveTempo}>Set</button>
           <button disabled={disabled || selectedTempo === 0} onclick={() => { if (selectedTempo !== null) onTempo(selectedTempo, null); selectedTempo = null; }}>Remove</button>
@@ -463,11 +463,11 @@
 
       <div class="tempo-lane" aria-label="Tempo markers">
         <button class="tempo-marker" style:left="0%" disabled={disabled}
-          onclick={() => tool !== 'pan' && chooseTempo(0, project.bpm)}>{project.bpm} BPM</button>
+          onclick={() => tool !== 'pan' && chooseTempo(0, project.bpm)}>{Number(project.bpm.toFixed(2))} BPM</button>
         {#each project.tempoChanges ?? [] as change (change.tick)}
           <button class="tempo-marker" style:left={`${percent(change.tick)}%`} disabled={disabled}
             title={`Edit tempo at tick ${change.tick}`}
-            onclick={() => tool !== 'pan' && chooseTempo(change.tick, change.bpm)}>{change.bpm} BPM</button>
+            onclick={() => tool !== 'pan' && chooseTempo(change.tick, change.bpm)}>{Number(change.bpm.toFixed(2))} BPM</button>
         {/each}
       </div>
 
