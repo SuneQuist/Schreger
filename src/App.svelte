@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
+  import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
+  import { DURATIONS } from './core/notation/measure';
+  import { KEY_SIGNATURES, pitchFromSpelling, spellPitch, spellingAtStep, staffStep, type Accidental, type Clef } from './core/notation/pitch';
+  import { registerOffline } from './storage/offline';
   import { AudioEngine } from './audio/engine';
   import demoXml from '../examples/import-demo.musicxml?raw';
   import { catalogOptions, type CatalogBank } from './core/catalog';
@@ -56,7 +60,7 @@
     splitSelectedNotes,
     type CopyPlacement
   } from './core/composition';
-  import { layoutFor } from './core/instruments';
+  import { layoutFor, rowsFor } from './core/instruments';
   import { readSoundFont, MAX_IMPORTED_BANKS, MAX_LIBRARY_BYTES, type SoundFontFile } from './core/soundfont';
   import { loadSoundFonts, saveSoundFont, deleteSoundFont } from './storage/library';
   import { DEFAULT_PREFERENCES, normalizePreferences, type Preferences } from './core/preferences';
@@ -80,6 +84,7 @@
 
   // The project is the source of truth for both editors and playback.
   const initialProject = createProject();
+  const colors = ['#c4de86', '#db86ce', '#d6b87b', '#8cb4d8', '#df9d87', '#8dc8bc'];
 
   let project = $state.raw<Project>(initialProject);
   let past = $state.raw<Project[]>([]);
@@ -93,10 +98,21 @@
   let workspaceView = $state<'arrangement' | 'editor'>('arrangement');
   let editorMode = $state<'simplified' | 'score'>('simplified');
   let editorTool = $state<EditorTool>('edit');
-  let compactPanel = $state<'tracks' | 'sound' | null>(null);
-  let compactProjectOpen = $state(false);
-  let compactSettingsOpen = $state(false);
-  let compactEditorSettings = $state(false);
+  let compact = $state(false);
+  let mobileSettingsOpen = $state(false);
+  let mobileCategory = $state<SettingsCategory | null>(null);
+  let arrangementActionsOpen = $state(false);
+
+  // Desktop controls and the mobile settings dialog edit the same defaults.
+  let gridStep = $state(PPQ / 4);
+  let gridLength = $state(PPQ);
+  let gridVelocity = $state(100);
+  let gridFret = $state(0);
+  let scoreLength = $state(PPQ);
+  let scoreVelocity = $state(100);
+  let scoreAccidental = $state<Accidental>('');
+  let scoreDrumKey = $state(36);
+  let scoreClef = $state<Clef | 'auto'>('auto');
   let harmonyOpen = $state(false);
 
   let loop = $state(false);
@@ -112,9 +128,7 @@
   let totalTicks = $derived(songTicks(project));
   let editorBars = $derived(trackEditorBars(project, selected));
   let editorTicks = $derived(editorBars * barTicks(project));
-  let durationBars = $derived(workspaceView === 'arrangement' ? project.bars : editorBars);
   let tempo = $derived(new TempoMap(project));
-  let durationText = $derived(formatDuration(tempo.secondsAt(durationBars * barTicks(project))));
   let editorPlayhead = $derived(positionTick <= editorTicks ? positionTick : null);
   let draggedTrackId = $state('');
   let beatTicks = $derived(PPQ * 4 / project.timeSignature[1]);
@@ -147,6 +161,7 @@
   let referencedBanks = $derived(project.tracks.flatMap(track =>
     track.instrument.bankId ? [track.instrument.bankId] : []));
   let selectedLayout = $derived(layoutFor(selected.instrument));
+  let selectedColor = $derived(colors[Math.max(0, project.tracks.findIndex(track => track.id === selected.id)) % colors.length]);
 
   let presets = $derived(banks.flatMap(bank => bank.presets));
   let instrumentOptions = $derived(catalogOptions(banks));
@@ -170,7 +185,6 @@
   let destroyed = false;
   let fileInput: HTMLInputElement;
 
-  const colors = ['#c4de86', '#db86ce', '#d6b87b', '#8cb4d8', '#df9d87', '#8dc8bc'];
 
   function commit(next: Project, allowLive = false) {
     if (transportLocked || (playing && !allowLive))
@@ -297,6 +311,7 @@
     compositionNotice = '';
 
     selectedId = id;
+    scoreClef = 'auto';
     selectionTrack = id;
     selectionIds = [];
     positionTick = clamp(positionTick, 0, markerLimit());
@@ -318,8 +333,7 @@
   function switchWorkspace(view: 'arrangement' | 'editor') {
     workspaceView = view;
     editorTool = 'edit';
-    compactPanel = null;
-    compactEditorSettings = false;
+    arrangementActionsOpen = false;
     noteActionsOpen = false;
     positionTick = clamp(positionTick, 0, markerLimit());
   }
@@ -837,7 +851,7 @@
     if (positionTick >= totalTicks)
       positionTick = 0;
 
-    if (loop && (positionTick < loopStart || positionTick >= loopEnd))
+    if (!compact && loop && (positionTick < loopStart || positionTick >= loopEnd))
       positionTick = loopStart;
 
     starting = true;
@@ -850,8 +864,8 @@
 
         finish();
       }, {
-        loop,
-        metronome,
+        loop: !compact && loop,
+        metronome: !compact && metronome,
         startTick: positionTick,
         loopStart,
         loopEnd
@@ -908,7 +922,7 @@
   }
 
   function setLoopRegion(start: number, end: number) {
-    if (transportLocked)
+    if (compact || transportLocked)
       return;
 
     requestedLoopStart = start;
@@ -1062,7 +1076,12 @@
 
     commit({ ...project, tracks: [...project.tracks, track] });
 
-    openTrack(track.id);
+    if (compact) {
+      selectTrack(track.id);
+      showMobileSettings('instrument');
+    } else {
+      openTrack(track.id);
+    }
   }
 
   function deleteTrack() {
@@ -1136,7 +1155,7 @@
     commit(next);
   }
 
-  function changeDurationBars(bars: number) {
+  function changeDurationBars(bars: number, view = workspaceView) {
     if (busy)
       return;
 
@@ -1146,22 +1165,28 @@
       return;
     }
 
-    if (workspaceView === 'arrangement') {
+    if (view === 'arrangement') {
       setLength(bars);
     } else {
       changeTrack(selected.id, track => ({ ...track, editorBars: bars }));
     }
   }
 
-  function changeDurationText(value: string) {
-    if (busy || value.trim() === durationText)
+  function durationFor(view: 'arrangement' | 'editor'): string {
+    const bars = view === 'arrangement' ? project.bars : editorBars;
+
+    return formatDuration(tempo.secondsAt(bars * barTicks(project)));
+  }
+
+  function changeDurationText(value: string, view = workspaceView) {
+    if (busy || value.trim() === durationFor(view))
       return;
 
     try {
       const seconds = parseDuration(value);
       const bars = barsForDuration(project, seconds);
 
-      changeDurationBars(bars);
+      changeDurationBars(bars, view);
     } catch (cause) {
       error = message(cause);
     }
@@ -1233,6 +1258,7 @@
   }
 
   function openScoreImport() {
+    closeMobileSettings();
     droppedScore = null;
     scoreImportOpen = true;
   }
@@ -1243,7 +1269,7 @@
   }
 
   function receiveDroppedScore(files: File[]) {
-    if (commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen) {
+    if (commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen) {
       error = 'Close the current dialog before importing a score.';
       return;
     }
@@ -1267,14 +1293,14 @@
   }
 
   onMount(() => attachFileDrop(window, {
-    canDrop: () => !busy && !catalogLoading && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen,
+    canDrop: () => !busy && !catalogLoading && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen,
     onActive: active => fileDragActive = active,
     onFiles: receiveDroppedScore
   }));
 
   // A focused section, note control or toolbar button must not consume Space.
   onMount(() => attachTransportKeys(window, {
-    isBlocked: () => scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen ||
+    isBlocked: () => scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen ||
       Boolean(document.querySelector('dialog[open]')),
     onToggle: () => {
       if (playing) {
@@ -1287,7 +1313,7 @@
   }));
 
   function keyboard(event: KeyboardEvent) {
-    if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen)
+    if (event.defaultPrevented || scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen)
       return;
 
     const target = event.target instanceof Element ? event.target : null;
@@ -1339,16 +1365,135 @@
     }
   }
 
+  function showMobileSettings(category: SettingsCategory | null = null) {
+    arrangementActionsOpen = false;
+    mobileCategory = category;
+    mobileSettingsOpen = true;
+  }
+
+  function closeMobileSettings() {
+    mobileSettingsOpen = false;
+    mobileCategory = null;
+  }
+
+  async function toggleMobilePlayback() {
+    if (transportLocked)
+      return;
+
+    if (!ready)
+      await initialize();
+
+    if (!ready)
+      return;
+
+    if (playing)
+      pause();
+    else
+      await play();
+  }
+
+  function rewind() {
+    if (transportLocked)
+      return;
+
+    // Rewind also resets the scroll position of every editor.
+    rewindVersion++;
+    seek(0);
+  }
+
+  async function showArrangementActions() {
+    closeMobileSettings();
+
+    if (workspaceView !== 'arrangement')
+      switchWorkspace('arrangement');
+
+    await tick();
+    arrangementActionsOpen = true;
+  }
+
+  function showHarmony() {
+    closeMobileSettings();
+
+    if (workspaceView !== 'editor')
+      switchWorkspace('editor');
+
+    harmonyOpen = true;
+  }
+
+  function showCommands() {
+    closeMobileSettings();
+    commandReferenceOpen = true;
+  }
+
+  function applyScoreDefaults(kind: 'length' | 'velocity' | 'accidental') {
+    if (busy || !selectedNotes.length)
+      return;
+
+    const signature = project.keySignature ?? 'C';
+    const edited = selectedNotes.map(note => {
+      if (kind === 'length')
+        return { ...note, duration: Math.min(scoreLength, editorTicks - note.start) };
+
+      if (kind === 'velocity')
+        return { ...note, velocity: scoreVelocity };
+
+      const spelling = spellingAtStep(staffStep(spellPitch(note, signature)), scoreAccidental, signature);
+      const key = pitchFromSpelling(spelling);
+
+      if (key === null || key < 0 || key > 127 || selected.instrument.isDrum)
+        return note;
+
+      return {
+        ...note,
+        key,
+        fingering: key === note.key ? note.fingering : undefined,
+        notation: { ...note.notation, spelling }
+      };
+    });
+
+    changeSelectedNotes(edited);
+  }
+
+  onMount(() => {
+    const query = window.matchMedia('(max-width: 1050px), (pointer: coarse) and (max-width: 1400px)');
+
+    function updateLayout() {
+      const next = query.matches;
+
+      if (next && (loop || metronome)) {
+        // A running desktop session has already scheduled loop/click events.
+        // Cancel it before switching to the simpler mobile transport.
+        if (playing)
+          pause();
+        else if (starting)
+          stop();
+
+        loop = false;
+        metronome = false;
+      }
+
+      if (!next)
+        closeMobileSettings();
+
+      compact = next;
+      arrangementActionsOpen = false;
+    }
+
+    updateLayout();
+    query.addEventListener('change', updateLayout);
+
+    // Offline installation must not depend on opening a settings category.
+    if (compact && import.meta.env.PROD)
+      void registerOffline().catch(() => {});
+
+    return () => query.removeEventListener('change', updateLayout);
+  });
+
   function closeMenus(event: MouseEvent) {
     const target = event.target;
 
     if (!(target instanceof Element))
       return;
-
-    if (!target.closest('.studio-toolbar')) {
-      compactProjectOpen = false;
-      compactSettingsOpen = false;
-    }
 
     if (target.closest('details[name="toolbar-menu"], .tempo-marker'))
       return;
@@ -1362,12 +1507,199 @@
   }
 </script>
 
+
+{#snippet projectFiles()}
+  <button
+    onclick={() => void replace(createProject())}
+    disabled={busy}
+  >
+    New
+  </button>
+  <button onclick={() => fileInput.click()} disabled={busy}>
+    Open
+  </button>
+  <button onclick={() => downloadProject(project)}>Save</button>
+  {#if compact}
+    <button onclick={() => void loadDemo()} disabled={busy || catalogLoading || recoveryBusy}>Load demo</button>
+  {/if}
+{/snippet}
+
+{#snippet applicationSettings()}
+  <ViewSettings {preferences} onChange={changePreferences}
+    {metronome} onMetronome={compact ? undefined : (value) => metronome = value} metronomeDisabled={busy} />
+  <RecoveryPanel {backups} disabled={busy} busy={recoveryBusy} canBackup={loaded}
+    onRefresh={refreshBackups} onBackup={() => void checkpoint(project, true)} onRestore={restoreCheckpoint} />
+  <OfflinePanel />
+{/snippet}
+
+{#snippet importExport()}
+  <button disabled={busy || catalogLoading} onclick={openScoreImport}>Import</button>
+  <details class="export-menu" name="toolbar-menu">
+    <summary>Export</summary>
+    <div class="export-options">
+      <button disabled={transportLocked} onclick={() => exportFile('midi')}>MIDI</button>
+      <button disabled={transportLocked} onclick={() => exportFile('musicxml')}>MusicXML</button>
+      <button disabled={!ready || busy} onclick={exportAudio}>WAV (real time)</button>
+    </div>
+  </details>
+
+{/snippet}
+
+{#snippet trackFields()}
+  <div class="editor-field">
+    <label for="track-name">Name</label>
+    <input
+      id="track-name"
+      aria-label="Track name"
+      maxlength="200"
+      value={selected.name}
+      disabled={busy}
+      onchange={(event) => changeTrack(selected.id, (track) => ({
+        ...track,
+        name: event.currentTarget.value.trim() || track.instrument.name
+      }))}
+    />
+  </div>
+
+  <div class="editor-field instrument-field">
+    <label for="track-instrument">Instrument</label>
+    <InstrumentPicker
+      id="track-instrument"
+      label="Instrument preset"
+      value={selected.instrument}
+      options={instrumentOptions}
+      disabled={busy || catalogLoading}
+      onChange={setInstrument}
+    />
+  </div>
+
+  <div class="editor-field">
+    <label for="track-layout">Layout</label>
+    <select id="track-layout" class="instrument-layout" disabled={busy || selected.instrument.isDrum}
+      value={selected.instrument.layout ?? ''}
+      onchange={(event) => setLayout(event.currentTarget.value)}>
+      <option value="">Auto ({selectedLayout})</option>
+      <option value="keyboard">Keyboard</option>
+      <option value="tablature">Tablature</option>
+      <option value="strings">Bowed strings</option>
+      <option value="melodic">Melodic</option>
+      <option value="mallet">Mallet</option>
+    </select>
+  </div>
+
+{/snippet}
+
+{#snippet durationFields(view: 'arrangement' | 'editor')}
+  <div class="duration-fields" role="group" aria-label={view === 'arrangement' ? 'Song length' : 'Instrument editor length'}>
+    <label>
+      <span title="Minutes/seconds">M:S</span>
+
+      <input
+        type="text"
+        class="duration-time"
+        aria-label="Duration in minutes and seconds"
+        title="Minutes:seconds or total seconds; rounded up to whole bars"
+        value={durationFor(view)}
+        disabled={busy}
+        onchange={(event) => {
+          changeDurationText(event.currentTarget.value, view);
+          event.currentTarget.value = durationFor(view);
+        }}
+      />
+    </label>
+
+    <label>
+      <span title="Total bars">Bars</span>
+
+      <input
+        aria-label="Total bars"
+        type="number"
+        min="1"
+        max={MAX_PROJECT_BARS}
+        value={view === 'arrangement' ? project.bars : editorBars}
+        title={view === 'arrangement' ? 'Song length in bars' : 'Editor length: at least this many bars, and enough to hold all sections'}
+        disabled={busy}
+        onchange={(event) => {
+          changeDurationBars(event.currentTarget.valueAsNumber, view);
+          event.currentTarget.value = String(view === 'arrangement' ? project.bars : editorBars);
+        }}
+      />
+    </label>
+  </div>
+
+{/snippet}
+
+{#snippet transportFields(view: 'arrangement' | 'editor')}
+  <label>
+    BPM
+
+    <input
+      type="number"
+      min="30"
+      max="300"
+      value={project.bpm}
+      disabled={busy}
+      onchange={(event) => commit({
+        ...project,
+        bpm: clamp(Math.round(Number(event.currentTarget.value) || 120), 30, 300)
+      })}
+    />
+  </label>
+
+  <label>
+    Meter
+
+    <select
+      value={project.timeSignature.join('/')}
+      disabled={busy}
+      onchange={(event) => {
+        const [numerator, denominator] = event.currentTarget.value.split('/').map(Number);
+
+        setLength(project.bars, [numerator, denominator]);
+      }}
+    >
+      {#each [
+        ...new Set(['3/4', '4/4', '5/4', '6/8', project.timeSignature.join('/')])
+      ] as meter}
+        <option value={meter}>{meter}</option>
+      {/each}
+    </select>
+  </label>
+
+  {@render durationFields(view)}
+
+  <label>
+    Master
+
+    <input
+      aria-label="Master volume"
+      type="range"
+      min="0"
+      max="100"
+      value={project.masterVolume}
+      disabled={transportLocked}
+      oninput={(event) => engine?.setMaster(Number(event.currentTarget.value))}
+      onchange={(event) => changeMaster(Number(event.currentTarget.value))}
+    />
+  </label>
+
+{/snippet}
+
+{#snippet selectionToggle()}
+  <button class:engaged={editorTool === 'select'} aria-pressed={editorTool === 'select'} disabled={busy}
+    onclick={() => editorTool = editorTool === 'select' ? 'edit' : 'select'}>
+    {editorTool === 'select' ? 'Selection mode on' : 'Select multiple'}
+  </button>
+{/snippet}
+
 <svelte:window onkeydown={keyboard} onclick={closeMenus}></svelte:window>
 
-<div class="studio">
+<div class="studio" class:mobile-studio={compact}>
+  <input type="file" accept=".json,application/json" hidden bind:this={fileInput} onchange={openFile} />
   <div class="studio-toolbar">
+    {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v0.18">Schreger</div>
+      <div class="brand" title="Schreger · v0.19">Schreger</div>
 
       <input
         class="project-name"
@@ -1415,46 +1747,10 @@
         </svg>
       </button>
 
-      <button class="compact-control compact-project-toggle" class:engaged={compactProjectOpen}
-        aria-expanded={compactProjectOpen} aria-label="Project menu" title="Project menu" onclick={() => { compactProjectOpen = !compactProjectOpen; compactSettingsOpen = false; }}>Project</button>
-      <div class="toolbar-actions" class:compact-open={compactProjectOpen}>
-        <label class="compact-control compact-project-name">Project name
-          <input aria-label="Project name" maxlength="200" value={project.name} disabled={busy}
-            onchange={(event) => commit({ ...project, name: event.currentTarget.value.trim() || 'Untitled' })} />
-        </label>
-        <button
-          onclick={() => void replace(createProject())}
-          disabled={busy}
-        >
-          New
-        </button>
-        <button onclick={() => fileInput.click()} disabled={busy}>
-          Open
-        </button>
-        <button onclick={() => downloadProject(project)}>Save</button>
-        <button class="compact-control" onclick={() => void loadDemo()}
-          disabled={busy || catalogLoading || recoveryBusy}>Load demo</button>
-        <ViewSettings {preferences} onChange={changePreferences} />
-        <RecoveryPanel {backups} disabled={busy} busy={recoveryBusy} canBackup={loaded}
-          onRefresh={refreshBackups} onBackup={() => void checkpoint(project, true)} onRestore={restoreCheckpoint} />
-        <OfflinePanel />
-        <button disabled={busy || catalogLoading} onclick={openScoreImport}>Import</button>
-        <details class="export-menu" name="toolbar-menu">
-          <summary>Export</summary>
-          <div class="export-options">
-            <button disabled={transportLocked} onclick={() => exportFile('midi')}>MIDI</button>
-            <button disabled={transportLocked} onclick={() => exportFile('musicxml')}>MusicXML</button>
-            <button disabled={!ready || busy} onclick={exportAudio}>WAV (real time)</button>
-          </div>
-        </details>
-
-        <input
-          type="file"
-          accept=".json,application/json"
-          hidden
-          bind:this={fileInput}
-          onchange={openFile}
-        />
+      <div class="toolbar-actions">
+        {@render projectFiles()}
+        {@render applicationSettings()}
+        {@render importExport()}
       </div>
     </header>
 
@@ -1477,108 +1773,13 @@
 
       <button class="desktop-transport-control" class:engaged={loop} aria-pressed={loop} disabled={busy}
         onclick={() => loop = !loop} title="Loop the selected region">Loop</button>
-      <button class="desktop-transport-control" class:engaged={metronome} aria-pressed={metronome} disabled={busy}
-        onclick={() => metronome = !metronome} title="Play a metronome click">Click</button>
 
       <span class="clock">
         {Math.floor(elapsed / 60).toString().padStart(2, '0')}:{Math.floor(elapsed % 60).toString().padStart(2, '0')}.{Math.floor(elapsed % 1 * 10)}
       </span>
 
-      <button class="compact-control compact-settings-toggle" class:engaged={compactSettingsOpen}
-        aria-expanded={compactSettingsOpen} title="Transport settings" aria-label="Transport settings" onclick={() => { compactSettingsOpen = !compactSettingsOpen; compactProjectOpen = false; }}>⚙</button>
-      <div class="transport-settings" class:compact-open={compactSettingsOpen}>
-        <button class="compact-control" class:engaged={loop} aria-pressed={loop} disabled={busy}
-          onclick={() => loop = !loop}>Loop</button>
-        <button class="compact-control" class:engaged={metronome} aria-pressed={metronome} disabled={busy}
-          onclick={() => metronome = !metronome}>Metronome</button>
-        <label>
-          BPM
-
-          <input
-            type="number"
-            min="30"
-            max="300"
-            value={project.bpm}
-            disabled={busy}
-            onchange={(event) => commit({
-              ...project,
-              bpm: clamp(Math.round(Number(event.currentTarget.value) || 120), 30, 300)
-            })}
-          />
-        </label>
-
-        <label>
-          Meter
-
-          <select
-            value={project.timeSignature.join('/')}
-            disabled={busy}
-            onchange={(event) => {
-              const [numerator, denominator] = event.currentTarget.value.split('/').map(Number);
-
-              setLength(project.bars, [numerator, denominator]);
-            }}
-          >
-            {#each [
-              ...new Set(['3/4', '4/4', '5/4', '6/8', project.timeSignature.join('/')])
-            ] as meter}
-              <option value={meter}>{meter}</option>
-            {/each}
-          </select>
-        </label>
-
-        <div class="duration-fields" role="group" aria-label={workspaceView === 'arrangement' ? 'Song length' : 'Instrument editor length'}>
-          <label>
-            <span title="Minutes/seconds">M:S</span>
-
-            <input
-              type="text"
-              class="duration-time"
-              aria-label="Duration in minutes and seconds"
-              title="Minutes:seconds or total seconds; rounded up to whole bars"
-              value={durationText}
-              disabled={busy}
-              onchange={(event) => {
-                changeDurationText(event.currentTarget.value);
-                event.currentTarget.value = durationText;
-              }}
-            />
-          </label>
-
-          <label>
-            <span title="Total bars">Bars</span>
-
-            <input
-              aria-label="Total bars"
-              type="number"
-              min="1"
-              max={MAX_PROJECT_BARS}
-              value={durationBars}
-              title={workspaceView === 'arrangement' ? 'Song length in bars' : 'Editor length: at least this many bars, and enough to hold all sections'}
-              disabled={busy}
-              onchange={(event) => {
-                changeDurationBars(event.currentTarget.valueAsNumber);
-                event.currentTarget.value = String(durationBars);
-              }}
-            />
-          </label>
-        </div>
-
-        <label>
-          Master
-
-          <input
-            aria-label="Master volume"
-            type="range"
-            min="0"
-            max="100"
-            value={project.masterVolume}
-            disabled={transportLocked}
-            oninput={(event) => engine?.setMaster(Number(event.currentTarget.value))}
-            onchange={(event) => changeMaster(Number(event.currentTarget.value))}
-          />
-        </label>
-
+      <div class="transport-settings">
+        {@render transportFields(workspaceView)}
       </div>
 
       <nav class="workspace-switch" aria-label="Workspace view">
@@ -1589,17 +1790,58 @@
       </nav>
     </div>
 
-    <div class="compact-panel-controls">
-      <button class:engaged={compactPanel === 'tracks'} aria-expanded={compactPanel === 'tracks'}
-        onclick={() => compactPanel = compactPanel === 'tracks' ? null : 'tracks'}>Instruments</button>
-      <button class:engaged={compactPanel === 'sound'} aria-expanded={compactPanel === 'sound'}
-        onclick={() => compactPanel = compactPanel === 'sound' ? null : 'sound'}>Sound</button>
-      <button class:engaged={editorTool === 'select'} aria-pressed={editorTool === 'select'} disabled={busy}
-        onclick={() => editorTool = editorTool === 'select' ? 'edit' : 'select'}>Select</button>
-      {#if workspaceView === 'editor' && (selection.length || clipboard)}
-        <button disabled={busy} onclick={showNoteActions}>Actions{selection.length ? ` (${selection.length})` : ''}</button>
-      {/if}
-    </div>
+    {:else}
+      <div class="mobile-header">
+        <div class="brand" title="Schreger · v0.19">Schreger</div>
+        <div class="mobile-toolbar">
+          <div class="mobile-button-group">
+            <button class="mobile-icon" aria-label="Music theory" title="Music theory" onclick={() => theoryOpen = true}>
+              <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round">
+                <path d="M8 1.5 10 5 8 7 6 5Z M14.5 8 11 10 9 8 11 6Z M8 14.5 6 11 8 9 10 11Z M1.5 8 5 6 7 8 5 10Z" />
+              </svg>
+            </button>
+            <button class="mobile-icon" aria-label="Settings" title="Settings" onclick={() => showMobileSettings()}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                <path d="M4 5h16M4 12h16M4 19h16M9 2v6m6 1v6m-5 1v6" />
+              </svg>
+            </button>
+          </div>
+          <div class="mobile-button-group segmented-controls" role="group" aria-label="Playback">
+            <button class="mobile-icon mobile-rewind" disabled={transportLocked} aria-label="Return to beginning" title="Return to beginning" onclick={rewind}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M5 5h3v14H5zM19 5 9 12l10 7z" /></svg>
+            </button>
+            <button class="mobile-icon primary" disabled={transportLocked || catalogLoading} aria-label={playing ? 'Pause' : ready ? 'Play' : 'Enable audio and play'} title={playing ? 'Pause' : 'Play'} onclick={() => void toggleMobilePlayback()}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
+                {#if playing}<path d="M6 5h4v14H6zm8 0h4v14h-4z" />{:else}<path d="M8 4 20 12 8 20z" />{/if}
+              </svg>
+            </button>
+            <button class="mobile-icon mobile-stop" disabled={exporting || loading} aria-label="Stop" title="Stop" onclick={stop}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
+            </button>
+          </div>
+          <div class="mobile-button-group segmented-controls" role="group" aria-label="Workspace view">
+            <button class="mobile-icon" class:engaged={workspaceView === 'arrangement'} aria-pressed={workspaceView === 'arrangement'} aria-label="Arrangement" title="Arrangement" onclick={() => switchWorkspace('arrangement')}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="3" y="4" width="12" height="3" rx="1" /><rect x="7" y="10" width="14" height="3" rx="1" /><rect x="3" y="16" width="10" height="3" rx="1" /></svg>
+            </button>
+            <button class="mobile-icon" class:engaged={workspaceView === 'editor'} aria-pressed={workspaceView === 'editor'} aria-label="Instrument editor" title="Instrument editor" onclick={() => switchWorkspace('editor')}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="4" width="18" height="16" rx="1" /><path d="M9 4v16m6-16v16" /><path d="M7 4h3v9H7zm6 0h3v9h-3z" fill="currentColor" /></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+      <div class="mobile-track-bar">
+        <span class="track-symbol" aria-hidden="true" data-glyph={instrumentGlyph(selected.instrument)} style:--track-color={selectedColor}></span>
+        <select class="mobile-track-select" aria-label="Active instrument track" value={selected.id} onchange={(event) => selectTrack(event.currentTarget.value)}>
+          {#each project.tracks as track (track.id)}
+            <option value={track.id}>{track.name}</option>
+          {/each}
+        </select>
+        <button class="mini" class:engaged={selected.muted} aria-label="Mute selected instrument" aria-pressed={selected.muted} disabled={busy} onclick={() => changeTrack(selected.id, track => ({ ...track, muted: !track.muted }))}>M</button>
+        <button class="mini" class:engaged={selected.solo} aria-label="Solo selected instrument" aria-pressed={selected.solo} disabled={busy} onclick={() => changeTrack(selected.id, track => ({ ...track, solo: !track.solo }))}>S</button>
+        <button class="mini" aria-label="Add track" disabled={busy || project.tracks.length >= 64} onclick={addTrack}>+</button>
+        <button class="mini" aria-label="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={deleteTrack}>−</button>
+      </div>
+    {/if}
   </div>
 
   {#if exporting}
@@ -1630,10 +1872,10 @@
     style:--tracks-width={`${preferences.tracksWidth}px`}
     style:--sound-width={`${preferences.soundWidth}px`}>
 
-    <aside class="tracks" class:compact-open={compactPanel === 'tracks'}>
+    {#if !compact}
+    <aside class="tracks">
       <div class="panel-heading">
         <h2>Instruments</h2>
-        <button class="compact-control" onclick={() => compactPanel = null}>Close</button>
         <div class="track-actions">
           <button onclick={addTrack} disabled={busy || project.tracks.length >= 64}
             title="Add track" aria-label="Add track">+</button>
@@ -1653,7 +1895,7 @@
             title={workspaceView === 'arrangement' ? 'Drag onto this instrument’s timeline lane to place a section' : 'Select instrument'}
             ondragstart={(event) => beginTrackDrag(event, track)}
             ondragend={() => draggedTrackId = ''}
-            onclick={() => { selectTrack(track.id); compactPanel = null; }}
+            onclick={() => selectTrack(track.id)}
             ondblclick={() => openTrack(track.id)}
           >
             <span
@@ -1697,11 +1939,12 @@
 
     <PanelResize label="Instruments panel" width={preferences.tracksWidth}
       onResize={(tracksWidth) => changePreferences({ ...preferences, tracksWidth })} />
+    {/if}
 
     <main class="center">
       {#if workspaceView === 'arrangement'}
         <ArrangementEditor
-          {project} tool={editorTool} selectedId={selected.id} zoom={preferences.arrangementZoom} resetVersion={rewindVersion}
+          {project} {compact} bind:sectionMenuOpen={arrangementActionsOpen} tool={editorTool} selectedId={selected.id} zoom={preferences.arrangementZoom} resetVersion={rewindVersion}
           position={positionTick} {loop} {loopStart} {loopEnd} {colors}
           disabled={busy} seekDisabled={transportLocked} onZoom={zoomArrangement}
           onSeek={seek} onLoop={setLoopRegion} onSelectTrack={selectTrack} onOpenTrack={openTrack}
@@ -1710,54 +1953,10 @@
           onError={(message) => error = message}
         />
       {:else}
-        <div class="editor-heading" class:compact-open={compactEditorSettings}>
-          <span class="compact-control compact-track-title">{selected.name}</span>
-          <button class="compact-control" class:engaged={compactEditorSettings}
-            aria-expanded={compactEditorSettings} title="Track settings" aria-label="Track settings" onclick={() => compactEditorSettings = !compactEditorSettings}>•••</button>
-          <div class="editor-field">
-            <label for="track-name">Name</label>
-            <input
-              id="track-name"
-              aria-label="Track name"
-              maxlength="200"
-              value={selected.name}
-              disabled={busy}
-              onchange={(event) => changeTrack(selected.id, (track) => ({
-                ...track,
-                name: event.currentTarget.value.trim() || track.instrument.name
-              }))}
-            />
-          </div>
+        {#if !compact}
+        <div class="editor-heading">
+          {@render trackFields()}
 
-          <div class="editor-field instrument-field">
-            <label for="track-instrument">Instrument</label>
-            <InstrumentPicker
-              id="track-instrument"
-              label="Instrument preset"
-              value={selected.instrument}
-              options={instrumentOptions}
-              disabled={busy || catalogLoading}
-              onChange={setInstrument}
-            />
-          </div>
-
-          <div class="editor-field">
-            <label for="track-layout">Layout</label>
-            <select id="track-layout" class="instrument-layout" disabled={busy || selected.instrument.isDrum}
-              value={selected.instrument.layout ?? ''}
-              onchange={(event) => setLayout(event.currentTarget.value)}>
-              <option value="">Auto ({selectedLayout})</option>
-              <option value="keyboard">Keyboard</option>
-              <option value="tablature">Tablature</option>
-              <option value="strings">Bowed strings</option>
-              <option value="melodic">Melodic</option>
-              <option value="mallet">Mallet</option>
-            </select>
-          </div>
-
-          <button class="compact-control compact-mode-switch" onclick={() => editorMode = editorMode === 'simplified' ? 'score' : 'simplified'}>
-            {editorMode === 'simplified' ? 'Scoresheet' : 'Simplified'}
-          </button>
           <div class="segmented-controls editor-mode-switch" role="group" aria-label="Instrument editor mode">
             <button class:engaged={editorMode === 'simplified'} aria-pressed={editorMode === 'simplified'}
               onclick={() => editorMode = 'simplified'}>Simplified</button>
@@ -1783,6 +1982,7 @@
             {/if}
           </div>
         </div>
+        {/if}
 
         {#if compositionNotice}
           <div class="editor-help" role="status">{compositionNotice}</div>
@@ -1790,6 +1990,7 @@
 
         {#if editorMode === 'simplified'}
           <GridEditor
+            {compact} bind:step={gridStep} bind:length={gridLength} bind:velocity={gridVelocity} bind:fret={gridFret}
             tool={editorTool}
             zoom={preferences.zoom}
             onZoom={zoomEditor}
@@ -1811,6 +2012,8 @@
         {:else}
           {#key selected.id + patchId(selected.instrument)}
             <ScoreEditor
+              {compact} bind:length={scoreLength} bind:velocity={scoreVelocity} bind:manualClef={scoreClef}
+              bind:accidental={scoreAccidental} bind:drumKey={scoreDrumKey}
               tool={editorTool}
               zoom={preferences.scoreZoom}
               onZoom={zoomScore}
@@ -1838,11 +2041,11 @@
       {/if}
     </main>
 
+    {#if !compact}
     <PanelResize label="Sound panel" width={preferences.soundWidth} reverse
       onResize={(soundWidth) => changePreferences({ ...preferences, soundWidth })} />
 
-    <aside class="sound" class:compact-open={compactPanel === 'sound'}>
-      <button class="compact-control" onclick={() => compactPanel = null}>Close sound</button>
+    <aside class="sound">
       <SoundPanel
         settings={selected.sound}
         disabled={transportLocked}
@@ -1851,8 +2054,10 @@
         onChange={changeSound}
       />
     </aside>
+    {/if}
   </div>
 
+  {#if !compact}
   <footer>
     <div class="footer-status">
       <span>Local project</span>
@@ -1883,9 +2088,10 @@
     </div>
     {#if busy}<span>Note editing locked</span>{/if}
   </footer>
+  {/if}
 </div>
 
-{#if fileDragActive && !scoreImportOpen && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !busy && !catalogLoading}
+{#if fileDragActive && !scoreImportOpen && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !busy && !catalogLoading}
   <div class="workspace-file-drop" aria-hidden="true">
     <div>
       <strong>Drop a score to import</strong>
@@ -1929,4 +2135,111 @@
     onDuplicate={duplicateSelection} onSplit={splitNotes} onDelete={deleteSelection}
     onClear={() => setSelection([])} onAll={selectAll} onVelocity={changeSelectedVelocity}
     onClose={() => noteActionsOpen = false} />
+{/if}
+
+{#if compact && mobileSettingsOpen}
+  <MobileSettings category={mobileCategory} onCategory={(category) => mobileCategory = category}
+    onClose={closeMobileSettings} notice={error || storageError}>
+    {#if mobileCategory === 'project'}
+      <label>Project name
+        <input aria-label="Project name" maxlength="200" value={project.name} disabled={busy}
+          onchange={(event) => commit({ ...project, name: event.currentTarget.value.trim() || 'Untitled' })} />
+      </label>
+      <div class="settings-buttons">{@render projectFiles()}</div>
+      <div class="settings-buttons">{@render importExport()}</div>
+      <div class="settings-buttons">
+        <button onclick={undo} disabled={busy || !past.length}>Undo</button>
+        <button onclick={redo} disabled={busy || !future.length}>Redo</button>
+      </div>
+    {:else if mobileCategory === 'arrangement'}
+      {@render transportFields('arrangement')}
+      <small>Playback position: {formatDuration(elapsed)}</small>
+      <button onclick={() => void showArrangementActions()}>Section actions</button>
+      {@render selectionToggle()}
+    {:else if mobileCategory === 'instrument'}
+      {@render trackFields()}
+      {@render durationFields('editor')}
+      <label>Editor
+        <select value={editorMode} onchange={(event) => editorMode = event.currentTarget.value === 'score' ? 'score' : 'simplified'}>
+          <option value="simplified">Simplified</option>
+          <option value="score">Scoresheet</option>
+        </select>
+      </label>
+      {#if editorMode === 'simplified'}
+        <label>Snap
+          <select bind:value={gridStep} disabled={busy}>
+            <option value={PPQ}>1/4</option><option value={PPQ / 2}>1/8</option><option value={PPQ / 4}>1/16</option><option value={PPQ / 8}>1/32</option>
+          </select>
+        </label>
+        <label>Default note length
+          <select bind:value={gridLength} disabled={busy}>
+            <option value={PPQ * 4}>1</option><option value={PPQ * 2}>1/2</option><option value={PPQ}>1/4</option><option value={PPQ / 2}>1/8</option><option value={PPQ / 4}>1/16</option><option value={PPQ / 8}>1/32</option>
+          </select>
+        </label>
+        <label>Default velocity
+          <input type="number" min="1" max="127" value={gridVelocity} disabled={busy}
+            onchange={(event) => gridVelocity = clamp(Math.round(event.currentTarget.valueAsNumber || 100), 1, 127)} />
+        </label>
+        {#if selectedLayout === 'tablature' || selectedLayout === 'strings'}
+          <label>{selectedLayout === 'tablature' ? 'Fret' : 'Semitones above open string'}
+            <input type="number" min="0" max="24" value={gridFret} disabled={busy}
+              onchange={(event) => gridFret = clamp(Math.round(event.currentTarget.valueAsNumber || 0), 0, 24)} />
+          </label>
+        {/if}
+      {:else}
+        <label>Default note length
+          <select bind:value={scoreLength} disabled={busy}>
+            {#each DURATIONS as duration}<option value={duration.ticks}>{duration.label}</option>{/each}
+          </select>
+        </label>
+        <label>Default velocity
+          <input type="number" min="1" max="127" value={scoreVelocity} disabled={busy}
+            onchange={(event) => scoreVelocity = clamp(Math.round(event.currentTarget.valueAsNumber || 100), 1, 127)} />
+        </label>
+        {#if selected.instrument.isDrum}
+          <label>Drum
+            <select bind:value={scoreDrumKey} disabled={busy}>
+              {#each rowsFor(selected.instrument, selected.notes) as drum}<option value={drum.key}>{drum.label}</option>{/each}
+            </select>
+          </label>
+        {:else}
+          <label>Clef
+            <select bind:value={scoreClef}>
+              <option value="auto">Auto</option><option value="treble">Treble</option><option value="bass">Bass</option><option value="alto">Alto</option>
+            </select>
+          </label>
+          <label>Key signature
+            <select value={project.keySignature ?? 'C'} disabled={busy} onchange={(event) => commit({ ...project, keySignature: event.currentTarget.value })}>
+              {#each KEY_SIGNATURES as key}<option value={key}>{key}</option>{/each}
+            </select>
+          </label>
+          <label>Accidental
+            <select bind:value={scoreAccidental} disabled={busy}>
+              <option value="">Key signature</option><option value="#">Sharp ♯</option><option value="b">Flat ♭</option><option value="n">Natural ♮</option>
+            </select>
+          </label>
+        {/if}
+        {#if selectedNotes.length}
+          <div class="settings-buttons">
+            <button disabled={busy} onclick={() => applyScoreDefaults('length')}>Apply length</button>
+            <button disabled={busy} onclick={() => applyScoreDefaults('velocity')}>Apply velocity</button>
+            {#if !selected.instrument.isDrum}<button disabled={busy} onclick={() => applyScoreDefaults('accidental')}>Apply accidental</button>{/if}
+          </div>
+        {/if}
+      {/if}
+      {@render selectionToggle()}
+      <button disabled={busy || (selected.instrument.isDrum && Boolean(selected.instrument.bankId))} onclick={showHarmony}>
+        {selected.instrument.isDrum ? 'Rhythm' : 'Chords / progressions'}
+      </button>
+      <button disabled={busy} onclick={() => { closeMobileSettings(); if (workspaceView !== 'editor') switchWorkspace('editor'); showNoteActions(); }}>Note actions</button>
+      <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading} onImport={importBank} onRemove={removeBank} />
+    {:else if mobileCategory === 'sound'}
+      <small>{selected.name}</small>
+      <SoundPanel settings={selected.sound} disabled={transportLocked} repetitionDisabled={busy}
+        onPreview={(sound) => engine?.setTrackSound(selected.id, sound)} onChange={changeSound} />
+    {:else if mobileCategory === 'application'}
+      {@render applicationSettings()}
+      <button onclick={showCommands}>Commands and shortcuts</button>
+    {/if}
+  </MobileSettings>
 {/if}

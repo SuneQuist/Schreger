@@ -73,6 +73,7 @@ const requiredFiles = [
   'tests/touch.test.cjs',
   'tests/compact-layout.html',
   'src/components/TheoryReference.svelte',
+  'src/components/MobileSettings.svelte',
   'src/components/NoteActions.svelte',
   'src/ui/theory.ts',
   'src/ui/touch-gestures.ts',

@@ -27,8 +27,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Ctrl', '→'], action: 'Switch to Instrument' },
       { keys: ['Ctrl', 'Z'], action: 'Undo the last edit' },
       { keys: ['Ctrl', 'Shift', 'Z'], action: 'Redo the last undone edit' },
-      { keys: ['Loop button'], action: 'Enable or disable looping' },
-      { keys: ['Click button'], action: 'Enable or disable the metronome' }
+      { keys: ['Loop button'], action: 'Enable or disable looping', detail: 'Desktop only.' },
+      { keys: ['View', 'Metronome'], action: 'Enable or disable the audible beat reference', detail: 'Desktop only; not part of the project or exported audio.' }
     ]
   },
   {
@@ -36,7 +36,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     context: 'Arrangement workspace. Section editing requires playback to be paused or stopped.',
     commands: [
       { keys: ['Click ruler'], action: 'Seek to the clicked time' },
-      { keys: ['Drag ruler'], action: 'Set a loop region', detail: 'The region snaps to beats.' },
+      { keys: ['Drag ruler'], action: 'Set a loop region', detail: 'Desktop only; the region snaps to beats.' },
       { keys: ['Ctrl', 'Left-click'], action: 'Set the playback marker without clearing selection' },
       { keys: ['Left-click section'], action: 'Select a section' },
       { keys: ['Shift', 'Left-click section'], action: 'Toggle a section in the selection' },
@@ -170,7 +170,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     context: 'Phones and tablets. Edit by default; use Select for groups or two fingers for navigation.',
     commands: [
       { keys: ['Tap or drag'], action: 'Create, move or resize notes and sections' },
-      { keys: ['Select toggle'], action: 'Toggle selections; drag a rectangle in the simplified editor' },
+      { keys: ['Settings', 'Select multiple'], action: 'Toggle selections; drag a rectangle in the simplified editor' },
       { keys: ['Two-finger drag'], action: 'Pan a music viewport without editing' },
       { keys: ['Pinch'], action: 'Zoom around the midpoint of two fingers' },
       { keys: ['Tap ruler'], action: 'Set the playback marker' },
@@ -179,8 +179,10 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Actions'], action: 'Show operations for the selected notes or arrangement sections' },
       { keys: ['Split at marker'], action: 'Split a selected note into two notes if both are at least 1/32 long' },
       { keys: ['Place at marker'], action: 'Place an instrument section without dragging from the sidebar' },
-      { keys: ['Instruments / Sound'], action: 'Open or close compact side panels' },
-      { keys: ['••• settings'], action: 'Reveal track properties, note settings or zoom reset' }
+      { keys: ['Instrument dropdown'], action: 'Select the active track; use + or − to add or remove a track' },
+      { keys: ['Settings'], action: 'Open Project, Arrangement, Instrument, Sound or Application settings' },
+      { keys: ['Return to beginning'], action: 'Seek to the start without starting paused playback' },
+      { keys: ['Four-diamond button'], action: 'Open the music theory reference on mobile' }
     ]
   },
   {

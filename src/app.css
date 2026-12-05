@@ -2144,249 +2144,439 @@ select:not([multiple]):not([size]) {
   touch-action: none;
 }
 
-@media (max-width: 1050px), (pointer: coarse) and (max-width: 1400px) {
-  .studio {
-    height: 100dvh;
-    min-height: 0;
-    overflow: hidden;
-    padding-left: env(safe-area-inset-left, 0px);
-    padding-right: env(safe-area-inset-right, 0px);
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
-  }
+/* Mobile has its own toolbar, not a row of shrunken desktop controls.
+   The same breakpoint in App.svelte controls which markup is mounted. */
+.studio.mobile-studio {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  font-size: 16px;
+}
 
-  .studio-toolbar {
-    position: relative;
-    z-index: 25;
-    flex: none;
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 5px;
-    padding: 5px 8px;
-    border-bottom: 1px solid var(--line);
-    background: var(--toolbar);
-  }
+.mobile-studio .studio-toolbar {
+  flex: none;
+  background: var(--toolbar);
+  border-bottom: 1px solid var(--line);
+  padding: 8px 10px 6px;
+}
 
-  .topbar,
-  .transport {
-    display: contents;
-  }
+.mobile-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 8px;
+}
 
-  .brand { font-size: 24px; }
-  .project-name,
-  .desktop-label,
-  .desktop-transport-control { display: none; }
-  .compact-label { display: inline; }
+.mobile-header .brand {
+  font-size: clamp(30px, 8vw, 36px);
+  line-height: 1.15;
+  text-align: center;
+}
 
-  .compact-control,
-  .compact-note-settings {
-    display: inline-flex;
-    align-items: center;
+.mobile-toolbar {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(6px, 3vw, 24px);
+  width: 100%;
+}
+
+.mobile-button-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mobile-button-group.segmented-controls {
+  gap: 0;
+}
+
+.mobile-toolbar .mobile-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: clamp(34px, 10.2vw, 44px);
+  min-height: 44px;
+  padding: 0;
+  border-radius: 3px;
+  background: var(--control);
+  color: var(--text);
+  touch-action: manipulation;
+}
+
+.mobile-toolbar .segmented-controls > button {
+  border-radius: 0;
+}
+
+.mobile-toolbar .segmented-controls > button:first-child {
+  border-radius: 3px 0 0 3px;
+}
+
+.mobile-toolbar .segmented-controls > button:last-child {
+  border-radius: 0 3px 3px 0;
+}
+
+.mobile-toolbar .mobile-icon svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+.mobile-toolbar .mobile-icon.primary {
+  color: var(--primary-text);
+  background: var(--primary);
+}
+
+.mobile-toolbar .mobile-rewind {
+  background: var(--menu-bg);
+  border-color: var(--menu-border);
+  color: var(--menu-text);
+}
+
+.mobile-toolbar .mobile-stop {
+  color: var(--error);
+}
+
+.mobile-track-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  margin: 3px auto 0;
+  max-width: 560px;
+  font-weight: 400;
+}
+
+.mobile-track-bar .track-symbol {
+  width: 24px;
+  height: 32px;
+}
+
+:root[data-instrument-symbols="ready"] .mobile-track-bar .track-symbol::before {
+  font-size: 23px;
+}
+
+.mobile-track-bar .mobile-track-select {
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  min-height: 44px;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  padding: 6px 26px 6px 8px;
+}
+
+.mobile-track-bar .mini {
+  flex: none;
+  width: clamp(34px, 9.5vw, 44px);
+  min-height: 44px;
+  font-size: 15px;
+  touch-action: manipulation;
+}
+
+.mobile-studio .workspace {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mobile-studio .center {
+  grid-area: 1 / 1;
+  position: relative;
+  overflow: hidden;
+  min-height: 0;
+  padding: 5px;
+  gap: 4px;
+}
+
+.mobile-studio .center .grid-scroll,
+.mobile-studio .score-scroll.paper-scroll {
+  flex: 1 1 0;
+  height: auto;
+  min-height: 0;
+}
+
+.mobile-studio .arrangement-workspace {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.mobile-studio .arrangement-workspace .arrangement-viewport {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+
+.mobile-studio .arrangement-track-name {
+  font-size: 14px;
+}
+
+.mobile-studio .arrangement-section {
+  font-size: 14px;
+}
+
+.mobile-studio .bar-ruler {
+  font-size: 12px;
+}
+
+.mobile-studio .score-tools {
+  flex: none;
+  justify-content: center;
+  font-size: 14px;
+  padding: 0;
+}
+
+.mobile-studio .score-tools button {
+  min-width: 40px;
+  min-height: 36px;
+}
+
+.mobile-studio .arrangement-heading:not(.mobile-actions-open) {
+  display: none;
+}
+
+.mobile-studio .arrangement-heading.mobile-actions-open {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  z-index: 20;
+}
+
+.mobile-studio .arrangement-heading > h2,
+.mobile-studio .arrangement-heading > small,
+.mobile-studio .arrangement-zoom {
+  display: none;
+}
+
+.mobile-studio .section-action-options {
+  position: fixed;
+  top: 12%;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  max-height: 76dvh;
+  max-width: calc(100vw - 24px);
+  width: 460px;
+  overflow: auto;
+  z-index: 50;
+}
+
+.mobile-studio .section-action-options .compact-control {
+  display: inline-flex;
+}
+
+.mobile-studio .editor-help[role=status] {
+  font-size: 12px;
+  max-height: 2.8em;
+  overflow: auto;
+}
+
+/* The settings dialog has one category at a time; ordinary scrolling and
+   large type are kept separate from the music viewport's touch gestures. */
+.mobile-settings {
+  box-sizing: border-box;
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  overflow: hidden;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--control-line);
+  border-radius: 4px;
+  font-size: 16px;
+}
+
+.mobile-settings[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.mobile-settings::backdrop {
+  background: #0008;
+}
+
+.mobile-settings-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.mobile-settings-header h2 {
+  flex: 1;
+  font-size: 19px;
+}
+
+.mobile-settings-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  touch-action: pan-y;
+}
+
+.mobile-settings-body > * {
+  flex-shrink: 0;
+}
+
+.mobile-settings button,
+.mobile-settings summary,
+.mobile-settings input:not([type=range]):not([type=checkbox]):not([type=file]),
+.mobile-settings select {
+  font-size: 16px;
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.mobile-settings .settings-category {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: left;
+  gap: 12px;
+  padding: 12px;
+}
+
+.mobile-settings .settings-category small {
+  display: block;
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+.mobile-settings .editor-field,
+.mobile-settings-body > label,
+.mobile-settings .duration-fields > label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--secondary-text);
+  min-width: 0;
+}
+
+.mobile-settings .editor-field {
+  flex: none;
+  width: 100%;
+  max-width: none;
+}
+
+.mobile-settings .editor-field > input,
+.mobile-settings .editor-field .instrument-layout,
+.mobile-settings .instrument-picker,
+.mobile-settings .duration-fields input,
+.mobile-settings-body > label > input,
+.mobile-settings-body > label > select {
+  width: 100%;
+  min-width: 0;
+}
+
+.mobile-settings .editor-field label {
+  font-size: 15px;
+}
+
+.mobile-settings .duration-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+
+.mobile-settings .settings-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mobile-settings .view-menu,
+.mobile-settings .recovery-menu,
+.mobile-settings .offline-menu,
+.mobile-settings .export-menu,
+.mobile-settings .library-panel {
+  width: 100%;
+  align-self: stretch;
+}
+
+.mobile-settings .view-options,
+.mobile-settings .recovery-options,
+.mobile-settings .offline-options,
+.mobile-settings .export-options,
+.mobile-settings .instrument-picker-results {
+  position: static;
+  inset: auto;
+  transform: none;
+  width: 100%;
+  max-height: none;
+  margin-top: 4px;
+  box-shadow: none;
+}
+
+.mobile-settings .sound-control {
+  font-size: 16px;
+}
+
+.mobile-settings .sound-control input {
+  min-height: 32px;
+}
+
+.mobile-settings h2:not(#mobile-settings-title) {
+  font-size: 18px;
+}
+
+@media (min-width: 560px) and (orientation: landscape) {
+  .mobile-header {
+    flex-direction: row;
     justify-content: center;
+    gap: 24px;
+    padding-bottom: 4px;
   }
 
-  .compact-project-toggle { order: -1; }
-  .topbar .history-controls { margin-right: 0; }
-  .command-reference-button { margin-left: 0; }
-  .clock { font-size: 12px; min-width: 6ch; }
-
-  .topbar .toolbar-actions,
-  .transport-settings {
-    display: none;
-    position: absolute;
-    z-index: 40;
-    top: calc(100% + 3px);
-    right: 8px;
-    left: auto;
-    width: min(480px, calc(100% - 16px));
-    max-height: 70dvh;
-    overflow: auto;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin: 0;
-    padding: 10px;
-    background: var(--popover);
-    border: 1px solid var(--control-line);
-    border-radius: 3px;
+  .mobile-header .brand {
+    font-size: clamp(25px, 4vw, 32px);
   }
 
-  .topbar .toolbar-actions.compact-open,
-  .transport-settings.compact-open {
-    display: flex;
-  }
-
-  .compact-project-name {
-    flex: 1 0 100%;
-    justify-content: flex-start;
-    gap: 8px;
-  }
-
-  .compact-project-name input { flex: 1; width: 0; }
-  .transport .workspace-switch { margin-left: 0; }
-
-  .compact-panel-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .workspace {
-    position: relative;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr);
-    overflow: hidden;
-  }
-
-  .workspace > .tracks,
-  .workspace > .sound {
-    display: none;
-    position: absolute;
-    z-index: 20;
-    top: 0;
-    bottom: 0;
-    width: min(320px, 85%);
-    overflow: auto;
-    padding: 8px;
-    background: var(--panel);
-    border: 1px solid var(--line);
-  }
-
-  .workspace > .tracks.compact-open,
-  .workspace > .sound.compact-open {
-    display: block;
-  }
-
-  .workspace > .tracks { left: 0; }
-  .workspace > .sound { right: 0; }
-  .workspace > .panel-resize { display: none; }
-
-  .workspace .center {
-    grid-area: 1 / 1;
-    overflow: auto;
-    min-height: 0;
-    padding: 5px;
-    gap: 4px;
-  }
-
-  .center .grid-scroll,
-  .score-scroll.paper-scroll {
-    flex: 1 1 0;
-    height: auto;
-    min-height: 100px;
-  }
-
-  .arrangement-workspace {
-    flex: 1 1 0;
-    min-height: 100px;
-  }
-
-  .arrangement-workspace .arrangement-viewport {
-    flex: 1 1 auto;
-    max-height: none;
-    min-height: 0;
-  }
-
-  .editor-heading,
-  .editor-tools {
-    flex: none;
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-
-  .editor-heading .editor-field.instrument-field {
-    flex: 1 1 130px;
-    max-width: 220px;
-  }
-
-  .editor-field > input,
-  .editor-field .instrument-layout {
-    min-width: 85px;
-    width: 105px;
-  }
-
-  .compact-track-title {
-    display: block;
-    flex: 1;
-    min-width: 50px;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-
-  .editor-mode-switch,
-  .arrangement-zoom,
-  .arrangement-heading > small,
-  .grid-tools > .layout-name,
-  .score-tools > .layout-name,
-  .desktop-note-delete,
-  .desktop-note-actions,
-  .selected-note-property { display: none; }
-
-  .editor-heading:not(.compact-open) > .editor-field,
-  .editor-heading:not(.compact-open) > .editor-zoom,
-  .grid-tools:not(.compact-open) > .note-default,
-  .grid-tools:not(.compact-open) > .note-length,
-  .score-tools:not(.compact-open) > .score-option,
-  .score-tools:not(.compact-open) + .score-selection { display: none; }
-
-  .grid-tools, .score-tools { padding-block: 0; }
-  .grid-tools .compact-note-settings, .score-tools .compact-note-settings { order: 5; margin-left: auto; }
-
-  .studio > footer {
-    padding: 4px 8px;
-    flex: none;
-  }
-
-  .center .editor-help:not([role=status]) { display: none; }
-
-  .section-action-options {
-    position: fixed;
-    z-index: 50;
-    top: 15%;
-    right: 12px;
-  }
-
-  .view-options,
-  .recovery-options,
-  .offline-options,
-  .export-options {
-    position: fixed;
-    inset: 12% auto auto 50%;
-    transform: translateX(-50%);
-    max-width: calc(100vw - 24px);
-    max-height: 76dvh;
-    overflow: auto;
-    z-index: 50;
+  .mobile-toolbar {
+    width: auto;
   }
 }
 
-@media (pointer: coarse) {
-  button:not(.panel-resize):not(.arrangement-section):not(.lane-background),
-  details > summary {
-    min-height: 36px;
-    touch-action: manipulation;
+@media (max-height: 500px) and (orientation: landscape) {
+  .mobile-studio .studio-toolbar {
+    padding-block: 4px;
   }
 
-  input:not([type=range]):not([type=checkbox]):not([type=file]),
-  select {
+  .mobile-track-bar {
+    margin-top: 0;
+  }
+}
+
+@media (max-width: 1050px), (pointer: coarse) and (max-width: 1400px) {
+  dialog input:not([type=range]):not([type=checkbox]):not([type=file]),
+  dialog select {
     font-size: 16px;
-    min-height: 36px;
+    min-height: 40px;
   }
-}
 
-@media (max-height: 500px) and (orientation: landscape) and (max-width: 1050px) {
-  .brand,
-  .studio > footer { display: none; }
-  .studio-toolbar { gap: 4px; padding: 3px 6px; }
-  .compact-panel-controls { gap: 3px; }
-  .studio-toolbar button { padding-inline: 7px; }
-  .section-action-options { max-height: 65dvh; }
-}
+  dialog.theory-reference,
+  dialog.command-reference {
+    font-size: 16px;
+  }
 
-@media (max-width: 480px) {
-  .brand { display: none; }
-  .section-action-options { position: fixed; top: 22%; left: 12px; right: 12px; width: auto; }
+  dialog.theory-reference :is(p, button),
+  dialog.command-reference :is(p, button, dd) {
+    font-size: 15px;
+  }
 }

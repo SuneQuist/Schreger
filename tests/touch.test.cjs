@@ -22,21 +22,76 @@ test('touch mode is wired into both editors and arrangement instead of forking n
   assert.ok(arrangement.includes('>Place at marker</button>'));
 });
 
-test('compact layout can hide and reopen both side panels and exposes project and note settings', () => {
+test('mobile layout uses one instrument dropdown and category settings instead of side panels', () => {
   const app = read('src/App.svelte');
   const css = read('src/app.css');
+  const settings = read('src/components/MobileSettings.svelte');
 
-  assert.ok(app.includes('class="compact-panel-controls"'));
-  assert.ok(app.includes('aria-label="Track settings"'));
-  assert.ok(app.includes('>Project</button>'));
-  assert.ok(css.includes('.workspace > .tracks.compact-open'));
-  assert.ok(css.includes('.workspace > .sound.compact-open'));
+  assert.ok(app.includes('class:mobile-studio={compact}'));
+  assert.ok(app.includes('aria-label="Active instrument track"'));
+  assert.ok(app.includes('onclick={addTrack}'));
+  assert.ok(app.includes('onclick={deleteTrack}'));
+  assert.ok(app.includes('<MobileSettings category={mobileCategory}'));
+  assert.ok(!app.includes('class="compact-panel-controls"'));
+  assert.ok(!app.includes('compactPanel'));
   assert.ok(css.includes('height: 100dvh'));
   assert.ok(css.includes('touch-action: none'));
-  assert.ok(!app.includes('class="touch-edit-tools"'));
-  assert.ok(app.includes('onclick={showNoteActions}'));
+  assert.ok(settings.includes('dialog.showModal()'));
   assert.ok(app.includes("editorTool === 'select' ? 'edit' : 'select'"));
   assert.ok(read('index.html').includes('viewport-fit=cover'));
+});
+
+test('mobile settings reuse desktop fields and the actual editor defaults', () => {
+  const app = read('src/App.svelte');
+  const grid = read('src/editors/GridEditor.svelte');
+  const score = read('src/editors/score/ScoreEditor.svelte');
+
+  for (const snippet of ['trackFields()', 'projectFiles()', 'applicationSettings()'])
+    assert.equal(app.split(`{@render ${snippet}}`).length - 1, 2);
+
+  assert.ok(app.includes("{@render transportFields('arrangement')}"));
+  assert.ok(app.includes("{@render durationFields('editor')}"));
+  assert.ok(app.includes('bind:step={gridStep} bind:length={gridLength}'));
+  assert.ok(app.includes('bind:length={scoreLength} bind:velocity={scoreVelocity}'));
+  assert.ok(grid.includes('step = $bindable(PPQ / 4)'));
+  assert.ok(score.includes('length = $bindable(PPQ)'));
+});
+
+test('compact playback cannot enable loops or click tracks through the ruler', () => {
+  const app = read('src/App.svelte');
+  const arrangement = read('src/components/ArrangementEditor.svelte');
+  const ruler = read('src/components/TimelineRuler.svelte');
+  const view = read('src/components/ViewSettings.svelte');
+
+  assert.ok(app.includes('loop: !compact && loop'));
+  assert.ok(app.includes('metronome: !compact && metronome'));
+  assert.match(app, /function setLoopRegion\([^]*?if \(compact \|\| transportLocked\)/);
+  assert.ok(arrangement.includes('allowLoop={!compact}'));
+  assert.ok(ruler.includes('if (!allowLoop || Math.abs'));
+  assert.ok(view.includes('Metronome'));
+  assert.ok(!app.includes('>Click</button>'));
+});
+
+test('rewind seeks to the beginning and the custom mobile button opens theory', () => {
+  const app = read('src/App.svelte');
+  const mobile = app.slice(app.indexOf('<div class="mobile-header">'), app.indexOf('{#if exporting}'));
+
+  assert.match(app, /function rewind\(\)[^]*?rewindVersion\+\+;\s*seek\(0\);/);
+  assert.ok(mobile.includes('onclick={rewind}'));
+  assert.ok(mobile.includes('onclick={() => void toggleMobilePlayback()}'));
+  assert.ok(mobile.includes('aria-label="Music theory"'));
+  assert.ok(mobile.includes('onclick={() => theoryOpen = true}'));
+  assert.ok(mobile.includes('onclick={stop}'));
+});
+
+test('mobile settings block editing shortcuts and external imports while open', () => {
+  const app = read('src/App.svelte');
+  const settings = read('src/components/MobileSettings.svelte');
+
+  assert.ok(app.includes('!noteActionsOpen && !mobileSettingsOpen'));
+  assert.ok(app.includes('noteActionsOpen || mobileSettingsOpen'));
+  assert.ok(settings.includes('onclose={onClose}'));
+  assert.ok(settings.includes('aria-label="Back to settings"'));
 });
 
 test('harmony modal shares existing placement and blocks global editing shortcuts', () => {

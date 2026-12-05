@@ -12,10 +12,12 @@
   import TimelinePosition from './TimelinePosition.svelte';
   import ZoomControls from './ZoomControls.svelte';
 
-  let { project, tool = 'edit', selectedId, zoom, resetVersion, position, loop, loopStart, loopEnd,
+  let { project, compact = false, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, position, loop, loopStart, loopEnd,
     disabled, seekDisabled, colors, onZoom, onSeek, onLoop, onSelectTrack, onOpenTrack,
     onChangeTrack, onChangeTracks, draggedTrackId, onDropComplete, onTempo, onError }: {
     project: Project;
+    compact?: boolean;
+    sectionMenuOpen?: boolean;
     tool?: EditorTool;
     selectedId: string;
     zoom: number;
@@ -84,7 +86,6 @@
   }
 
   let gesture = $state.raw<Gesture | null>(null);
-  let sectionMenuOpen = $state(false);
   let draft = $derived(gesture ? sectionBounds(
     gesture.sections, gesture.section.id, gesture.edit, gesture.delta, totalTicks
   ) : null);
@@ -399,7 +400,7 @@
 
 <svelte:window onkeydown={keyboard} />
 
-<div class="panel-heading arrangement-heading">
+<div class="panel-heading arrangement-heading" class:mobile-actions-open={sectionMenuOpen}>
   <h2>Arrangement</h2>
   <small>{project.tracks.length} tracks · {project.tracks.reduce((count, track) => count + track.notes.length, 0)} notes</small>
   <details class="section-action-menu" name="toolbar-menu" bind:open={sectionMenuOpen}>
@@ -439,7 +440,10 @@
           <button onclick={() => selectedTempo = null}>Cancel</button>
         </div>
       {/if}
-      <button class="compact-control" onclick={() => onZoom(100)}>Reset zoom</button>
+      {#if compact}
+        <button onclick={() => onZoom(100)}>Reset zoom</button>
+        <button onclick={() => sectionMenuOpen = false}>Close actions</button>
+      {/if}
     </div>
   </details>
   <div class="arrangement-zoom"><ZoomControls label="arrangement" {zoom} minimum={MIN_ARRANGEMENT_ZOOM} {onZoom} /></div>
@@ -454,7 +458,7 @@
     }}>
     <div class="arrangement-content" bind:this={content} style:width={`${width}px`}>
       <TimelineRuler bars={project.bars} {totalTicks} pixelWidth={width} {beatTicks}
-        {position} {loop} {loopStart} {loopEnd} disabled={seekDisabled || tool === 'pan'} {onSeek} {onLoop} />
+        {position} {loop} {loopStart} {loopEnd} allowLoop={!compact} disabled={seekDisabled || tool === 'pan'} {onSeek} {onLoop} />
 
       <div class="tempo-lane" aria-label="Tempo markers">
         <button class="tempo-marker" style:left="0%" disabled={disabled}
@@ -474,7 +478,14 @@
           ondragover={(event) => dragOver(event, lane.track.id)}
           ondrop={(event) => dropInstrument(event, lane.track, lane.sections)}
           style:--bar-width={`${100 / project.bars}%`}>
-          <button class="lane-background" aria-label={`Select ${lane.track.name}; double-click to add section`}
+          <button class="lane-background" use:touchHold={(point) => {
+              if (!compact || disabled) return;
+
+              onSelectTrack(lane.track.id);
+              selection = [];
+              if (!seekDisabled) onSeek(tickAt(point.clientX));
+              sectionMenuOpen = true;
+            }} aria-label={`Select ${lane.track.name}; double-click to add section`}
             onclick={(event) => laneClick(event, lane.track)}
             ondblclick={(event) => { if (tool === 'edit' && !event.ctrlKey && !event.metaKey) addAt(lane.track, lane.sections, tickAt(event.clientX)); }}></button>
 

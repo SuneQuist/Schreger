@@ -12,6 +12,11 @@
   import { touchHold, type TouchPoint } from '../ui/touch-gestures';
 
   let {
+    compact = false,
+    step = $bindable(PPQ / 4),
+    length = $bindable(PPQ),
+    velocity = $bindable(100),
+    fret = $bindable(0),
     zoom = 100,
     tool = 'edit',
     onZoom,
@@ -30,6 +35,11 @@
     onPreview,
     onContext
   }: {
+    compact?: boolean;
+    step?: number;
+    length?: number;
+    velocity?: number;
+    fret?: number;
     zoom?: number;
     tool?: EditorTool;
     onZoom: (zoom: number) => void;
@@ -50,7 +60,7 @@
   } = $props();
 
   let coarsePointer = $state(false);
-  let rowHeight = $derived(coarsePointer ? 34 : 24);
+  let rowHeight = $derived((coarsePointer || compact) ? 34 : 24);
 
   onMount(() => {
     const query = window.matchMedia('(pointer: coarse)');
@@ -61,7 +71,7 @@
 
     return () => query.removeEventListener('change', update);
   });
-  let LABEL_WIDTH = $derived(coarsePointer ? 86 : 130);
+  let LABEL_WIDTH = $derived(compact ? 78 : coarsePointer ? 86 : 130);
   const HEADER_HEIGHT = 28;
   const BASE_PIXELS_PER_TICK = 60 / PPQ;
 
@@ -74,10 +84,6 @@
   let width = $derived(LABEL_WIDTH + totalTicks * pixelsPerTick);
   let height = $derived(HEADER_HEIGHT + rows.length * rowHeight);
 
-  let step = $state(PPQ / 4);
-  let length = $state(PPQ);
-  let velocity = $state(100);
-  let fret = $state(0);
   let compactToolsOpen = $state(false);
 
   let touchSelection: string[] | null = null;
@@ -815,6 +821,7 @@
   }
 </script>
 
+{#if !compact}
 <div class="editor-tools grid-tools" class:compact-open={compactToolsOpen}>
   <button class="compact-note-settings" class:engaged={compactToolsOpen} aria-expanded={compactToolsOpen}
     aria-label="Note settings" title="Note settings" onclick={() => compactToolsOpen = !compactToolsOpen}>•••</button>
@@ -875,6 +882,7 @@
   {/if}
 
 </div>
+{/if}
 
 <div
   class="grid-scroll"
@@ -924,7 +932,7 @@
             x={LABEL_WIDTH + barStart * pixelsPerTick + 7}
             y="18"
             fill="var(--grid-header-text)"
-            font-size="11"
+            font-size={compact ? 13 : 11}
           >
             {Math.floor(barStart / measureTicks) + 1}
           </text>
@@ -974,7 +982,7 @@
             fill={layout === 'keyboard'
               ? sharp ? 'var(--key-dark-text)' : 'var(--key-text)'
               : 'var(--row-text)'}
-            font-size="11"
+            font-size={compact ? 13 : 11}
           >
             {row.label}
           </text>
@@ -1064,7 +1072,7 @@
               x={LABEL_WIDTH + note.start * pixelsPerTick + 5}
               y={HEADER_HEIGHT + rowIndex * rowHeight + rowHeight / 2 + 4}
               fill="var(--note-text)"
-              font-size="10"
+              font-size={compact ? 12 : 10}
             >
               {tileText(note, rowIndex)}
             </text>

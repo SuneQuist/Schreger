@@ -3,54 +3,67 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>Schreger — compact workspace CSS fixture</title>
+  <title>Schreger — mobile layout fixture</title>
   <link rel="stylesheet" href="../src/app.css">
 </head>
 <body>
-  <!-- Standalone CSS fixture; the source application uses the same classes. -->
-  <div class="studio">
+  <!-- Standalone CSS fixture for the actual mobile toolbar and grid classes. -->
+  <div class="studio mobile-studio">
     <div class="studio-toolbar">
-      <header class="topbar">
+      <div class="mobile-header">
         <div class="brand">Schreger</div>
-        <input class="project-name" value="Composition" aria-label="Project name">
-        <div class="history-controls segmented-controls"><button><span class="desktop-label">Undo</span><span class="compact-label">↶</span></button><button><span class="desktop-label">Redo</span><span class="compact-label">↷</span></button></div>
-        <button class="command-reference-button">◇</button>
-        <button class="command-reference-button theory-reference-button">▤</button>
-        <button class="compact-control compact-project-toggle" id="project">Project</button>
-        <div class="toolbar-actions"><label class="compact-control compact-project-name">Name <input value="Composition"></label><button>New</button><button>Open</button><button>Save</button><button>View</button><button>Import</button><button>Export</button></div>
-      </header>
-      <div class="transport">
-        <button class="primary"><span class="desktop-label">Play</span><span class="compact-label">▶</span></button><button><span class="desktop-label">Stop</span><span class="compact-label">■</span></button>
-        <button class="desktop-transport-control">Loop</button><button class="desktop-transport-control">Click</button>
-        <span class="clock">00:00.0</span><button class="compact-control compact-settings-toggle" id="settings">⚙</button>
-        <div class="transport-settings"><button class="compact-control">Loop</button><label>BPM<input type="number" value="120"></label><label>Bars<input type="number" value="4"></label></div>
-        <nav class="workspace-switch"><button>Arrangement</button><button class="engaged">Instrument</button></nav>
+        <div class="mobile-toolbar">
+          <div class="mobile-button-group">
+            <button class="mobile-icon" aria-label="Music theory">◇</button>
+            <button class="mobile-icon" id="settings" aria-label="Settings">☷</button>
+          </div>
+          <div class="mobile-button-group segmented-controls" role="group" aria-label="Playback">
+            <button class="mobile-icon mobile-rewind" aria-label="Return to beginning">|◀</button>
+            <button class="mobile-icon primary" aria-label="Play">▶</button>
+            <button class="mobile-icon mobile-stop" aria-label="Stop">■</button>
+          </div>
+          <div class="mobile-button-group segmented-controls" role="group" aria-label="Workspace">
+            <button class="mobile-icon" aria-label="Arrangement">☰</button>
+            <button class="mobile-icon engaged" aria-label="Instrument editor">▥</button>
+          </div>
+        </div>
       </div>
-      <div class="compact-panel-controls"><button id="tracks">Instruments</button><button id="sound">Sound</button><button>Select</button></div>
+      <div class="mobile-track-bar">
+        <span class="track-symbol" style="--track-color:#c4de86"></span>
+        <select class="mobile-track-select" aria-label="Active instrument track">
+          <option>Grand Piano</option><option>Violin</option><option>Very long instrument track name</option>
+        </select>
+        <button class="mini">M</button><button class="mini">S</button>
+        <button class="mini">+</button><button class="mini">−</button>
+      </div>
     </div>
     <div class="workspace">
-      <aside class="tracks"><div class="panel-heading"><h2>Instruments</h2><button class="compact-control">Close</button></div><div class="track">Grand Piano</div></aside>
-      <button class="panel-resize"></button>
       <main class="center">
-        <div class="editor-heading"><span class="compact-control compact-track-title">Grand Piano</span><button id="track-settings" class="compact-control">•••</button><div class="editor-field"><label>Instrument</label><input value="Grand Piano"></div><button class="compact-control compact-mode-switch">Scoresheet</button><div class="segmented-controls editor-mode-switch"><button>Simplified</button><button>Scoresheet</button></div><button>Chords</button><div class="editor-zoom"><div class="zoom-controls"><button>−</button><button>100%</button><button>+</button></div></div></div>
-        <div class="editor-tools grid-tools"><button id="note-settings" class="compact-note-settings">•••</button><span class="layout-name">Piano roll</span><label class="snap-control">Snap<select><option>1/16</option></select></label><label class="note-length">Length<select><option>1/4</option></select></label><label class="note-default">Velocity<input value="100" type="number"></label></div>
         <div class="grid-scroll">
-          <div class="grid-panes" style="width:2130px;height:1228px;grid-template-columns:130px 2000px;grid-template-rows:28px 1200px">
-            <div class="grid-corner"></div><div class="grid-ruler"><svg width="2000" height="28"><rect width="2000" height="28" fill="#444"/></svg></div>
-            <div class="grid-labels"><svg width="130" height="1200"><rect width="130" height="1200" fill="white"/></svg></div>
+          <div class="grid-panes" style="width:2078px;height:1228px;grid-template-columns:78px 2000px;grid-template-rows:28px 1200px">
+            <div class="grid-corner"></div>
+            <div class="grid-ruler"><svg width="2000" height="28"><rect width="2000" height="28" fill="#444"/></svg></div>
+            <div class="grid-labels"><svg width="78" height="1200"><rect width="78" height="1200" fill="white"/></svg></div>
             <svg class="grid-notes" width="2000" height="1200"><rect width="2000" height="1200" fill="#333"/></svg>
           </div>
         </div>
       </main>
-      <button class="panel-resize"></button>
-      <aside class="sound"><button class="compact-control">Close sound</button><h2>Sound</h2></aside>
     </div>
-    <footer><span>Local project</span></footer>
   </div>
+  <dialog class="mobile-settings" aria-labelledby="mobile-settings-title">
+    <header class="mobile-settings-header"><h2 id="mobile-settings-title">Settings</h2><button id="close">Close</button></header>
+    <div class="mobile-settings-body">
+      <button class="settings-category"><span>Project<small>Open, save, import and export</small></span><span>›</span></button>
+      <button class="settings-category"><span>Arrangement<small>Tempo, meter and song duration</small></span><span>›</span></button>
+      <button class="settings-category"><span>Instrument<small>Instrument, notation and editing</small></span><span>›</span></button>
+      <button class="settings-category"><span>Sound<small>Volume, effects and repetition</small></span><span>›</span></button>
+      <button class="settings-category"><span>Application<small>Appearance, recovery and offline</small></span><span>›</span></button>
+    </div>
+  </dialog>
   <script>
-    for (const [id, selector] of [['project', '.toolbar-actions'], ['settings', '.transport-settings'], ['tracks', '.tracks'], ['sound', '.sound'], ['track-settings', '.editor-heading'], ['note-settings', '.grid-tools']]) {
-      document.getElementById(id).addEventListener('click', () => document.querySelector(selector).classList.toggle('compact-open'));
-    }
+    const dialog = document.querySelector('.mobile-settings');
+    document.getElementById('settings').addEventListener('click', () => dialog.showModal());
+    document.getElementById('close').addEventListener('click', () => dialog.close());
   </script>
 </body>
 </html>

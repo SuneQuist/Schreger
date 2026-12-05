@@ -3,7 +3,7 @@
   import { rulerMarks } from '../core/timeline';
 
   let { bars, totalTicks, beatTicks, position, loop, loopStart, loopEnd, pixelWidth,
-    disabled, onSeek, onLoop }: {
+    disabled, onSeek, onLoop, allowLoop = true }: {
     bars: number;
     totalTicks: number;
     pixelWidth: number;
@@ -13,6 +13,7 @@
     loopStart: number;
     loopEnd: number;
     disabled: boolean;
+    allowLoop?: boolean;
     onSeek: (tick: number) => void;
     onLoop: (start: number, end: number) => void;
   } = $props();
@@ -57,7 +58,7 @@
     return [clamp(start, 0, totalTicks - beatTicks), clamp(end, start + beatTicks, totalTicks)];
   }
 
-  let previewRegion = $derived(drag && Math.abs(drag.end - drag.start) >= beatTicks / 4
+  let previewRegion = $derived(allowLoop && drag && Math.abs(drag.end - drag.start) >= beatTicks / 4
     ? snapRegion(drag.start, drag.end)
     : null);
 
@@ -74,7 +75,7 @@
 
     const tick = tickAt(event.clientX);
 
-    if (Math.abs(event.clientX - gesture.x) < 5) {
+    if (!allowLoop || Math.abs(event.clientX - gesture.x) < 5) {
       onSeek(tick);
 
       return;
@@ -88,8 +89,8 @@
 </script>
 
 <button class="timeline-ruler" bind:this={ruler} {disabled}
-  title="Click to seek; drag to select a loop region"
-  aria-label="Timeline ruler: click to seek, drag to select a loop region"
+  title={allowLoop ? "Click to seek; drag to select a loop region" : "Set playback position"}
+  aria-label={allowLoop ? "Timeline ruler: click to seek, drag to select a loop region" : "Timeline ruler: set playback position"}
   onpointerdown={down} onpointermove={move} onpointerup={up}
   onpointercancel={() => drag = null} onlostpointercapture={() => drag = null}
   onclick={(event) => { if (event.detail === 0) onSeek(0); }}>
@@ -99,7 +100,7 @@
     {/each}
   </span>
 
-  {#if loop || previewRegion}
+  {#if allowLoop && (loop || previewRegion)}
     {@const start = previewRegion?.[0] ?? loopStart}
     {@const end = previewRegion?.[1] ?? loopEnd}
 

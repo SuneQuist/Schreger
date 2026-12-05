@@ -16,8 +16,16 @@
   } from '../../core/notation/page';
   import { timelineViewport } from '../../ui/timeline-viewport';
 
-  let { zoom = 100, tool = 'edit', onZoom, resetVersion, track, projectName, totalTicks, measureTicks, meter, signature, playhead, disabled, seekDisabled,
+  let { compact = false, length = $bindable(PPQ), velocity = $bindable(100),
+    accidental = $bindable<Accidental>(''), drumKey = $bindable(36), manualClef = $bindable<Clef | 'auto'>('auto'),
+    zoom = 100, tool = 'edit', onZoom, resetVersion, track, projectName, totalTicks, measureTicks, meter, signature, playhead, disabled, seekDisabled,
     selection, onSeek, onSelection, onSignature, onChange, onEditSelection, onPreview, onContext }: {
+    compact?: boolean;
+    length?: number;
+    velocity?: number;
+    accidental?: Accidental;
+    drumKey?: number;
+    manualClef?: Clef | 'auto';
     zoom?: number;
     tool?: EditorTool;
     onZoom: (zoom: number) => void;
@@ -42,12 +50,6 @@
   } = $props();
 
   let page = $state(0);
-  let settingsOpen = $state(false);
-  let length = $state(PPQ);
-  let velocity = $state(100);
-  let accidental = $state<Accidental>('');
-  let drumKey = $state(36);
-  let manualClef = $state<Clef | 'auto'>('auto');
 
   let clef = $derived(track.instrument.isDrum ? 'percussion' :
     manualClef === 'auto' ? clefFor(track.instrument) : manualClef);
@@ -204,9 +206,8 @@
   }
 </script>
 
-<div class="editor-tools score-tools" class:compact-open={settingsOpen}>
-  <button class="compact-note-settings" aria-label="Score settings" title="Score settings"
-    aria-expanded={settingsOpen} onclick={() => settingsOpen = !settingsOpen}>•••</button>
+<div class="editor-tools score-tools">
+  {#if !compact}
   <span class="layout-name">Score</span>
 
   <label class="score-option">
@@ -265,13 +266,14 @@
     </label>
   {/if}
 
+  {/if}
   <button aria-label="Previous score page" onclick={() => goToPage(page - 1)} disabled={page === 0}>‹</button>
   <label class="page-control">Page <input type="number" min="1" max={pageCount} value={page + 1}
     onchange={(event) => goToPage(Math.round(Number(event.currentTarget.value) || 1) - 1)} /> / {pageCount}</label>
   <button aria-label="Next score page" onclick={() => goToPage(page + 1)} disabled={page + 1 >= pageCount}>›</button>
 </div>
 
-{#if picked}
+{#if picked && !compact}
   <div class="editor-tools score-selection">
     <span>{track.instrument.isDrum ? drums.find(drum => drum.key === picked?.key)?.label : noteName(picked.key)} selected</span>
     <button disabled={disabled} onclick={() => picked && updateNote({
