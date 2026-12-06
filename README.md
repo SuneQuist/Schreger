@@ -48,7 +48,7 @@ The Soundboard combines three panels:
 
 A live spectrum and waveform analyzer helps you inspect the selected instrument. GeneralUser GS provides the default instrument library; additional SF2 and SF3 SoundFonts can be imported locally. MuseScore General is available as an optional library when supplied by the installation.
 
-<img width="1019" height="903" alt="Skærmbillede 2026-12-06 004553" src="https://github.com/user-attachments/assets/e0e1bb58-3c75-484e-acc8-571b3d25ac7b" />
+<img width="951" height="852" alt="image" src="https://github.com/user-attachments/assets/4e617924-f849-4e8c-8fa4-e498b91f42f7" />
 
 ## Import and export
 
