@@ -26,6 +26,7 @@ export async function buildOffline(directory) {
   const hash = createHash('sha256').update(template);
   const paths = [];
   const integrity = {};
+  let originalIndex;
 
   for (const file of files) {
     const path = relative(directory, file).split(sep).join('/');
@@ -36,7 +37,13 @@ export async function buildOffline(directory) {
       (path.startsWith('soundfonts/') && /\.sf[23]$/i.test(path) && path !== 'soundfonts/generaluser.sf2'))
       continue;
 
-    const bytes = await readFile(file);
+    let bytes = await readFile(file);
+
+    // Normalize our own generated marker so repeated builds are idempotent.
+    if (path === 'index.html') {
+      originalIndex = bytes.toString('utf8').replace(/\n<meta name="schreger-build" content="[a-f0-9]{20}">\n/g, '');
+      bytes = Buffer.from(originalIndex);
+    }
     const asset = './' + path.split('/').map(encodeURIComponent).join('/');
 
     hash.update(path);
@@ -63,6 +70,14 @@ export async function buildOffline(directory) {
   }
 
   const version = hash.digest('hex').slice(0, 20);
+  // The document identifies its own build, even if a different worker takes
+  // control later. Include the stamped HTML bytes in the integrity manifest.
+  const marker = `\n<meta name="schreger-build" content="${version}">\n`;
+  const index = /<\/head\s*>/i.test(originalIndex)
+    ? originalIndex.replace(/<\/head\s*>/i, end => marker + end)
+    : originalIndex + marker;
+  await writeFile(join(directory, 'index.html'), index);
+  integrity['./index.html'] = `sha256-${createHash('sha256').update(index).digest('base64')}`;
   const assets = paths.map(path => './' + path.split('/').map(encodeURIComponent).join('/'));
   const worker = template
     .replace('/* BUILD_VERSION */ null', JSON.stringify(version))

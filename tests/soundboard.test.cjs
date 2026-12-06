@@ -422,3 +422,15 @@ test('live sound updates explicitly clear old fine tuning and leave automated pi
   const panel = read('src/components/Soundboard.svelte');
   assert.ok(panel.includes('A marks automated knobs'));
 });
+
+
+test('Soundboard keeps a bounded wooden frame and scrolls the controls independently', () => {
+  const board = read('src/components/Soundboard.svelte');
+  assert.match(board, /\.soundboard \{[^}]*height: min\(840px, calc\(100dvh - 32px\)\)[^}]*overflow: hidden/);
+  assert.match(board, /\.soundboard-frame \{[^}]*height: 100%[^}]*overflow: hidden/);
+  assert.match(board, /\.board-scroll \{[^}]*min-height: 0[^}]*overflow-y: auto/);
+  assert.ok(board.indexOf('class="board-scroll"') < board.indexOf('<SoundAnalyzer'));
+  assert.ok(board.indexOf('<SoundAnalyzer') < board.indexOf('class="board-transport"'));
+  assert.match(board, /const textureUrl = `\$\{import.meta.env.BASE_URL\}textures\/soundboard-wood.webp`/);
+  assert.ok(board.includes('boardScroll.scrollTop = 0'));
+});

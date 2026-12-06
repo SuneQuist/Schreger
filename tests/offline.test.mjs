@@ -71,6 +71,7 @@ function workerHarness(source, failInstall = false) {
           cache.set(request.url, `Cached ${request.url}`);
         }
       },
+      async put(request, response) { cache.set(typeof request === 'string' ? request : request.url, response); },
       async match(request) {
         return cache.get(typeof request === 'string' ? request : request.url);
       }
@@ -86,6 +87,7 @@ function workerHarness(source, failInstall = false) {
   vm.runInNewContext(source, {
     URL,
     Request,
+    Response,
     caches,
     self: {
       registration: { scope },
@@ -350,9 +352,9 @@ test('updates wait by default and activate only for the sole requesting studio w
 
 // Execute the actual browser helper after TypeScript transformation. A small
 // deterministic browser harness exercises service-worker states and timers.
-async function offlineClientHarness() {
+async function offlineClientHarness(options = {}) {
   const source = await readFile(new URL('../src/storage/offline.ts', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source.replace('import.meta.env.BASE_URL', '"/music/"'), {
+  const compiled = ts.transpileModule(source.replaceAll('import.meta.env.BASE_URL', '"/music/"'), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
   }).outputText;
   const exports = {};
@@ -371,18 +373,24 @@ async function offlineClientHarness() {
   let messageCount = 0;
   let pendingReply;
   let lastMessage;
+  const saved = new Map(options.previousBuild ? [['music-studio:last-opened-build:/music/', options.previousBuild]] : []);
   const timers = new Map();
   const intervals = new Map();
   let timerId = 0;
 
   Object.assign(window, {
     isSecureContext: true,
+    localStorage: {
+      getItem: key => saved.get(key) ?? null,
+      setItem: (key, value) => saved.set(key, value)
+    },
     setTimeout(callback) { timers.set(++timerId, callback); return timerId; },
     clearTimeout(id) { timers.delete(id); },
     setInterval(callback) { intervals.set(++timerId, callback); return timerId; },
     clearInterval(id) { intervals.delete(id); }
   });
   document.hidden = false;
+  document.querySelector = () => options.loadedBuild ? { content: options.loadedBuild } : null;
   const navigator = { serviceWorker, onLine: true };
   registration.active = oldWorker;
   registration.installing = null;
@@ -396,6 +404,10 @@ async function offlineClientHarness() {
     if (failed)
       throw Error('Registration failed');
     return registration;
+  };
+  oldWorker.postMessage = (data, ports) => {
+    if (data.type === 'build-info' && options.info)
+      ports[0].postMessage(options.info);
   };
   nextWorker.postMessage = (data, ports) => {
     messageCount++;
@@ -427,7 +439,9 @@ async function offlineClientHarness() {
     reply: data => pendingReply.postMessage(data),
     flush: () => new Promise(resolve => setImmediate(resolve)),
     timerCount: () => timers.size,
-    intervalCount: () => intervals.size
+    intervalCount: () => intervals.size,
+    saved,
+    poll() { for (const callback of [...intervals.values()]) callback(); }
   };
 }
 
@@ -557,6 +571,90 @@ test('application update is explicit, saves before activation, and is blocked du
   assert.match(action, /Could not save before updating:[^]*?return;/);
   assert.ok(action.indexOf('await activateOfflineUpdate') < action.indexOf('window.location.reload()'));
   assert.match(app, /watchOfflineUpdates\(update => offlineUpdate = update\)/);
+  assert.ok(app.includes('Schreger has been updated.'));
+  assert.ok(app.includes('offlineUpdate?.updated && !updatedNoticeDismissed'));
   assert.match(app, /transportLocked = \$derived\([^\n]*applyingUpdate/);
   assert.ok(!app.includes('class="panic-control"'));
+});
+
+
+test('stamped document identifies its exact offline build without changing on repeated builds', async () => {
+  await fixture(async directory => {
+    const original = '<html><head><title>Schreger</title></head><body></body></html>';
+    await writeFile(join(directory, 'index.html'), original);
+    const first = await buildOffline(directory);
+    const html = await readFile(join(directory, 'index.html'), 'utf8');
+    assert.ok(html.includes(`<meta name="schreger-build" content="${first.version}">`));
+    assert.equal((await buildOffline(directory)).version, first.version);
+    assert.equal(await readFile(join(directory, 'index.html'), 'utf8'), html);
+    await writeFile(join(directory, 'assets/app-A123.js'), 'new javascript');
+    const next = await buildOffline(directory);
+    assert.notEqual(next.version, first.version);
+    const nextHTML = await readFile(join(directory, 'index.html'), 'utf8');
+    assert.equal(nextHTML.match(/name="schreger-build"/g).length, 1);
+    assert.ok(nextHTML.includes(next.version));
+  });
+});
+
+test('worker remembers a prior complete cached installation for the migration notice', async () => {
+  await fixture(async directory => {
+    const build = await buildOffline(directory);
+    const worker = workerHarness(await readFile(join(directory, 'sw.js'), 'utf8'));
+    worker.storage.set(`music-studio:${worker.scope}:old`, new Map([[`${worker.scope}index.html`, 'old app']]));
+    await worker.dispatch('install');
+    await worker.dispatch('activate');
+    let info;
+    await worker.dispatch('message', { data: { type: 'build-info' }, ports: [{ postMessage: value => info = value }] });
+    assert.equal(info.version, build.version);
+    assert.equal(info.updated, true);
+    assert.ok(!worker.storage.has(`music-studio:${worker.scope}:old`));
+  });
+});
+
+test('an update waiting after the statechange event is discovered by local polling', async () => {
+  const client = await offlineClientHarness();
+  const reports = [];
+  const stop = client.watchOfflineUpdates(report => reports.push(report));
+  await client.flush();
+  client.registration.installing = client.nextWorker;
+  client.registration.dispatchEvent(new Event('updatefound'));
+  client.registration.installing = null;
+  client.nextWorker.dispatchEvent(new Event('statechange'));
+  assert.equal(reports.at(-1).ready, false);
+  client.registration.waiting = client.nextWorker;
+  client.poll();
+  assert.equal(reports.at(-1).ready, true);
+  assert.equal(client.messageCount(), 0);
+  stop();
+});
+
+test('first installation is quiet, existing builds announce changes once, and RC6 upgrades are detected', async () => {
+  for (const [options, expected] of [
+    [{ loadedBuild: 'new', info: { version: 'new', updated: false } }, false],
+    [{ loadedBuild: 'new', previousBuild: 'old', info: { version: 'new', updated: false } }, true],
+    [{ loadedBuild: 'new', info: { version: 'new', updated: true } }, true],
+    [{ loadedBuild: 'new', previousBuild: 'new', info: { version: 'new', updated: true } }, false]
+  ]) {
+    const client = await offlineClientHarness(options);
+    const reports = [];
+    const stop = client.watchOfflineUpdates(report => reports.push(report));
+    await client.flush();
+    assert.equal(reports.at(-1).updated, expected);
+    assert.equal(client.saved.get('music-studio:last-opened-build:/music/'), 'new');
+    const count = reports.length;
+    client.poll();
+    assert.equal(reports.length, count);
+    stop();
+  }
+});
+
+test('a controlling worker from a different build prompts reload, not a success notice', async () => {
+  const client = await offlineClientHarness({ loadedBuild: 'old', previousBuild: 'old', info: { version: 'new', updated: true } });
+  const reports = [];
+  const stop = client.watchOfflineUpdates(report => reports.push(report));
+  await client.flush();
+  assert.equal(reports.at(-1).reloadRequired, true);
+  assert.equal(reports.at(-1).updated, false);
+  assert.equal(client.saved.get('music-studio:last-opened-build:/music/'), 'old');
+  stop();
 });

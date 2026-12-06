@@ -7,6 +7,7 @@ export interface OfflineUpdate {
   registration: ServiceWorkerRegistration;
   ready: boolean;
   reloadRequired: boolean;
+  updated: boolean;
 }
 
 let registrationPromise: Promise<ServiceWorkerRegistration> | undefined;
@@ -26,7 +27,7 @@ export async function registerOffline(): Promise<ServiceWorkerRegistration> {
   return registrationPromise;
 }
 
-export function checkOffline(worker: ServiceWorker): Promise<OfflineStatus> {
+function workerRequest<T>(worker: ServiceWorker, type: string): Promise<T> {
   return new Promise((resolve, reject) => {
     const channel = new MessageChannel();
     const timeout = window.setTimeout(() => {
@@ -38,11 +39,11 @@ export function checkOffline(worker: ServiceWorker): Promise<OfflineStatus> {
       window.clearTimeout(timeout);
       channel.port1.close();
 
-      resolve(event.data as OfflineStatus);
+      resolve(event.data as T);
     };
 
     try {
-      worker.postMessage({ type: 'offline-status' }, [channel.port2]);
+      worker.postMessage({ type }, [channel.port2]);
     } catch (error) {
       window.clearTimeout(timeout);
       channel.port1.close();
@@ -52,8 +53,25 @@ export function checkOffline(worker: ServiceWorker): Promise<OfflineStatus> {
   });
 }
 
-const UPDATE_INTERVAL_MS = 5 * 60 * 1000;
-const UPDATE_THROTTLE_MS = 30 * 1000;
+export function checkOffline(worker: ServiceWorker): Promise<OfflineStatus> {
+  return workerRequest<OfflineStatus>(worker, 'offline-status');
+}
+
+interface BuildInfo { version: string; updated: boolean }
+
+// A build notice is distinct from a waiting-worker notice. Store only this
+// identifier, under its own key; never modify project or SoundFont storage.
+export function rememberBuild(storage: Pick<Storage, 'getItem' | 'setItem'>, key: string, version: string, previousCache = false): boolean {
+  const previous = storage.getItem(key);
+  if (previous === version)
+    return false;
+  storage.setItem(key, version);
+  return previous !== null || previousCache;
+}
+
+const UPDATE_INTERVAL_MS = 60 * 1000;
+const UPDATE_THROTTLE_MS = 5000;
+const UPDATE_STATE_POLL_MS = 2000;
 
 // Register on both desktop and mobile, independent of the settings menu.
 // A background check never reloads the document or activates a waiting worker.
@@ -66,17 +84,50 @@ export function watchOfflineUpdates(onChange: (update: OfflineUpdate) => void): 
   let observed: ServiceWorker | null = null;
   let controller = serviceWorker.controller;
   let reloadRequired = false;
+  let updated = false;
+  const loadedBuild = document.querySelector<HTMLMetaElement>('meta[name="schreger-build"]')?.content;
+  const buildKey = `music-studio:last-opened-build:${import.meta.env.BASE_URL}`;
+  let inspectedController: ServiceWorker | null = null;
+  let remembered = false;
+
   let disposed = false;
   let checking = false;
   let lastCheck = -Infinity;
+  let lastReport: OfflineUpdate | undefined;
 
   function report() {
     if (!disposed && registration) {
-      onChange({
-        registration,
-        ready: Boolean(registration.active && registration.waiting),
-        reloadRequired
-      });
+      const next = { registration, ready: Boolean(registration.active && registration.waiting), reloadRequired, updated };
+      if (lastReport?.registration === next.registration && lastReport.ready === next.ready &&
+        lastReport.reloadRequired === next.reloadRequired && lastReport.updated === next.updated)
+        return;
+      lastReport = next;
+      onChange(next);
+    }
+  }
+
+  async function inspectController() {
+    const current = serviceWorker.controller;
+    if (!loadedBuild || !current || current === inspectedController)
+      return;
+    inspectedController = current;
+
+    try {
+      const info = await workerRequest<BuildInfo>(current, 'build-info');
+      if (disposed || current !== serviceWorker.controller)
+        return;
+      reloadRequired = info.version !== loadedBuild;
+      if (!reloadRequired && !remembered) {
+        // Migration from RC6: the newly activated worker knows whether a
+        // previous complete installation existed, even without our old key.
+        try {
+          updated = rememberBuild(window.localStorage, buildKey, loadedBuild, info.updated);
+          remembered = true;
+        } catch { /* The version notice is optional when storage is denied. */ }
+      }
+      report();
+    } catch {
+      // Pre-RC7 workers do not respond to build-info. Wait for a new worker.
     }
   }
 
@@ -84,12 +135,13 @@ export function watchOfflineUpdates(onChange: (update: OfflineUpdate) => void): 
     const worker = registration?.installing ?? registration?.waiting ?? null;
 
     if (worker !== observed) {
-      observed?.removeEventListener('statechange', report);
+      observed?.removeEventListener('statechange', observe);
       observed = worker;
-      observed?.addEventListener('statechange', report);
+      observed?.addEventListener('statechange', observe);
     }
 
     report();
+    void inspectController();
   }
 
   function controllerChanged() {
@@ -156,6 +208,12 @@ export function watchOfflineUpdates(onChange: (update: OfflineUpdate) => void): 
   window.addEventListener('online', connected);
   document.addEventListener('visibilitychange', visible);
   const timer = window.setInterval(visible, UPDATE_INTERVAL_MS);
+  // Some browsers expose registration.waiting after the installed event.
+  // Poll the local registration state (no extra downloads), not just events.
+  const stateTimer = window.setInterval(() => {
+    if (!document.hidden && registration)
+      observe();
+  }, UPDATE_STATE_POLL_MS);
 
   // Registration is also needed on an offline reopen, when an active worker
   // may already have a fully installed update waiting to be activated.
@@ -164,12 +222,13 @@ export function watchOfflineUpdates(onChange: (update: OfflineUpdate) => void): 
   return () => {
     disposed = true;
     window.clearInterval(timer);
+    window.clearInterval(stateTimer);
     serviceWorker.removeEventListener('controllerchange', controllerChanged);
     window.removeEventListener('focus', visible);
     window.removeEventListener('online', connected);
     document.removeEventListener('visibilitychange', visible);
     registration?.removeEventListener('updatefound', observe);
-    observed?.removeEventListener('statechange', report);
+    observed?.removeEventListener('statechange', observe);
   };
 }
 

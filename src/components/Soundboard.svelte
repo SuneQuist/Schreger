@@ -38,11 +38,11 @@
   } = $props();
 
   const fallbackTexture = `${import.meta.env.BASE_URL}textures/soundboard-wood.svg`;
-  const textureUrl = import.meta.env.VITE_PUBLIC_RELEASE === '1'
-    ? fallbackTexture : `${import.meta.env.BASE_URL}textures/soundboard-wood.webp`;
+  const textureUrl = `${import.meta.env.BASE_URL}textures/soundboard-wood.webp`;
 
   let dialog!: HTMLDialogElement;
   let closeButton!: HTMLButtonElement;
+  let boardScroll!: HTMLDivElement;
   let monitor = $state.raw<OutputMonitor | undefined>(undefined);
   let monitorStatus = $state('');
   let backdropPress = false;
@@ -88,6 +88,11 @@
     }
   });
 
+  function selectPanel(next: typeof panel) {
+    panel = next;
+    boardScroll.scrollTop = 0;
+  }
+
   function historyKeys(event: KeyboardEvent) {
     if (event.defaultPrevented || disabled || !(event.ctrlKey || event.metaKey) || event.altKey) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -120,7 +125,7 @@
       <header class="board-header">
         <div class="board-title">
           <h2 id="soundboard-title">Soundboard</h2>
-          <span>{name}</span>
+          <span title={name}>{name}</span>
         </div>
         <div class="board-grille" aria-hidden="true"></div>
         <div class="board-history" role="group" aria-label="Soundboard edit history">
@@ -131,23 +136,26 @@
       </header>
 
       <div class="board-tabs" role="group" aria-label="Soundboard panel">
-        <button class:primary={panel === 'sound'} aria-pressed={panel === 'sound'} onclick={() => panel = 'sound'}>Sound</button>
-        <button class:primary={panel === 'shaping'} aria-pressed={panel === 'shaping'} onclick={() => panel = 'shaping'}>Shaping</button>
-        <button class:primary={panel === 'automation'} aria-pressed={panel === 'automation'} onclick={() => panel = 'automation'}>Automation{track.automation?.length ? ` · ${track.automation.length}` : ''}</button>
+        <button class:primary={panel === 'sound'} aria-pressed={panel === 'sound'} onclick={() => selectPanel('sound')}>Sound</button>
+        <button class:primary={panel === 'shaping'} aria-pressed={panel === 'shaping'} onclick={() => selectPanel('shaping')}>Shaping</button>
+        <button class:primary={panel === 'automation'} aria-pressed={panel === 'automation'} onclick={() => selectPanel('automation')}>Automation{track.automation?.length ? ` · ${track.automation.length}` : ''}</button>
       </div>
-      <div class="board-panels">
-        <div class="board-pane" class:inactive={panel !== 'sound'} inert={panel !== 'sound'}>
-          <SoundPanel {settings} {automated} disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrolling region is keyboard accessible.) -->
+      <div class="board-scroll" bind:this={boardScroll} role="region" aria-label="Soundboard controls and analyzer" tabindex="0">
+        <div class="board-panels">
+          <div class="board-pane" class:inactive={panel !== 'sound'} inert={panel !== 'sound'}>
+            <SoundPanel {settings} {automated} disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
+          </div>
+          <div class="board-pane" class:inactive={panel !== 'shaping'} inert={panel !== 'shaping'}>
+            <SoundPanel {settings} {automated} shaping disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
+          </div>
+          <div class="board-pane" class:inactive={panel !== 'automation'} inert={panel !== 'automation'}>
+            <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} />
+          </div>
         </div>
-        <div class="board-pane" class:inactive={panel !== 'shaping'} inert={panel !== 'shaping'}>
-          <SoundPanel {settings} {automated} shaping disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
-        </div>
-        <div class="board-pane" class:inactive={panel !== 'automation'} inert={panel !== 'automation'}>
-          <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} />
-        </div>
+        <small class="board-parameter-note">A marks automated knobs. Automation overrides base settings during playback.</small>
+        <SoundAnalyzer {monitor} status={monitorStatus} />
       </div>
-      <small class="board-parameter-note">A marks automated knobs. Automation overrides base settings during playback.</small>
-      <SoundAnalyzer {monitor} status={monitorStatus} />
 
       <div class="board-transport">
         {#if engine}
@@ -167,6 +175,7 @@
 <style>
   .soundboard {
     width: min(940px, calc(100vw - 32px));
+    height: min(840px, calc(100dvh - 32px));
     max-height: calc(100dvh - 32px);
     margin: auto;
     border: 0;
@@ -176,8 +185,7 @@
     color: #f9f9f9;
     color-scheme: dark;
     box-shadow: 0 24px 80px #0009;
-    overflow: auto;
-    overscroll-behavior: contain;
+    overflow: hidden;
     --text: #f9f9f9;
     --muted: #bcbcbc;
     --control: #2b2b2b;
@@ -188,6 +196,10 @@
   }
   .soundboard::backdrop { background: #000b; }
   .soundboard-frame {
+    box-sizing: border-box;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
     background-color: #7d6040;
     background-image: linear-gradient(#0003, #0003), var(--wood-image), var(--wood-fallback);
     background-position: center;
@@ -196,6 +208,11 @@
     border-radius: 6px;
   }
   .soundboard-face {
+    box-sizing: border-box;
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
     background: #191919;
     border: 1px solid #333;
     border-radius: 3px;
@@ -205,16 +222,30 @@
     padding: 10px;
     box-shadow: 0 4px 10px #0008;
   }
+  .board-header, .board-tabs, .board-transport, .board-notice { flex: none; }
+  .board-scroll {
+    flex: 1 1 0;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
+  .board-scroll > * { flex-shrink: 0; }
   .board-tabs { display:flex; gap:4px; }
   .board-tabs button { flex:1; }
   .board-panels { display:grid; min-width:0; }
   .board-pane { grid-area:1/1; display:flex; flex-direction:column; gap:7px; min-width:0; }
-  .board-pane.inactive { visibility:hidden; pointer-events:none; }
+  .board-pane.inactive { display:none; }
   .board-parameter-note { color:#bcbcbc; font-size:12px; }
   .board-header { display: flex; align-items: center; gap: 16px; padding: 8px 4px 12px; }
   .board-title { flex: 1; min-width: 0; }
   .board-title h2 { font-size: 20px; margin: 0 0 4px; }
-  .board-title span { display: block; color: #ccc; font-size: 13px; overflow-wrap: anywhere; }
+  .board-title span { display: block; color: #ccc; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .board-grille { flex: 1.4; max-width: 300px; height: 36px; background: radial-gradient(circle, #0b0b0b 1.6px, #383838 1.8px, transparent 2.2px) 0 0 / 9px 9px; }
   .board-history { display:flex; flex:none; gap:4px; }
   .board-close { font-size: 24px; width: 38px; height: 38px; padding: 0; flex: none; }
@@ -222,8 +253,13 @@
   .board-play { min-width: 116px; }
   .board-transport small { flex: 1; text-align: right; line-height: 1.5; }
   .board-notice { margin: 0; color: #f0b2aa; font-size: 13px; }
+  @media (max-height: 440px) {
+    .board-header { padding: 2px 4px; }
+    .board-grille { display: none; }
+    .board-transport small { display: none; }
+  }
   @media (max-width: 560px) {
-    .soundboard { width: calc(100vw - 12px); max-height: calc(100dvh - 12px); }
+    .soundboard { width: calc(100vw - 12px); height: calc(100dvh - 12px); max-height: calc(100dvh - 12px); }
     .soundboard-frame { padding: 6px; }
     .soundboard-face { padding: 7px; }
     .board-grille { display: none; }

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { releaseConfiguration, verifyLock, stagePublic, dependencyNotices } from '../scripts/build-release.mjs';
+import { approveWoodTexture, WOOD_PATH, WOOD_SHA256 } from '../scripts/approve-wood-texture.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -131,4 +132,40 @@ test('release version, About text and application license agree', async () => {
   assert.ok(!manifest.required.includes('textures/soundboard-wood.webp'));
   assert.ok(![...manifest.required, ...manifest.generated].some(path => path.startsWith('recognition/')));
   assert.equal(hash(await readFile(join(root, manifest.demo.path))), manifest.demo.sha256);
+});
+
+
+test('wood texture approval rejects changed bytes without modifying the release manifest', async () => temporary(async directory => {
+  const { source, manifest } = await fixture(directory);
+  const original = JSON.stringify(manifest);
+  await put(source, 'release-assets.json', original);
+  await assert.rejects(() => approveWoodTexture(source), /differs from the supplied image/);
+  assert.equal(await readFile(join(source, 'release-assets.json'), 'utf8'), original);
+}));
+
+test('the exact owner-supplied photograph can be approved without replacing the demo or other entries', async t => {
+  let photo;
+  try { photo = await readFile(join(root, 'public', WOOD_PATH)); }
+  catch (error) {
+    if (error.code === 'ENOENT') { t.skip('Optional reviewed wood texture not installed'); return; }
+    throw error;
+  }
+  // The old, locally customized photograph is not assumed to be the approved one.
+  if (hash(photo) !== WOOD_SHA256) { t.skip('Different local wood texture; not reviewed by this helper'); return; }
+  await temporary(async directory => {
+    const { source, destination, manifest } = await fixture(directory);
+    await put(source, 'public/' + WOOD_PATH, photo);
+    await put(source, 'release-assets.json', JSON.stringify(manifest));
+    await approveWoodTexture(source);
+    const approved = JSON.parse(await readFile(join(source, 'release-assets.json'), 'utf8'));
+    assert.deepEqual(approved, { ...manifest, reviewedBinaries: [...manifest.reviewedBinaries,
+      { path: WOOD_PATH, required: false, sha256: WOOD_SHA256 }] });
+    await approveWoodTexture(source);
+    assert.deepEqual(JSON.parse(await readFile(join(source, 'release-assets.json'), 'utf8')), approved);
+    const staged = await stagePublic(source, destination, approved);
+    assert.equal(staged.find(asset => asset.path === WOOD_PATH)?.sha256, WOOD_SHA256);
+    assert.deepEqual(await readFile(join(destination, WOOD_PATH)), photo);
+    await put(source, 'public/' + WOOD_PATH, 'changed image');
+    await assert.rejects(() => stagePublic(source, join(directory, 'changed'), approved), /checksum mismatch/);
+  });
 });

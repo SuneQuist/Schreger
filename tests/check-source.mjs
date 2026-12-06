@@ -121,6 +121,7 @@ const requiredFiles = [
   'public/licenses/Schreger_AGPL-3.0.txt',
   'public/privacy.txt',
   'scripts/build-release.mjs',
+  'scripts/approve-wood-texture.mjs',
   'release-assets.json',
   'tests/release.test.mjs',
   'tests/soundboard.test.cjs',

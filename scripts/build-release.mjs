@@ -94,7 +94,8 @@ export async function stagePublic(project, destination, manifest) {
     throw Error('Restore the included release demo before building publicly; keep your custom composition in a separate local file.');
 
   // Do not copy all of public/. Unlisted files, recognition models, unknown
-  // banks, recordings, private assets and the unverified wood photo stay local.
+  // banks, recordings and private assets stay local. Optional reviewed artwork
+  // can be added by exact checksum to the existing manifest.
   for (const path of [...manifest.required, ...manifest.generated])
     await copy(path);
 

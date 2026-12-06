@@ -48,7 +48,7 @@
     </header>
     <div class="about-intro">
       <div class="brand">Schreger</div>
-      <small>Version 1.0.0-rc.6 · Release candidate</small>
+      <small>Version 1.0.0-rc.7 · Release candidate</small>
       <p>Free and open-source music studio. No accounts, subscriptions or advertising.</p>
       {#if sourceUrl}
         <p><a href={sourceUrl} target="_blank" rel="noopener">Source code</a></p>
@@ -73,7 +73,7 @@
         {/each}
       </dl>
       {#if import.meta.env.VITE_PUBLIC_RELEASE === '1'}
-        <p class="texture-credit">The public release uses Schreger's original vector wood finish. PDF/image recognition assets are not included.</p>
+        <p class="texture-credit">Soundboard wood photograph: Marina Reich (Unsplash photo ID HYZLZYJfkIk), supplied and approved for use by the project owner. An original vector finish is used if the photo is unavailable. PDF/image recognition assets are not included.</p>
       {:else}
         <p class="texture-credit">Optional local wood photo: Marina Reich (Unsplash photo ID HYZLZYJfkIk). If unavailable, the original vector finish is used.</p>
       {/if}

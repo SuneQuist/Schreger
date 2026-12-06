@@ -234,6 +234,7 @@
   let offlineUpdate = $state.raw<OfflineUpdate | undefined>(undefined);
   let applyingUpdate = $state(false);
   let updateError = $state('');
+  let updatedNoticeDismissed = $state(false);
   let exportProgress = $state(0);
   let exportCancelling = $state(false);
   let exportAbort: AbortController | undefined;
@@ -2133,7 +2134,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.6">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.7">Schreger</div>
 
       <input
         class="project-name"
@@ -2234,7 +2235,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.6">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.7">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2321,6 +2322,11 @@
       <span>{updateError || (applyingUpdate ? 'Saving and applying update…' : busy ? 'Update ready. Pause playback or finish the current operation to update.' : 'A Schreger update is ready.')}</span>
       <button class="primary" disabled={busy || !loaded || recoveryBusy || catalogLoading || performanceOpen || (!offlineUpdate?.ready && !offlineUpdate?.reloadRequired)}
         onclick={() => void applyUpdate()}>{applyingUpdate ? 'Updating…' : 'Save and reload'}</button>
+    </div>
+  {:else if offlineUpdate?.updated && !updatedNoticeDismissed}
+    <div class="update-notice" role="status">
+      <span>Schreger has been updated.</span>
+      <button onclick={() => updatedNoticeDismissed = true}>Dismiss</button>
     </div>
   {/if}
 

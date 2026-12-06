@@ -9,6 +9,7 @@ const prefix = `music-studio:${scope}:`;
 const cacheName = prefix + VERSION;
 const indexUrl = new URL('./index.html', scope).href;
 const rootUrl = new URL('./', scope).href;
+const updateMarker = new URL('./.schreger-updated', scope).href;
 
 const assetUrls = new Set(ASSETS.map(asset => new URL(asset, scope).href));
 
@@ -37,6 +38,20 @@ self.addEventListener('activate', event => {
   event.waitUntil((async () => {
     const names = await caches.keys();
     const outdated = names.filter(name => name.startsWith(prefix) && name !== cacheName);
+
+    // Record a real previous cached installation before removing it. This
+    // lets the first RC7 page announce an upgrade from a pre-RC7 worker too.
+    // The marker is internal cache metadata, not part of the public precache.
+    try {
+      for (const name of outdated) {
+        const previous = await caches.open(name);
+        if (await previous.match(indexUrl)) {
+          const cache = await caches.open(cacheName);
+          await cache.put(updateMarker, new Response(VERSION));
+          break;
+        }
+      }
+    } catch { /* Notification metadata must never prevent activation. */ }
 
     await Promise.all(outdated.map(name => caches.delete(name)));
     await self.clients.claim();
@@ -92,6 +107,18 @@ self.addEventListener('message', event => {
       }
     })());
 
+    return;
+  }
+
+  if (event.data?.type === 'build-info') {
+    event.waitUntil((async () => {
+      let updated = false;
+      try {
+        const cache = await caches.open(cacheName);
+        updated = Boolean(await cache.match(updateMarker));
+      } catch { /* The build ID remains available even if metadata is evicted. */ }
+      port.postMessage({ version: VERSION, updated });
+    })());
     return;
   }
 
