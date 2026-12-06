@@ -212,7 +212,7 @@
   function down(event: PointerEvent) {
     if (disabled || event.button !== 0 || drag) return;
     const position = positionAt(event);
-    const existing = nearest(position, event.pointerType === 'touch' ? 24 : 16);
+    const existing = nearest(position, event.pointerType === 'touch' ? 28 : event.pointerType === 'pen' ? 20 : 16);
     if (!existing && !inside(position)) return;
     event.preventDefault();
     canvas!.focus({ preventScroll: true });
@@ -424,5 +424,13 @@
   .automation-edit input { width:86px; }
   .automation-edit select { min-width:88px; }
   small { font-size:12px; color:#bbb; line-height:1.35; }
-  @media(max-width:560px) { .automation-panel { padding:7px; } .automation-edit,.automation-toolbar { gap:8px; } .automation-panel button { min-height:36px; } }
+  @media(max-width:560px) {
+    .automation-panel { padding:7px; }
+    .automation-edit,.automation-toolbar { gap:8px; }
+    .automation-graph { height:180px; }
+  }
+  @media(pointer:coarse), (max-width:560px) {
+    .automation-panel button, .automation-panel select, .automation-panel input:not([type=range]) { min-height:44px; font-size:16px; }
+    .automation-panel label { font-size:14px; }
+  }
 </style>

@@ -492,5 +492,10 @@
   .take-status, .performance-error { margin: 0; }
   .performance-error { color: #e9b0a9; }
   .review-summary { display: flex; flex-direction: column; flex: 1 1 110px; gap: 3px; }
-  @media (max-width: 600px) { .performance-board { width: calc(100vw - 12px); max-height: calc(100dvh - 12px); padding: 8px; gap: 8px; } .performance-toolbar button,.take-review button,.performance-heading button { min-height: 40px; } .performance-heading h2 { font-size: 17px; } .performance-toolbar small { flex-basis: 100%; } }
+  @media (pointer: coarse) {
+    .performance-board { max-width: calc(100vw - 12px - 2 * max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))); max-height: calc(100dvh - 12px - 2 * max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px))); }
+    .performance-toolbar button,.take-review button,.performance-heading button,.record-options select { min-height: 44px; }
+    .performance-toolbar input:not([type=checkbox]), .record-options select, .take-review select { font-size: 16px; }
+  }
+  @media (max-width: 600px) { .performance-board { width: calc(100vw - 12px); max-height: calc(100dvh - 12px); padding: 8px; gap: 8px; } .performance-toolbar button,.take-review button,.performance-heading button { min-height: 44px; } .performance-heading h2 { font-size: 17px; } .performance-toolbar small { flex-basis: 100%; } }
 </style>

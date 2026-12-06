@@ -122,3 +122,41 @@ test('Pan mode reaches all three viewport actions, not just the editing guards',
   }
   assert.ok(read('src/styles/mobile.css').includes('.mobile-settings .instrument-picker {\n  flex: none;'));
 });
+
+test('mobile track controls keep G M S and management actions with a full-width listening picker', () => {
+  const app = read('src/App.svelte');
+  const mobile = app.slice(app.indexOf('<div class="mobile-instrument-controls">'), app.indexOf('{#if offlineUpdate?.ready'));
+  const css = read('src/styles/mobile.css');
+  assert.ok(!mobile.includes('track-symbol'));
+  assert.match(mobile, /class="mobile-track-select"[^]*?class="mobile-track-toggles segmented-controls"/);
+  assert.deepEqual([...mobile.matchAll(/>([GMS])<\/button>/g)].map(match => match[1]), ['G','M','S']);
+  assert.ok(mobile.includes('{@render trackManagement()}'));
+  assert.ok(mobile.includes('{@render listeningControls()}'));
+  assert.equal(app.match(/\{@render listeningControls\(\)\}/g)?.length, 2);
+  assert.match(css, /\.mobile-track-bar \.mobile-track-select \{\s*grid-column: 1 \/ -1;/);
+  assert.match(css, /@container \(min-width: 414px\)[^]*?grid-template-columns: minmax\(120px, 1fr\) auto auto;/);
+  assert.match(css, /\.mobile-listening \.listening-modes,[^]*?width: 100%;/);
+});
+
+test('tablet sidebar is adaptive and does not recreate the editor or mutate project state', () => {
+  const app = read('src/App.svelte');
+  const layout = read('src/ui/adaptive-layout.ts');
+  assert.ok(layout.includes('(min-width: 768px) and (min-height: 560px)'));
+  assert.ok(app.includes('window.matchMedia(TABLET_SIDEBAR_QUERY)'));
+  assert.ok(app.includes('tablet = next && expandedQuery.matches'));
+  assert.ok(app.includes('expandedQuery.removeEventListener'));
+  assert.ok(app.includes('let showSidebar = $derived(!compact || (tablet && tabletSidebarOpen))'));
+  assert.ok(app.includes('onclick={() => tabletSidebarOpen = !tabletSidebarOpen}'));
+  assert.ok(app.includes('{#if showSidebar}\n    <aside class="tracks"'));
+  assert.ok(!app.includes('{#key showSidebar}'));
+  assert.ok(!app.includes('{#key tablet}'));
+  assert.match(read('src/styles/mobile.css'), /\.tablet-sidebar\.mobile-studio \.workspace \{\s*grid-template-columns: min\(320px, 38%\) minmax\(0, 1fr\)/);
+});
+
+test('touch selection and Soundboard actions remain available without opening settings', () => {
+  const app = read('src/App.svelte');
+  assert.match(app, /class="touch-edit-row"[^]*?editorTool === 'select' \? 'edit' : 'select'/);
+  assert.match(app, /class="mobile-icon mobile-soundboard"[^>]*onclick=\{openSoundboard\}/);
+  assert.ok(read('src/components/SoundPanel.svelte').includes('grid-template-columns: repeat(2, minmax(0, 1fr))'));
+  assert.ok(read('src/components/AutomationPanel.svelte').includes("event.pointerType === 'touch' ? 28 : event.pointerType === 'pen' ? 20 : 16"));
+});

@@ -430,13 +430,13 @@
     return targets;
   });
 
-  function hitTarget(x: number, y: number): NoteHit | null {
+  function hitTarget(x: number, y: number, touch = coarsePointer): NoteHit | null {
     if (visibleRegion(x, y) !== 'notes' || y >= height)
       return null;
 
     const rowIndex = Math.floor((y - HEADER_HEIGHT) / rowHeight);
 
-    return findNoteHit(hitRows.get(rowIndex) ?? [], x, coarsePointer);
+    return findNoteHit(hitRows.get(rowIndex) ?? [], x, touch);
   }
 
   function openNoteContext(point: TouchPoint) {
@@ -553,7 +553,7 @@
     keyboardRow = rowIndex;
     keyboardTick = clamp(snap((x - LABEL_WIDTH) / pixelsPerTick), 0, measureSnap(Math.max(0, totalTicks - 1), step, boundaries));
 
-    const target = event.button === 0 && !additive && tool === 'edit' ? hitTarget(x, y) : null;
+    const target = event.button === 0 && !additive && tool === 'edit' ? hitTarget(x, y, event.pointerType === 'touch' || event.pointerType === 'pen' || coarsePointer) : null;
     const existing = target
       ? track.notes.find(note => note.id === target.id)
       : hitBody(x, y);

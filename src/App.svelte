@@ -99,6 +99,7 @@
   import { attachFileDrop } from './ui/file-drop';
   import { WorkspaceViews } from './ui/workspace-views';
   import { attachTransportKeys } from './ui/transport-keys';
+  import { COMPACT_WORKSPACE_QUERY, TABLET_SIDEBAR_QUERY } from './ui/adaptive-layout';
   import { selectScoreFile } from './import/score-file';
   import type { ScorePlacement } from './core/import/placement';
 
@@ -121,6 +122,9 @@
   let editorMode = $state<'simplified' | 'score'>('simplified');
   let editorTool = $state<EditorTool>('edit');
   let compact = $state(false);
+  let tablet = $state(false);
+  let tabletSidebarOpen = $state(true);
+  let showSidebar = $derived(!compact || (tablet && tabletSidebarOpen));
   let mobileSettingsOpen = $state(false);
   let mobileCategory = $state<SettingsCategory | null>(null);
   let arrangementActionsOpen = $state(false);
@@ -215,7 +219,6 @@
     const fallback = preferences.scoreZoom;
     return scoreView.zoom ?? fallback;
   });
-  let selectedColor = $derived(colors[Math.max(0, project.tracks.findIndex(track => track.id === selected.id)) % colors.length]);
 
   let presets = $derived(banks.flatMap(bank => bank.presets));
   let instrumentOptions = $derived(catalogOptions(banks));
@@ -1840,7 +1843,8 @@
   }
 
   onMount(() => {
-    const query = window.matchMedia('(max-width: 1050px), (pointer: coarse) and (max-width: 1400px)');
+    const query = window.matchMedia(COMPACT_WORKSPACE_QUERY);
+    const expandedQuery = window.matchMedia(TABLET_SIDEBAR_QUERY);
 
     function updateLayout() {
       const next = query.matches;
@@ -1857,19 +1861,28 @@
         metronome = false;
       }
 
-      if (!next) {
-        closeMobileSettings();
-        editorTool = 'edit';
+      // Sidebar collapse and tablet rotation are layout-only changes. Keep
+      // the same editor instance, selection, zoom, marker and transport.
+      if (next !== compact) {
+        if (!next) {
+          closeMobileSettings();
+          editorTool = 'edit';
+        }
+        arrangementActionsOpen = false;
       }
 
       compact = next;
-      arrangementActionsOpen = false;
+      tablet = next && expandedQuery.matches;
     }
 
     updateLayout();
     query.addEventListener('change', updateLayout);
+    expandedQuery.addEventListener('change', updateLayout);
 
-    return () => query.removeEventListener('change', updateLayout);
+    return () => {
+      query.removeEventListener('change', updateLayout);
+      expandedQuery.removeEventListener('change', updateLayout);
+    };
   });
 
   onMount(() => {
@@ -2127,14 +2140,29 @@
   </button>
 {/snippet}
 
+{#snippet listeningControls()}
+  <div class="segmented-controls listening-modes" role="group" aria-label="Listen to instruments">
+    {#each [{ id: 'track', label: 'Track', title: 'Only the selected instrument' }, { id: 'ghosts', label: compact ? 'Ghost' : 'Ghosts', title: 'Selected and ghosted instruments' }, { id: 'all', label: 'All', title: 'Whole composition, respecting Mute and Solo' }] as mode}
+      <button class:engaged={listeningMode === mode.id} aria-pressed={listeningMode === mode.id}
+        disabled={transportLocked} title={mode.title} onclick={() => changeListeningMode(mode.id as ListeningMode)}>{mode.label}</button>
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet trackManagement()}
+  <button class="mini" aria-label="Add track" title="Add track" disabled={busy || project.tracks.length >= 64} onclick={addTrack}>+</button>
+  <button class="mini duplicate-track" aria-label="Duplicate selected track" title="Duplicate selected track" disabled={busy || project.tracks.length >= 64} onclick={() => void copyTrack()}>{@render copyTrackIcon()}</button>
+  <button class="mini" aria-label="Remove selected track" title="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={() => deleteTrack()}>−</button>
+{/snippet}
+
 <svelte:window onkeydown={keyboard} onclick={closeMenus}></svelte:window>
 
-<div class="studio" class:mobile-studio={compact}>
+<div class="studio" class:mobile-studio={compact} class:tablet-studio={tablet} class:tablet-sidebar={compact && showSidebar}>
   <input type="file" accept=".json,application/json" hidden bind:this={fileInput} onchange={openFile} />
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.7">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.8">Schreger</div>
 
       <input
         class="project-name"
@@ -2235,8 +2263,8 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.7">Schreger</div>
-          <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
+          <div class="brand" title="Schreger · v1.0.0-rc.8">Schreger</div>
+          <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M9 5 4 10l5 5M4 10h10a6 6 0 0 1 0 12" transform="translate(0 -2)" />
@@ -2247,15 +2275,25 @@
                 <path d="M15 5l5 5-5 5m5-5H10a6 6 0 0 0 0 12" transform="translate(0 -2)" />
               </svg>
             </button>
-          </div>
-        </div>
-        <div class="mobile-toolbar">
-          <div class="mobile-button-group">
             <button class="mobile-icon" aria-label="Music theory" title="Music theory" onclick={() => theoryOpen = true}>
               <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round">
                 <path d="M8 1.5 10 5 8 7 6 5Z M14.5 8 11 10 9 8 11 6Z M8 14.5 6 11 8 9 10 11Z M1.5 8 5 6 7 8 5 10Z" />
               </svg>
             </button>
+            {#if tablet}
+              <button class="mobile-icon mobile-sidebar-toggle" class:engaged={tabletSidebarOpen}
+                aria-label={tabletSidebarOpen ? 'Hide instrument sidebar' : 'Show instrument sidebar'}
+                aria-expanded={tabletSidebarOpen} aria-controls="instrument-sidebar" title="Toggle instrument sidebar"
+                onclick={() => tabletSidebarOpen = !tabletSidebarOpen}>
+                <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+                  <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M10 4v16M6 9h1m-1 4h1" />
+                </svg>
+              </button>
+            {/if}
+          </div>
+        </div>
+        <div class="mobile-toolbar">
+          <div class="mobile-button-group">
             <button class="mobile-icon" aria-label="Settings" title="Settings" onclick={() => showMobileSettings()}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                 <path d="M4 5h16M4 12h16M4 19h16M9 2v6m6 1v6m-5 1v6" />
@@ -2291,29 +2329,35 @@
               <path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3" />
             </svg>
           </button>
+          <button class="mobile-icon mobile-soundboard" aria-label="Soundboard" title="Soundboard" aria-haspopup="dialog" onclick={openSoundboard}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+              <rect x="3" y="5" width="18" height="14" rx="2" /><path d="M6 13h2l2-4 3 7 3-5 2 2" />
+            </svg>
+          </button>
         </div>
       </div>
-      <div class="mobile-track-bar">
-        <span class="track-symbol" aria-hidden="true" data-glyph={instrumentGlyph(selected.instrument)} style:--track-color={selectedColor}></span>
-        <select class="mobile-track-select" disabled={transportLocked} aria-label="Active instrument track" value={selected.id} onchange={(event) => selectTrack(event.currentTarget.value)}>
-          {#each project.tracks as track (track.id)}
-            <option value={track.id}>{track.name}</option>
-          {/each}
-        </select>
-        <button class="mini" class:engaged={selected.muted} aria-label="Mute selected instrument" aria-pressed={selected.muted} disabled={busy} onclick={() => changeTrack(selected.id, track => ({ ...track, muted: !track.muted }))}>M</button>
-        <button class="mini ghost-toggle" class:engaged={ghostIds.has(selected.id)} aria-label="Ghost selected instrument" aria-pressed={ghostIds.has(selected.id)} disabled={transportLocked} title="Show reference notes" onclick={() => toggleGhost(selected.id)}>G</button>
-        <button class="mini" class:engaged={selected.solo} aria-label="Solo selected instrument" aria-pressed={selected.solo} disabled={busy} onclick={() => changeTrack(selected.id, track => ({ ...track, solo: !track.solo }))}>S</button>
-      </div>
-      <div class="mobile-track-bar mobile-listening">
-        <label for="mobile-listening-mode">Listen</label>
-        <select id="mobile-listening-mode" class="mobile-track-select" disabled={transportLocked} value={listeningMode}
-          onchange={(event) => changeListeningMode(event.currentTarget.value as ListeningMode)}>
-          <option value="track">Track</option><option value="ghosts">Ghosts</option><option value="all">All</option>
-        </select>
-        <button class="mini" aria-label="Add track" disabled={busy || project.tracks.length >= 64} onclick={addTrack}>+</button>
-        <button class="mini duplicate-track" aria-label="Duplicate selected track" title="Duplicate selected track" disabled={busy || project.tracks.length >= 64} onclick={() => void copyTrack()}>{@render copyTrackIcon()}</button>
-        <button class="mini" aria-label="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={() => deleteTrack()}>−</button>
-      </div>
+      {#if !showSidebar}
+        <div class="mobile-instrument-controls">
+          <div class="mobile-track-bar">
+            <select class="mobile-track-select" disabled={transportLocked} aria-label="Active instrument track" value={selected.id} onchange={(event) => selectTrack(event.currentTarget.value)}>
+              {#each project.tracks as track (track.id)}
+                <option value={track.id}>{track.name}</option>
+              {/each}
+            </select>
+            <div class="mobile-track-toggles segmented-controls" role="group" aria-label="Selected instrument controls">
+              <button class="mini ghost-toggle" class:engaged={ghostIds.has(selected.id)} aria-label="Ghost selected instrument" aria-pressed={ghostIds.has(selected.id)} disabled={transportLocked} title="Show reference notes" onclick={() => toggleGhost(selected.id)}>G</button>
+              <button class="mini" class:engaged={selected.muted} aria-label="Mute selected instrument" aria-pressed={selected.muted} disabled={busy} onclick={() => changeTrack(selected.id, track => ({ ...track, muted: !track.muted }))}>M</button>
+              <button class="mini" class:engaged={selected.solo} aria-label="Solo selected instrument" aria-pressed={selected.solo} disabled={busy} onclick={() => changeTrack(selected.id, track => ({ ...track, solo: !track.solo }))}>S</button>
+            </div>
+            <div class="mobile-track-actions track-actions" role="group" aria-label="Manage instrument tracks">
+              {@render trackManagement()}
+            </div>
+          </div>
+          <div class="mobile-listening">
+            {@render listeningControls()}
+          </div>
+        </div>
+      {/if}
     {/if}
   </div>
 
@@ -2358,8 +2402,8 @@
   <div class="workspace"
     style:--tracks-width={`${preferences.tracksWidth}px`}>
 
-    {#if !compact}
-    <aside class="tracks">
+    {#if showSidebar}
+    <aside class="tracks" id="instrument-sidebar" aria-label="Instruments">
       <div class="panel-heading">
         <h2>Instruments</h2>
         <div class="track-actions">
@@ -2372,12 +2416,7 @@
         </div>
       </div>
 
-      <div class="segmented-controls listening-modes" role="group" aria-label="Listen to instruments">
-        {#each [{ id: 'track', label: 'Track', title: 'Only the selected instrument' }, { id: 'ghosts', label: 'Ghosts', title: 'Selected and ghosted instruments' }, { id: 'all', label: 'All', title: 'Whole composition, respecting Mute and Solo' }] as mode}
-          <button class:engaged={listeningMode === mode.id} aria-pressed={listeningMode === mode.id}
-            disabled={transportLocked} title={mode.title} onclick={() => changeListeningMode(mode.id as ListeningMode)}>{mode.label}</button>
-        {/each}
-      </div>
+      {@render listeningControls()}
       <div class="tracks-scroll" aria-label="Instrument tracks and libraries">
         {#each project.tracks as track, index (track.id)}
           <div
@@ -2389,8 +2428,8 @@
             <button
               class="track-select"
               disabled={transportLocked}
-              draggable={!busy && workspaceView === 'arrangement'}
-              title={workspaceView === 'arrangement' ? 'Drag onto this instrument’s timeline lane to place a section' : 'Select instrument'}
+              draggable={!compact && !busy && workspaceView === 'arrangement'}
+              title={!compact && workspaceView === 'arrangement' ? 'Drag onto this instrument’s timeline lane to place a section' : 'Select instrument'}
               ondragstart={(event) => beginTrackDrag(event, track)}
               ondragend={() => draggedTrackId = ''}
               onclick={() => selectTrack(track.id)}
@@ -2440,11 +2479,21 @@
       </div>
     </aside>
 
-    <PanelResize label="Instruments panel" width={preferences.tracksWidth}
-      onResize={(tracksWidth) => changePreferences({ ...preferences, tracksWidth })} />
+    {#if !compact}
+      <PanelResize label="Instruments panel" width={preferences.tracksWidth}
+        onResize={(tracksWidth) => changePreferences({ ...preferences, tracksWidth })} />
+    {/if}
     {/if}
 
     <main class="center">
+      {#if compact}
+        <div class="touch-edit-row" role="group" aria-label="Touch editing tools">
+          <button class:engaged={editorTool === 'select'} aria-pressed={editorTool === 'select'} disabled={busy}
+            onclick={() => editorTool = editorTool === 'select' ? 'edit' : 'select'}>Select</button>
+          <button disabled={busy} onclick={() => workspaceView === 'arrangement' ? void showArrangementActions() : showNoteActions()}>Actions</button>
+          <span>{editorTool === 'pan' ? 'Pan' : editorTool === 'select' ? 'Select' : 'Edit'}</span>
+        </div>
+      {/if}
       {#if workspaceView === 'arrangement'}
         {#key arrangementView}
           <ArrangementEditor

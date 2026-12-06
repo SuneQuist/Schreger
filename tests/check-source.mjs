@@ -20,6 +20,7 @@ const requiredFiles = [
   'src/styles/score.css',
   'src/styles/dialogs.css',
   'src/styles/mobile.css',
+  'src/ui/adaptive-layout.ts',
   'tests/run-core.mjs',
   'tests/core.test.cjs',
   'tests/tsconfig.json',

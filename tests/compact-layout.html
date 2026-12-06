@@ -14,12 +14,11 @@
         <div class="mobile-brand-row">
           <div class="brand">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Edit history">
-            <button class="mobile-icon" aria-label="Undo">↶</button><button class="mobile-icon" aria-label="Redo">↷</button>
+            <button class="mobile-icon" aria-label="Undo">↶</button><button class="mobile-icon" aria-label="Redo">↷</button><button class="mobile-icon" aria-label="Music theory">◇</button>
           </div>
         </div>
         <div class="mobile-toolbar">
           <div class="mobile-button-group">
-            <button class="mobile-icon" aria-label="Music theory">◇</button>
             <button class="mobile-icon" id="settings" aria-label="Settings">☷</button>
           </div>
           <div class="mobile-button-group segmented-controls" role="group" aria-label="Playback">
@@ -32,19 +31,31 @@
             <button class="mobile-icon engaged" aria-label="Instrument editor">▥</button>
           </div>
           <button class="mobile-icon mobile-pan" aria-label="Pan" aria-pressed="false">✥</button>
+          <button class="mobile-icon mobile-soundboard" aria-label="Soundboard">≋</button>
         </div>
       </div>
-      <div class="mobile-track-bar">
-        <span class="track-symbol" style="--track-color:#c4de86"></span>
-        <select class="mobile-track-select" aria-label="Active instrument track">
-          <option>Grand Piano</option><option>Violin</option><option>Very long instrument track name</option>
-        </select>
-        <button class="mini">M</button><button class="mini">S</button>
-        <button class="mini">+</button><button class="mini">−</button>
+      <div class="mobile-instrument-controls">
+        <div class="mobile-track-bar">
+          <select class="mobile-track-select" aria-label="Active instrument track">
+            <option>Grand Piano</option><option>Violin</option><option>Very long instrument track name</option>
+          </select>
+          <div class="mobile-track-toggles segmented-controls" role="group" aria-label="Selected instrument controls">
+            <button class="mini">G</button><button class="mini">M</button><button class="mini">S</button>
+          </div>
+          <div class="mobile-track-actions track-actions" role="group" aria-label="Manage instrument tracks">
+            <button class="mini">+</button><button class="mini" aria-label="Duplicate selected track">▣</button><button class="mini">−</button>
+          </div>
+        </div>
+        <div class="mobile-listening">
+          <div class="segmented-controls listening-modes" role="group" aria-label="Listen to instruments">
+            <button aria-pressed="false">Track</button><button aria-pressed="false">Ghost</button><button aria-pressed="true">All</button>
+          </div>
+        </div>
       </div>
     </div>
     <div class="workspace">
       <main class="center">
+        <div class="touch-edit-row" role="group" aria-label="Touch editing tools"><button>Select</button><button>Actions</button><span>Edit</span></div>
         <div class="grid-scroll">
           <div class="grid-panes" style="width:2078px;height:1228px;grid-template-columns:78px 2000px;grid-template-rows:28px 1200px">
             <div class="grid-corner"></div>

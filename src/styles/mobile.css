@@ -128,7 +128,7 @@
 }
 
 .mobile-header .brand {
-  font-size: clamp(30px, 8vw, 36px);
+  font-size: clamp(25px, 7.5vw, 34px);
   line-height: 1.15;
   text-align: left;
   white-space: nowrap;
@@ -138,7 +138,7 @@
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: clamp(3px, 1.2vw, 10px);
+  gap: clamp(2px, .75vw, 8px);
   width: 100%;
 }
 
@@ -157,7 +157,7 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: clamp(33px, 9.5vw, 44px);
+  width: clamp(30px, calc((100vw - 56px) / 8), 44px);
   min-height: 44px;
   padding: 0;
   border-radius: 3px;
@@ -206,28 +206,32 @@
   color: var(--engaged-text);
 }
 
+/* Phone controls wrap as groups, not individual buttons. The listening
+   picker always spans the same width as the complete instrument controls. */
+.mobile-instrument-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  margin: 0 auto;
+  container-type: inline-size;
+}
+
 .mobile-track-bar {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
   gap: 5px;
   min-width: 0;
-  margin: 3px auto 0;
-  max-width: 560px;
   font-weight: 400;
 }
 
-.mobile-track-bar .track-symbol {
-  width: 24px;
-  height: 32px;
-}
-
-:root[data-instrument-symbols="ready"] .mobile-track-bar .track-symbol::before {
-  font-size: 23px;
-}
+.mobile-studio .track-symbol { display: none; }
 
 .mobile-track-bar .mobile-track-select {
-  flex: 1 1 0;
-  width: 0;
+  grid-column: 1 / -1;
+  width: 100%;
   min-width: 0;
   min-height: 44px;
   font-family: inherit;
@@ -236,12 +240,43 @@
   padding: 6px 26px 6px 8px;
 }
 
+.mobile-track-toggles,
+.mobile-track-actions {
+  display: flex;
+  min-width: 0;
+  gap: 3px;
+}
+
 .mobile-track-bar .mini {
-  flex: none;
-  width: clamp(34px, 9.5vw, 44px);
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  min-height: 44px;
+  padding: 3px;
+  font-size: 15px;
+  touch-action: manipulation;
+}
+
+.mobile-listening .listening-modes,
+.mobile-studio .tracks .listening-modes {
+  margin: 0;
+  width: 100%;
+}
+
+.mobile-studio .listening-modes button {
   min-height: 44px;
   font-size: 15px;
   touch-action: manipulation;
+}
+
+/* The six track buttons and a legible dropdown fit on one row here.
+   Keep the listening picker full width instead of another dropdown. */
+@container (min-width: 414px) {
+  .mobile-track-bar {
+    grid-template-columns: minmax(120px, 1fr) auto auto;
+  }
+  .mobile-track-bar .mobile-track-select { grid-column: auto; }
+  .mobile-track-bar .mini { flex: 0 0 40px; width: 40px; }
 }
 
 .mobile-studio .workspace {
@@ -262,6 +297,50 @@
   padding: 5px;
   gap: 4px;
 }
+
+/* The tablet sidebar is mounted alongside the SAME music editor. Hiding it
+   never recreates the composition, playback state or scroll memory. */
+.tablet-sidebar.mobile-studio .workspace {
+  grid-template-columns: min(320px, 38%) minmax(0, 1fr);
+}
+
+.tablet-sidebar.mobile-studio .center { grid-area: 1 / 2; }
+
+.tablet-sidebar .tracks {
+  grid-area: 1 / 1;
+  padding: 8px;
+  gap: 6px;
+  touch-action: pan-y;
+}
+
+.tablet-sidebar .tracks > .panel-heading { margin: 0; min-height: 44px; }
+.tablet-sidebar .tracks h2 { font-size: 16px; }
+.tablet-sidebar .tracks-scroll { touch-action: pan-y; }
+.tablet-sidebar .track-select { min-height: 48px; font-size: 15px; }
+.tablet-sidebar .track-select span:last-child { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+.tablet-sidebar .track-select small { font-size: 12px; white-space: normal; }
+.tablet-sidebar .track .mini,
+.tablet-sidebar .track-actions button {
+  min-width: 40px;
+  min-height: 44px;
+  font-size: 15px;
+  padding: 3px;
+  touch-action: manipulation;
+}
+
+.tablet-sidebar .library-panel button,
+.tablet-sidebar .library-panel summary { min-height: 44px; }
+
+.touch-edit-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.touch-edit-row button { min-height: 36px; touch-action: manipulation; }
+.touch-edit-row > span { margin-left: auto; color: var(--muted); font-size: 12px; }
+.touch-edit-row button[aria-pressed=true] { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
 
 .mobile-studio .center .grid-scroll,
 .mobile-studio .score-scroll.paper-scroll {
@@ -352,7 +431,8 @@
 .mobile-settings {
   box-sizing: border-box;
   width: min(520px, calc(100vw - 24px));
-  max-height: calc(100dvh - 24px);
+  max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   padding: 0;
   overflow: hidden;
   background: var(--panel);
@@ -501,10 +581,10 @@
   font-size: 18px;
 }
 
-@media (min-width: 720px) and (orientation: landscape) {
+@media (min-width: 760px) {
   .mobile-header {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    grid-template-columns: minmax(100px, 1fr) auto auto;
     align-items: center;
     gap: 8px;
     padding-bottom: 4px;
@@ -544,9 +624,13 @@
     padding-block: 4px;
   }
 
-  .mobile-track-bar {
-    margin-top: 0;
-  }
+  .mobile-track-bar { margin-top: 0; }
+  .mobile-header { gap: 3px; padding-bottom: 4px; }
+  .mobile-header .mobile-icon { min-height: 38px; }
+  .mobile-track-bar .mobile-track-select,
+  .mobile-track-bar .mini,
+  .mobile-studio .listening-modes button { min-height: 38px; }
+  .touch-edit-row button { min-height: 32px; }
 }
 
 @media (max-width: 1050px), (pointer: coarse) and (max-width: 1400px) {
@@ -570,8 +654,6 @@
 @media (pointer: coarse) {
   .grid-scroll, .arrangement-viewport, .score-scroll { scrollbar-width: auto; }
 }
-
-.mobile-listening label { padding-left: 4px; font-size: 13px; }
 
 .compact-arrangement-navigation {
   flex: none;

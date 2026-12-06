@@ -177,6 +177,7 @@
     width: min(940px, calc(100vw - 32px));
     height: min(840px, calc(100dvh - 32px));
     max-height: calc(100dvh - 32px);
+    max-width: calc(100vw - 12px - 2 * max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px)));
     margin: auto;
     border: 0;
     border-radius: 6px;
@@ -237,7 +238,7 @@
   }
   .board-scroll > * { flex-shrink: 0; }
   .board-tabs { display:flex; gap:4px; }
-  .board-tabs button { flex:1; }
+  .board-tabs button { flex:1 1 0; min-width:0; }
   .board-panels { display:grid; min-width:0; }
   .board-pane { grid-area:1/1; display:flex; flex-direction:column; gap:7px; min-width:0; }
   .board-pane.inactive { display:none; }
@@ -264,8 +265,25 @@
     .soundboard-face { padding: 7px; }
     .board-grille { display: none; }
     .board-header { gap:8px; }
-    .board-history button { padding:5px 7px; min-height:38px; }
+    .board-title h2 { font-size:18px; }
+    .board-history button { padding:5px 7px; min-height:44px; }
+    .board-close { width:44px; height:44px; }
+    .board-tabs button { min-height:44px; font-size:14px; padding-inline:4px; }
+    .board-transport { gap:4px; }
+    .board-play { min-width:0; }
     .board-transport small { flex-basis: 100%; text-align: left; }
-    .board-transport button { min-height: 40px; }
+    .board-transport button { min-height: 44px; flex: 1 1 auto; }
+  }
+  @media (pointer: coarse) and (min-width: 561px) {
+    .board-tabs button, .board-history button, .board-transport button { min-height: 44px; }
+  }
+  @media (pointer: coarse) {
+    .soundboard { max-height: calc(100dvh - 12px - 2 * max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px))); }
+  }
+  @media (max-width: 360px) {
+    .board-header { gap: 4px; }
+    .board-title h2 { font-size: 15px; }
+    .board-history button { font-size: 12px; padding-inline: 5px; }
+    .board-tabs button { font-size: 12px; }
   }
 </style>

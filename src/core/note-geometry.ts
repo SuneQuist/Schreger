@@ -27,8 +27,8 @@ export interface NoteHit {
 // Grips are measured in screen pixels, not ticks, to stay usable at any zoom.
 // On narrow selected notes they extend outward, leaving a movable centre.
 export function noteGrips(left: number, width: number, selected: boolean, touch = false): NoteGrips {
-  const inside = Math.min(touch ? 20 : 12, width / 3);
-  const outside = selected && width < (touch ? 60 : 36) ? (touch ? 14 : 8) : 0;
+  const inside = Math.min(touch ? 24 : 12, width / 3);
+  const outside = selected && width < (touch ? 72 : 36) ? (touch ? 18 : 8) : 0;
 
   return {
     start: { left: left - outside, width: inside + outside },

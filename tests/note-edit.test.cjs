@@ -280,3 +280,17 @@ test('touch resize grips extend further while preserving the note centre', () =>
   assert.equal(noteHitRegion(target, 115, true), 'move');
   assert.equal(noteHitRegion(target, 142, true), 'end');
 });
+
+test('larger touch grips keep a central move target at small and wide zoom levels', () => {
+  for (const width of [2, 8, 24, 48, 72, 96]) {
+    const note = { id: 'touch', left: 100, width, selected: true };
+    assert.equal(noteHitRegion(note, 100 + width / 2, true), 'move');
+    const grips = noteGrips(100, width, true, true);
+    assert.ok(grips.start.width <= width / 3 + 18);
+    assert.ok(grips.end.width <= width / 3 + 18);
+    if (width < 72) {
+      assert.equal(noteHitRegion(note, 84, true), 'start');
+      assert.equal(noteHitRegion(note, 100 + width + 16, true), 'end');
+    }
+  }
+});

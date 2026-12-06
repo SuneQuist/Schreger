@@ -126,7 +126,8 @@
   @media (max-width: 560px) {
     .hardware-modules, .hardware-modules.shaping { grid-template-columns: 1fr; }
     .hardware-module { padding: 9px; }
-    .module-knobs { gap: 14px; }
+    .module-knobs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .module-knobs > :global(.hardware-knob:last-child:nth-child(odd)) { grid-column: 1 / -1; width: min(100%, 140px); justify-self: center; }
     .repetition-controls { grid-template-columns: 1fr; gap: 8px; }
   }
 </style>

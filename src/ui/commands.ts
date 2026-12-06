@@ -230,7 +230,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     context: 'Phones and tablets. Edit by default; use Select for groups, or Pan and drag to navigate.',
     commands: [
       { keys: ['Tap or drag'], action: 'Create, move or resize notes and sections' },
-      { keys: ['Settings', 'Select multiple'], action: 'Toggle selections; drag a rectangle in the simplified editor' },
+      { keys: ['Select'], action: 'Toggle selections; drag a rectangle in the simplified editor' },
       { keys: ['Pan', 'Drag'], action: 'Scroll horizontally or vertically with one finger without editing' },
       { keys: ['Two-finger drag'], action: 'Pan a music viewport without editing' },
       { keys: ['Undo / Redo icons'], action: 'Undo or redo an edit from the mobile header' },
@@ -242,7 +242,10 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Actions'], action: 'Show operations for the selected notes or arrangement sections' },
       { keys: ['Split at marker'], action: 'Split a selected note into two notes if both are at least 1/32 long' },
       { keys: ['Place at marker'], action: 'Place an instrument section without dragging from the sidebar' },
-      { keys: ['Instrument dropdown'], action: 'Select the active track; use + or − to add or remove a track' },
+      { keys: ['Instrument dropdown'], action: 'Select the active track; use +, Copy or − to manage tracks' },
+      { keys: ['Track / Ghost / All'], action: 'Choose the same listening scope as desktop' },
+      { keys: ['Tablet sidebar'], action: 'Show or hide the instrument list without changing the current editor' },
+      { keys: ['Soundboard icon'], action: 'Open the selected instrument’s Soundboard' },
       { keys: ['Settings'], action: 'Open Project, Arrangement, Instrument, Sound or Application settings' },
       { keys: ['Return to beginning'], action: 'Seek to the start without starting paused playback' },
       { keys: ['Four-diamond button'], action: 'Open the music theory reference on mobile' }

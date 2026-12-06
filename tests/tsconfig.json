@@ -69,6 +69,7 @@
     "../src/ui/workspace-views.ts",
     "../src/core/automation.ts",
     "../src/ui/numbers.ts",
-    "../src/ui/context-menu.ts"
+    "../src/ui/context-menu.ts",
+    "../src/ui/adaptive-layout.ts"
   ]
 }
