@@ -1,6 +1,6 @@
 {
   "name": "music-studio",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.7",
   "private": true,
   "type": "module",
   "scripts": {

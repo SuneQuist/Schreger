@@ -53,6 +53,11 @@
       "path": "fonts/Yarndings20Charted-Regular.ttf",
       "required": false,
       "sha256": "39804f1ceccbba7d6b88a3ff1fac2b7b880bf89ddaa689c130cbcd1ed4405fdf"
+    },
+    {
+      "path": "textures/soundboard-wood.webp",
+      "required": false,
+      "sha256": "9d1611d681442579117869c19a38cdeed28e4bbcc2a8be7a5b5f79e7a00a1fc3"
     }
   ],
   "demo": {
