@@ -14,7 +14,8 @@
     onChange: (settings: SoundSettings) => void;
   } = $props();
 
-  type SoundKey = Exclude<keyof SoundSettings, 'repetition'>;
+  type SoundKey = Exclude<keyof SoundSettings, 'repetition' | 'volumeControlBase'>;
+  const defaults = defaultSound();
 
   const soundGroups: { name: string; controls: SoundKey[] }[] = [
     { name: 'Output', controls: ['volume', 'pan', 'pitch'] },
@@ -28,7 +29,6 @@
   let groups = $derived(shaping ? shapingGroups : soundGroups);
 
   function reset() {
-    const defaults = defaultSound();
     const next = { ...settings };
     for (const key of soundGroups.flatMap(group => group.controls))
       next[key] = defaults[key];
@@ -37,7 +37,6 @@
   }
 
   function resetShaping() {
-    const defaults = defaultSound();
     const next = { ...settings };
     for (const key of shapingGroups.flatMap(group => group.controls))
       next[key] = defaults[key];
@@ -54,8 +53,9 @@
       <div class="module-knobs">
         {#each group.controls as key (key)}
           {@const control = AUTOMATION_PARAMETERS[key]}
-          <SoundKnob label={control.label} value={baseValue(settings, key)} min={key === 'pitch' ? -12 : control.min} max={key === 'pitch' ? 12 : control.max}
-            automated={automated.includes(key)} step={key === 'pitch' ? .1 : control.step} unit={control.unit} bipolar={key === 'pan'} {disabled}
+          <SoundKnob label={control.label} value={key === 'volume' ? settings.volume : baseValue(settings, key)} min={key === 'pitch' ? -12 : control.min} max={key === 'pitch' ? 12 : control.max}
+            defaultValue={defaults[key]}
+            automated={automated.includes(key)} relativeAutomation={key === 'volume'} step={key === 'pitch' ? .1 : control.step} unit={control.unit} bipolar={key === 'pan'} {disabled}
             onPreview={(value) => onPreview?.({ ...settings, [key]: value })}
             onChange={(value) => onChange({ ...settings, [key]: value })} />
         {/each}

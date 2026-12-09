@@ -159,8 +159,26 @@ test('installed SpessaSynth parser reads the real MuseScore SF3 and can decode i
 
   try {
     assert.equal(bank.presets.length, 309);
-    // Decode using the documented conversion API, not just catalog inspection.
-    await bank.setSampleFormat({ format: 'pcm' });
+    // BasicSample.getAudioData is the installed 4.4 API for decoding to PCM.
+    // Check every sample, releasing decoded copies to bound peak test memory.
+    let decodedPoints = 0;
+    let compressedSamples = 0;
+    let audibleSamples = 0;
+    for (const sample of bank.samples) {
+      const raw = sample.getRawData();
+      if (raw instanceof Uint8Array && raw[0] === 79 && raw[1] === 103 && raw[2] === 103 && raw[3] === 83)
+        compressedSamples++;
+      const pcm = sample.getAudioData();
+      assert.ok(pcm instanceof Float32Array, sample.name);
+      assert.equal(pcm.length, sample.sampleLength, sample.name);
+      assert.ok(pcm.length > 0, sample.name);
+      assert.ok(pcm.every(Number.isFinite), sample.name);
+      if (pcm.some(value => value !== 0)) audibleSamples++;
+      decodedPoints += pcm.length;
+      sample.releaseDecoded();
+    }
+    assert.ok(compressedSamples > 0, 'The fixture must exercise the Vorbis decoder.');
+    assert.ok(audibleSamples > 0 && decodedPoints > 1000, 'The bank must decode to real PCM audio.');
   } finally {
     bank.destroySoundBank();
   }

@@ -1,18 +1,20 @@
 import { barsForTicks, MAX_PROJECT_BARS, type Project, type Track } from './project';
 import { TempoMap } from './tempo';
+import { sectionSourceStart } from './arrangement-render';
 
 export const DEFAULT_EDITOR_BARS = 4;
 
-// Include empty named sections as well as audible notes. Length is measured
-// from the beginning of the timeline, not from the start of the largest clip.
-export function trackContentEnd(track: Track): number {
+export function trackSourceEnd(track: Track): number {
   let end = 0;
 
   for (const note of track.notes)
     end = Math.max(end, note.start + note.duration);
 
-  for (const section of track.sections ?? [])
-    end = Math.max(end, section.start + section.duration);
+  for (const section of track.sections ?? []) {
+    end = Math.max(end, sectionSourceStart(section) + section.duration);
+    for (const point of section.automation ?? [])
+      end = Math.max(end, point.tick + 1);
+  }
 
   for (const point of track.automation ?? [])
     end = Math.max(end, point.tick + 1);
@@ -20,16 +22,29 @@ export function trackContentEnd(track: Track): number {
   return end;
 }
 
+// Explicit sections determine the arranged length. Hidden source notes remain
+// editable without extending the song or making a trimmed section play again.
+export function trackContentEnd(track: Track): number {
+  if (track.sections !== undefined)
+    return track.sections.reduce((end, section) => Math.max(end, section.start + section.duration), 0);
+
+  return trackSourceEnd(track);
+}
+
 export function trackEditorBars(project: Project, track: Track): number {
   const minimum = track.editorBars ?? DEFAULT_EDITOR_BARS;
-  const occupied = barsForTicks(project, trackContentEnd(track));
+  const occupied = barsForTicks(project, trackSourceEnd(track));
 
-  return Math.max(minimum, occupied);
+  return Math.max(project.bars, minimum, occupied);
 }
 
 // Empty editor space does not lengthen the exported song. Placing music in
 // that space extends the arrangement atomically with the editing operation.
 export function fitArrangement(project: Project): Project {
+  for (const track of project.tracks) {
+    if (barsForTicks(project, trackSourceEnd(track)) > MAX_PROJECT_BARS)
+      throw Error(`Source music exceeds the ${MAX_PROJECT_BARS}-bar project limit.`);
+  }
   const occupied = project.tracks.reduce((end, track) => Math.max(end, trackContentEnd(track)), 0);
   const bars = Math.max(project.bars, barsForTicks(project, occupied));
 

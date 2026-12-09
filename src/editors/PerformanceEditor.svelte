@@ -13,10 +13,11 @@
   import { PerformanceCapture, accompaniedReview, backingProject, overdubTake, performanceKind, quantizeTake, reviewProject, type PlayedPitch, type Take } from '../core/performance';
   import InstrumentSurface from './InstrumentSurface.svelte';
 
-  let { project, track, marker, engine, canEnable, notice, listeningMode, ghostIds, onEnable, onKeep, onClose }: {
+  let { project, track, marker, arrangementMarker, engine, canEnable, notice, listeningMode, ghostIds, onEnable, onKeep, onClose }: {
     project: Project;
     track: Track;
     marker: number;
+    arrangementMarker: number | null;
     engine?: AudioEngine;
     canEnable: boolean;
     notice: string;
@@ -45,8 +46,10 @@
   let reviewBacking = $state(false);
   let prior: Take | undefined;
   let mode = $state<ListeningMode>('all');
+  let timelineMarker = $derived(arrangementMarker ?? marker);
+  let hasArrangementPosition = $derived(arrangementMarker !== null);
   let listening = $derived(listeningProject(project, mode, track.id, ghostIds));
-  let countInSeconds = $derived(countInClicks(project, marker).duration);
+  let countInSeconds = $derived(countInClicks(project, timelineMarker).duration);
   let midiEnabled = $state(false);
   let midiConnecting = $state(false);
   let midiCount = $state(0);
@@ -60,10 +63,12 @@
   let disposed = false;
   let operation = 0;
   let timer = 0;
-  let limit = $derived(ticksForBars(project, MAX_PROJECT_BARS) - marker);
+  let maximumTick = $derived(ticksForBars(project, MAX_PROJECT_BARS));
+  let limit = $derived(Math.max(0, Math.min(maximumTick - marker, maximumTick - timelineMarker)));
   let preparedTake = $derived(take ? quantizeTake(take, quantize, limit) : undefined);
   let tempo = $derived(new TempoMap(project));
-  let recordedSeconds = $derived(preparedTake ? tempo.secondsAt(marker + preparedTake.duration) - tempo.secondsAt(marker) : 0);
+  let localBpm = $derived(tempo.points.filter(point => point.tick <= timelineMarker).at(-1)?.bpm ?? project.bpm);
+  let recordedSeconds = $derived(preparedTake ? tempo.secondsAt(timelineMarker + preparedTake.duration) - tempo.secondsAt(timelineMarker) : 0);
   let ready = $derived(Boolean(voice) && !opening && !reviewing && !arming && !recordPending);
   let recordBusy = $derived(arming || Boolean(capture));
   let family = $derived(performanceKind(track));
@@ -208,18 +213,18 @@
     localError = '';
 
     try {
-      const snapshot = backingProject(project, backing ? listening : undefined, track, marker, prior);
+      const snapshot = backingProject(project, backing && hasArrangementPosition ? listening : undefined, track, timelineMarker, prior);
       const started = await engine.play(snapshot, () => {
         if (!disposed && request === operation)
           stopRecording();
       }, {
-        loop: false, metronome: false, startTick: marker,
+        loop: false, metronome: false, startTick: timelineMarker,
         allowSilence: true, keepPerformance: true, countIn, tailSeconds: 0
       }, (startClock) => {
         if (disposed || request !== operation)
           return;
 
-        capture = new PerformanceCapture(project, marker, startClock);
+        capture = new PerformanceCapture(project, timelineMarker, startClock, limit);
         for (const [parameter, value] of liveControls)
           capture.control(parameter, value, startClock);
         countdown = Math.max(0, startClock - (voice?.now() ?? startClock));
@@ -286,9 +291,9 @@
     localError = '';
 
     try {
-      const playback = reviewBacking
-        ? accompaniedReview(project, listening, track, preparedTake, marker)
-        : reviewProject(project, track, preparedTake, marker);
+      const playback = reviewBacking && hasArrangementPosition
+        ? accompaniedReview(project, listening, track, preparedTake, timelineMarker)
+        : reviewProject(project, track, preparedTake, timelineMarker);
       const started = await engine.play(playback, () => {
         if (disposed || request !== operation)
           return;
@@ -424,12 +429,12 @@
       onchange={(event) => velocity = Math.max(1, Math.min(127, Math.round(event.currentTarget.valueAsNumber || 100)))} /></label>
     <button class:engaged={midiEnabled} aria-pressed={midiEnabled} disabled={midiConnecting || recordBusy || reviewing} title="Connect MIDI input: notes, sustain, pitch wheel, expression and modulation"
       onclick={() => void connectMidi()}>{midiConnecting ? 'MIDI…' : midiEnabled ? `MIDI · ${midiCount}` : 'Connect MIDI'}</button>
-    <small>Insert at bar {measureAt(project, marker).bar + 1} · {formatNumber(project.bpm)} BPM at song start</small>
+    <small>Insert at source bar {measureAt(project, marker).bar + 1} · {formatNumber(localBpm)} BPM at recording start</small>
   </div>
 
   <div class="record-options" role="group" aria-label="Recording options">
-    <label><input type="checkbox" bind:checked={backing} disabled={recordBusy || reviewing} /> Backing</label>
-    <select aria-label="Backing listening mode" bind:value={mode} disabled={recordBusy || reviewing || (!backing && !reviewBacking)}>
+    <label><input type="checkbox" bind:checked={backing} disabled={!hasArrangementPosition || recordBusy || reviewing} /> Backing</label>
+    <select aria-label="Backing listening mode" bind:value={mode} disabled={!hasArrangementPosition || recordBusy || reviewing || (!backing && !reviewBacking)}>
       <option value="track">Track</option>
       <option value="ghosts">Ghosts</option>
       <option value="all">All</option>
@@ -437,6 +442,9 @@
     <label><input type="checkbox" bind:checked={countIn} disabled={recordBusy || reviewing} /> Count-in</label>
     <label title="Add another pass to the unaccepted take"><input type="checkbox" bind:checked={overdub} disabled={recordBusy || reviewing || !take?.notes.length} /> Overdub</label>
   </div>
+  {#if !hasArrangementPosition}
+    <p class="take-status">This source position is not placed in the arrangement.</p>
+  {/if}
   <InstrumentSurface {track} disabled={!ready} {velocity} {active} onPress={press} onRelease={release} onReleaseAll={releaseAll} />
 
   {#if recordBusy}
@@ -455,7 +463,7 @@
           <option value={PPQ / 8}>1/32</option>
         </select>
       </label>
-      <label><input type="checkbox" bind:checked={reviewBacking} disabled={reviewing} /> With backing</label>
+      <label><input type="checkbox" bind:checked={reviewBacking} disabled={!hasArrangementPosition || reviewing} /> With backing</label>
       {#if reviewing}
         <button onclick={stopReview}>■ Stop review</button>
       {:else}

@@ -1,6 +1,7 @@
 import { sampledAutomation, hasAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS, type AutomationPoint } from '../core/automation';
 import { audibleTracks, songTicks, clamp, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
+import { renderTrackSections } from '../core/arrangement-render';
 
 export type ListeningMode = 'track' | 'ghosts' | 'all';
 
@@ -22,6 +23,9 @@ export function listeningProject(project: Project, mode: ListeningMode, selected
 
 export interface Lane {
   track: Track;
+  sourceTrackId?: string;
+  sectionIds?: string[];
+  soundOverride?: boolean;
   voice: number;
   lane: number;
 }
@@ -64,7 +68,9 @@ export function buildPlan(project: Project): PlaybackPlan {
 
   let end = tempo.duration;
 
-  for (const track of audibleTracks(project)) {
+  for (const source of audibleTracks(project)) {
+    for (const run of renderTrackSections(source)) {
+    const track = run.track;
     if (!track.notes.length)
       continue;
 
@@ -95,15 +101,18 @@ export function buildPlan(project: Project): PlaybackPlan {
 
         if (!lane) {
           if (lanes.length >= 256)
-            throw Error('Too many simultaneous voice channels (limit 256). Reduce layering or overlaps.');
+            throw Error('Too many configured playback channels (limit 256). Reduce distinct section settings, layering or overlapping notes.');
 
           lane = { index: lanes.length, keyEnd: new Map() };
 
-          lanes.push({ track, voice, lane: available.length });
+          lanes.push({ track, sourceTrackId: source.id, sectionIds: run.sectionIds,
+            soundOverride: run.soundOverride, voice, lane: available.length });
           available.push(lane);
         }
 
         lane.keyEnd.set(note.key, finish);
+        if (events.length + 2 > MAX_AUTOMATION_EVENTS)
+          throw Error('Playback event limit exceeded. Reduce repeated source placements or layering.');
         events.push({
           time: start,
           lane: lane.index,
@@ -121,6 +130,8 @@ export function buildPlan(project: Project): PlaybackPlan {
         end = Math.max(end, finish);
       }
     }
+  }
+
   }
 
   // Compile one automation timeline per instrument, then replicate it over
@@ -147,7 +158,7 @@ export function buildPlan(project: Project): PlaybackPlan {
   );
 
   if (lanes.length > 256)
-    throw Error('Too many simultaneous voice channels (limit 256). Reduce layering or overlaps.');
+    throw Error('Too many configured playback channels (limit 256). Reduce distinct section settings, layering or overlapping notes.');
 
   if (events.length > 640000)
     throw Error('Playback event limit exceeded.');

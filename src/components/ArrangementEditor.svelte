@@ -5,14 +5,16 @@
   import { TempoMap } from '../core/tempo';
   import { PPQ, MIN_BPM, MAX_BPM, barTicks, barBoundaries, measureAt, clamp, songTicks, type ArrangementSection, type Project, type Track } from '../core/project';
   import {
-    SECTION_SNAP, TRACK_DRAG_TYPE, addSection, editSection, sectionEntries, removeSections,
-    placeInstrumentSection, renameSection, sectionBounds, sectionEnd, sectionsForTrack, splitSection,
-    type SectionEdit
+    SECTION_SNAP, TRACK_DRAG_TYPE, MAX_ARRANGEMENT_PREVIEW_NOTES, MAX_SECTION_PREVIEW_NOTES, addSection, editSection, sectionEntries, removeSections,
+    placeInstrumentSection, continuationSourceStart, canContinueInstrument, renameSection, sectionBounds, sectionEnd, sectionsForTrack, splitSection,
+    type SectionEdit, type SectionPlacement
   } from '../core/arrangement';
-  import { arrangementShortcut, arrangementWidth, MIN_ARRANGEMENT_ZOOM, zoomForRange, occupiedPassages, type EditorTool } from '../core/timeline';
+  import { arrangementShortcut, arrangementWidth, MIN_ARRANGEMENT_ZOOM, zoomForRange, type EditorTool } from '../core/timeline';
   import { browseTimeline, timelineViewport } from '../ui/timeline-viewport';
   import type { WorkspaceView } from '../ui/workspace-views';
   import { touchHold } from '../ui/touch-gestures';
+  import { sectionSourceStart } from '../core/arrangement-render';
+  import SectionPlacementDialog from './SectionPlacementDialog.svelte';
   import TimelineRuler from './TimelineRuler.svelte';
   import TimelinePosition from './TimelinePosition.svelte';
   import ZoomControls from './ZoomControls.svelte';
@@ -21,7 +23,7 @@
 
   let { project, compact = false, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, memory, position, loop, loopStart, loopEnd,
     disabled, seekDisabled, colors, onZoom, onSeek, onLoop, onSelectTrack, onOpenTrack,
-    onChangeTrack, onChangeTracks, draggedTrackId, onDropComplete, onTempo, onError }: {
+    onChangeTrack, onChangeTracks, onSelectSection, onSoundboard, draggedTrackId, onDropComplete, onTempo, onError }: {
     project: Project;
     compact?: boolean;
     sectionMenuOpen?: boolean;
@@ -41,7 +43,9 @@
     onSeek: (tick: number) => void;
     onLoop: (start: number, end: number) => void;
     onSelectTrack: (id: string) => void;
-    onOpenTrack: (id: string) => void;
+    onOpenTrack: (id: string, sourceTick: number, sectionId: string) => void;
+    onSelectSection: (id: string | null) => void;
+    onSoundboard: (trackId: string, sectionId: string | null) => void;
     onChangeTrack: (track: Track) => boolean;
     onChangeTracks: (tracks: Track[]) => boolean;
     draggedTrackId: string;
@@ -68,17 +72,11 @@
   }
 
   async function fit() {
-    const passages = occupiedPassages(project.tracks.flatMap(track => track.notes), measureTicks, totalTicks, boundaries);
-    const range = passages.length
-      ? { start: passages[0].start, end: passages[passages.length - 1].end }
-      : { start: 0, end: totalTicks };
-    // Include empty named sections, which are still part of the arrangement.
-    for (const lane of lanes) {
-      for (const section of lane.sections) {
-        range.start = Math.min(range.start, section.start);
-        range.end = Math.max(range.end, section.start + section.duration);
-      }
-    }
+    const sections = lanes.flatMap(lane => lane.sections);
+    const range = sections.length ? {
+      start: Math.min(...sections.map(section => section.start)),
+      end: Math.max(...sections.map(section => section.start + section.duration))
+    } : { start: 0, end: totalTicks };
 
     following = false;
     onZoom(zoomForRange(arrangementWidth(project.bars, viewportWidth, 100) / totalTicks,
@@ -96,6 +94,7 @@
   let selectedTempo = $state<number | null>(null);
   let tempoValue = $state(120);
   let context = $state.raw<TimelineContext | null>(null);
+  let placement = $state.raw<{ trackId: string; tick: number } | null>(null);
 
   let measureTicks = $derived(barTicks(project));
   let totalTicks = $derived(songTicks(project));
@@ -104,11 +103,16 @@
   let beatTicks = $derived(PPQ * 4 / measureAt(project, Math.min(position, totalTicks - 1)).meter[1]);
   let width = $derived(arrangementWidth(project.bars, viewportWidth, zoom));
   let scale = $derived(width / totalTicks);
-  let lanes = $derived(project.tracks.map(track => {
+  let sourceLanes = $derived(project.tracks.map(track => {
     const sections = sectionsForTrack(track, measureTicks, totalTicks, boundaries);
-
-    return { track, sections, entries: sectionEntries(track, sections) };
+    return { track, sections };
   }));
+  let previewLimit = $derived(Math.min(MAX_SECTION_PREVIEW_NOTES, Math.floor(MAX_ARRANGEMENT_PREVIEW_NOTES /
+    Math.max(1, sourceLanes.reduce((count, lane) => count + lane.sections.length, 0)))));
+  let lanes = $derived(sourceLanes.map(lane => ({
+    ...lane, entries: sectionEntries(lane.track, lane.sections, previewLimit)
+  })));
+  let placementLane = $derived(lanes.find(lane => lane.track.id === placement?.trackId));
   let selectedLane = $derived(lanes.find(lane => lane.track.id === selectedId));
   let selectedEntries = $derived.by(() => {
     return lanes.flatMap(lane => {
@@ -120,6 +124,10 @@
   let selectedSection = $derived(selectedEntries.length === 1 && selectedEntries[0].lane.track.id === selectedId
     ? selectedEntries[0].section
     : undefined);
+
+  $effect(() => {
+    onSelectSection(selectedSection?.id ?? null);
+  });
 
   interface Gesture {
     pointer: number;
@@ -171,10 +179,7 @@
   }
 
   function openSection(trackId: string, section: ArrangementSection) {
-    if (!seekDisabled && !disabled)
-      onSeek(section.start);
-
-    onOpenTrack(trackId);
+    onOpenTrack(trackId, sectionSourceStart(section), section.id);
   }
 
   function begin(event: PointerEvent, track: Track, sections: ArrangementSection[], section: ArrangementSection) {
@@ -428,20 +433,28 @@
     event.dataTransfer.dropEffect = 'copy';
   }
 
-  function placeAt(track: Track, sections: ArrangementSection[], tick: number) {
+  function placeAt(track: Track, sections: ArrangementSection[], tick: number, mode?: SectionPlacement) {
+    if (!mode && continuationSourceStart(sections, tick) !== undefined &&
+        !sections.some(section => tick >= section.start && tick < sectionEnd(section))) {
+      placement = { trackId: track.id, tick };
+      return;
+    }
     const sourceId = selection.find(item => item.trackId === track.id)?.sectionId;
     let added: ArrangementSection | undefined;
-
     const success = perform(() => {
       const measure = measureAt(project, tick);
-      const next = placeInstrumentSection(track, sections, sourceId, tick, measure.end - measure.start, totalTicks);
+      const next = placeInstrumentSection(track, sections, sourceId, tick, measure.end - measure.start, totalTicks, mode ?? 'restart');
       added = next.sections!.find(section => section.start === tick);
-
       return next;
     });
+    if (success && added) selectSection(track, added);
+  }
 
-    if (success && added)
-      selectSection(track, added);
+  function confirmPlacement(mode: SectionPlacement) {
+    const target = placement;
+    const lane = placementLane;
+    placement = null;
+    if (target && lane) placeAt(lane.track, lane.sections, target.tick, mode);
   }
 
   function dropInstrument(event: DragEvent, track: Track, sections: ArrangementSection[]) {
@@ -495,7 +508,7 @@
         <button class="compact-control" disabled={disabled || !selectedLane}
           onclick={() => selectedLane && placeAt(selectedLane.track, selectedLane.sections, snap(position))}>Place at marker</button>
         <button disabled={disabled || !selectedEntries.length} onclick={split} title="Split selected sections at marker (C)">Split at marker</button>
-        <button disabled={disabled || !selectedEntries.length} onclick={remove} title="Remove selected sections and their notes (Delete or Backspace)">Remove {selectedEntries.length > 1 ? `${selectedEntries.length} sections` : 'section'}</button>
+        <button disabled={disabled || !selectedEntries.length} onclick={remove} title="Remove selected placements; keep their source notes (Delete or Backspace)">Remove {selectedEntries.length > 1 ? `${selectedEntries.length} sections` : 'section'}</button>
         <button disabled={disabled} onclick={tempoAtMarker}>Tempo at marker</button>
       </div>
 
@@ -507,7 +520,9 @@
             onchange={(event) => editSelected('move', Math.round(readDisplayedNumber(event.currentTarget, selectedSection!.start / PPQ) * PPQ) - selectedSection!.start)} /></label>
           <label>Length (beats) <input type="number" min="0.125" step="any" value={formatNumber(selectedSection.duration / PPQ)} disabled={disabled}
             onchange={(event) => editSelected('end', Math.round(readDisplayedNumber(event.currentTarget, selectedSection!.duration / PPQ) * PPQ) - selectedSection!.duration)} /></label>
-          <button onclick={() => selectedSection && openSection(selectedId, selectedSection)}>Edit notes</button>
+          <span class="section-source-range">Source beats {formatNumber(sectionSourceStart(selectedSection) / PPQ + 1)}–{formatNumber((sectionSourceStart(selectedSection) + selectedSection.duration) / PPQ + 1)}</span>
+          <button onclick={() => selectedSection && openSection(selectedId, selectedSection)}>Edit source notes</button>
+          <button disabled={disabled} onclick={() => selectedSection && onSoundboard(selectedId, selectedSection.id)}>Section Soundboard</button>
         </div>
       {/if}
 
@@ -528,6 +543,7 @@
     </div>
   </details>
   {#if !compact}
+    <button class="arrangement-soundboard" disabled={disabled} onclick={() => onSoundboard(selectedId, selectedSection?.id ?? null)}>{selectedSection ? 'Section Soundboard' : 'Soundboard'}</button>
     <div class="arrangement-zoom arrangement-navigation">
       <button onclick={fit} title="Fit occupied arrangement">Fit</button>
       <button class:engaged={following} aria-pressed={following} onclick={() => following = !following} title="Follow playback marker">Follow</button>
@@ -585,7 +601,7 @@
             oncontextmenu={event => desktopContext(event, lane.track)}
             ondblclick={(event) => { if (tool === 'edit' && !event.ctrlKey && !event.metaKey) addAt(lane.track, lane.sections, tickAt(event.clientX)); }}></button>
 
-          {#each lane.entries as { section, members } (section.id)}
+          {#each lane.entries as { section, members, noteCount } (section.id)}
             {@const active = gesture?.track.id === lane.track.id && gesture.section.id === section.id && draft ? draft : section}
             <button class="arrangement-section" use:touchHold={() => {
               if (!isSelected(lane.track.id, section.id)) selectSection(lane.track, section);
@@ -594,7 +610,7 @@
               style:left={`${percent(active.start)}%`} style:width={`${percent(active.duration)}%`}
               style:--section-color={colors[index % colors.length]}
               title={`${section.name}: drag to move, drag either edge to resize, double-click to edit notes`}
-              aria-label={`${section.name}, ${members.length} notes`}
+              aria-label={`${section.name}, ${noteCount} notes`}
               aria-pressed={isSelected(lane.track.id, section.id)}
               onpointerdown={(event) => begin(event, lane.track, lane.sections, section)}
               oncontextmenu={event => desktopContext(event, lane.track, section)}
@@ -602,11 +618,10 @@
               onpointercancel={() => gesture = null} onlostpointercapture={() => gesture = null}
               onclick={(event) => { if (tool !== 'pan' && event.detail === 0 && !event.ctrlKey && !event.metaKey) selectSection(lane.track, section, event.shiftKey); }}
               ondblclick={(event) => { if (tool === 'edit' && !event.shiftKey && !event.ctrlKey && !event.metaKey) openSection(lane.track.id, section); }}>
-              <span class="section-name">{section.name}</span>
+              <span class="section-name">{section.name}{section.sound || section.automation ? ' · FX' : ''}</span>
               <span class="section-preview">
-                {#each members as note (note.id)}
-                  {@const moving = gesture?.edit === 'move' && active !== section}
-                  {@const offset = moving ? note.start - section.start : note.start - active.start}
+                {#each active === section ? members : sectionEntries(lane.track, [active], previewLimit)[0].members as note (note.id)}
+                  {@const offset = note.start - active.start}
                   {@const start = Math.max(0, offset)}
                   {@const end = Math.min(active.duration, offset + note.duration)}
                   {#if end > start}
@@ -632,4 +647,11 @@
   {#key context}
     <ContextMenu point={context} label="Arrangement actions" actions={contextActions(context.tick)} onClose={() => context = null} />
   {/key}
+{/if}
+
+{#if placement && placementLane}
+  <SectionPlacementDialog name={placementLane.track.name} at={placement.tick}
+    continuation={continuationSourceStart(placementLane.sections, placement.tick) ?? 0}
+    canContinue={canContinueInstrument(placementLane.track, placementLane.sections, placement.tick)}
+    onChoose={confirmPlacement} onClose={() => placement = null} />
 {/if}

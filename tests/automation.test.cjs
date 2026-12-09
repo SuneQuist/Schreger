@@ -8,7 +8,8 @@ global.DOMParser = DOMParser;
 const build = process.env.STUDIO_TEST_BUILD || path.resolve('.test-build');
 const {
   readAutomation, sortedPoints, valueAt, sampledAutomation, pitchFromWheel,
-  wheelFromPitch, valueFromCC, ccFromValue, sliceAutomation, MAX_AUTOMATION_POINTS
+  wheelFromPitch, valueFromCC, ccFromValue, sliceAutomation, MAX_AUTOMATION_POINTS,
+  baseValue, DEFAULT_VOLUME_CONTROL, exportMidiVolume
 } = require(path.join(build, 'core/automation.js'));
 const { createProject, makeNote, makeTrack, gm, parseProject, songTicks, PPQ } = require(path.join(build, 'core/project.js'));
 const { TempoMap } = require(path.join(build, 'core/tempo.js'));
@@ -90,7 +91,7 @@ test('linear automation creates bounded samples and exact imported steps remain 
   const samples = sampledAutomation(track,new TempoMap(project),songTicks(project));
   const volume = samples.filter(p=>p.parameter==='volume');
   assert.ok(volume.length>10 && volume.length<=257);
-  assert.equal(volume[0].value,80);
+  assert.equal(volume[0].value,DEFAULT_VOLUME_CONTROL);
   assert.equal(volume.at(-1).value,20);
   assert.deepEqual(samples.filter(p=>p.parameter==='pan'),[point('pan',0,0),point('pan',987,-30)]);
 });
@@ -139,7 +140,8 @@ test('isolated instrument monitor retains automation but excludes other instrume
 test('MIDI volume, pan, expression, modulation, effects and RPN bend sensitivity are interpreted', () => {
   const source=midiFile([[[0,[0xc0,40]],[0,[0xb0,7,64]],[0,[0xb0,10,64]],[0,[0xb0,91,32]],[0,[0xb0,101,0]],[0,[0xb0,100,0]],[0,[0xb0,6,12]],[0,[0x90,60,90]],[240,[0xb0,7,100]],[480,[0xe0,0,96]],[500,[0xb0,11,45]],[600,[0xb0,1,100]],[960,[0x80,60,0]]]]);
   const part=parseMidi(source).parts[0];
-  near(part.sound.volume,64*100/127);
+  assert.equal(part.sound.volume,100);
+  near(part.automation.find(p=>p.parameter==='volume'&&p.tick===0).value,64*100/127);
   assert.equal(part.sound.pan,0);
   near(part.sound.reverb,32*100/127);
   near(part.automation.find(p=>p.parameter==='pitch').value,6);
@@ -173,7 +175,9 @@ test('MIDI export preserves static sound values and dynamic controller changes',
   track.sound={...track.sound,volume:63,pan:-25,pitch:1.25,tone:62,reverb:15,echo:20};
   track.automation=[point('pitch',PPQ,5.25),point('volume',PPQ/2,40),point('expression',PPQ/4,66),point('modulation',2*PPQ,75),point('reverb',2*PPQ,80)];
   const part=parseMidi(exportMidi(project)).parts[0];
-  near(part.sound.volume,63,.5);near(part.sound.pan,-25,1);
+  assert.equal(part.sound.volume,100);near(part.sound.pan,-25,1);
+  near(part.automation.find(p=>p.parameter==='volume'&&p.tick===0).value,exportMidiVolume(track.sound));
+  near(part.automation.find(p=>p.parameter==='volume'&&p.tick===PPQ/2).value,exportMidiVolume(track.sound,40));
   near(part.automation.find(p=>p.parameter==='pitch'&&p.tick===PPQ).value,5.25);
   near(part.automation.find(p=>p.parameter==='pitch'&&p.tick===0).value,1.25);
   near(part.automation.find(p=>p.parameter==='modulation'&&p.tick===2*PPQ).value,75,.5);
@@ -184,7 +188,7 @@ test('MIDI export preserves static sound values and dynamic controller changes',
 test('muted MIDI exports never re-enable a muted part through volume automation', () => {
   const {project,track}=fixture();track.muted=true;track.automation=[point('volume',PPQ,100)];
   const part=parseMidi(exportMidi(project)).parts[0];
-  assert.equal(part.sound.volume,0);
+  assert.equal(part.sound.volume,100);
   assert.equal(part.automation.filter(p=>p.parameter==='volume').every(p=>p.value===0),true);
 });
 
@@ -194,8 +198,8 @@ test('MusicXML preserves static volume/pan and timed sound changes through a rou
   track.automation=[point('volume',PPQ/2,30),point('pan',PPQ*2,55)];
   const result=parseMusicXml(exportMusicXml(project));
   const part=result.parts[0];
-  near(part.sound.volume,63.5);near(part.sound.pan,-40);
-  near(part.automation.find(p=>p.parameter==='volume'&&p.tick===PPQ/2).value,30);
+  assert.equal(part.sound.volume,100);near(part.sound.pan,-40);
+  near(part.automation.find(p=>p.parameter==='volume'&&p.tick===PPQ/2).value,exportMidiVolume(track.sound,30));
   near(part.automation.find(p=>p.parameter==='pan'&&p.tick===2*PPQ).value,55);
   assert.equal(part.notes[0].key,60);
 });
@@ -291,7 +295,7 @@ test('smooth curves keep their shape when cropped for backing and recording revi
   for(const [start,end] of [[PPQ,PPQ*3],[PPQ,PPQ*5],[PPQ*4,PPQ*7],[PPQ*3,PPQ*8+1]]) {
     const sliced=sliceAutomation(track,start,end);
     for(let tick=start;tick<end;tick+=31)
-      near(valueAt(sliced,80,tick-start),valueAt(track.automation,80,tick),1e-8);
+      near(valueAt(sliced,baseValue(track.sound,'volume'),tick-start),valueAt(track.automation,baseValue(track.sound,'volume'),tick),1e-8);
     assert.deepEqual(readAutomation(sliced,end-start),sliced);
   }
 });
@@ -520,7 +524,8 @@ test('Reset Controllers clears supported performance state and preserves mixer, 
   for (const [parameter,value] of resetPerformanceControls) {
     assert.equal(part.automation.find(p=>p.parameter===parameter&&p.tick===480).value,value);
   }
-  for (const parameter of ['volume','chorus','attack','glide']) assert.ok(!part.automation.some(p=>p.parameter===parameter));
+  for (const parameter of ['chorus','attack','glide']) assert.ok(!part.automation.some(p=>p.parameter===parameter));
+  assert.deepEqual(part.automation.filter(p=>p.parameter==='volume'),[point('volume',0,90*100/127)]);
 });
 
 test('live MIDI records new controllers and two-byte pressure; All Notes Off respects sustain without resetting sound', () => {

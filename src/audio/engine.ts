@@ -3,9 +3,10 @@ import { abortable } from './abort';
 import { WorkletSynthesizer } from 'spessasynth_lib';
 import { ChannelPool } from './channels';
 import { heldVoice, type PerformanceVoice } from './performance';
-import { masterGain } from './gain';
+import { masterGain, trackGain } from './gain';
 import { monitorOutput, type OutputMonitor } from './monitor';
 import { TrackMonitor } from './track-monitor';
+import { LiveSoundState } from './live-sound';
 import { acquireBankChannels, releaseBankChannels, type BankLease } from './leases';
 import {
   buildClicks, countInClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
@@ -32,6 +33,7 @@ type ChannelLease = BankLease<Bank>;
 interface MonitorTarget {
   trackId: string;
   sound: SoundSettings;
+  sectionId?: string;
   synth?: WorkletSynthesizer;
   player?: TrackMonitor;
   fail(error: unknown): void;
@@ -44,6 +46,8 @@ const SCHEDULER_INTERVAL_MS = 25;
 interface Session {
   channels: ChannelLease[];
   plan: PlaybackPlan;
+  liveSound: LiveSoundState;
+  appliedSound: SoundSettings[];
   start: number;
   cursor: WindowCursor<Event>;
   clicks: WindowCursor<Click>;
@@ -52,6 +56,7 @@ interface Session {
   keepPerformance: boolean;
   lastSent: number;
   timer: number;
+  soundTimer?: number;
   onEnd: () => void;
 }
 
@@ -130,14 +135,15 @@ export class AudioEngine {
   }
 
   private async loadBank(id: string, name: string, data: Blob, validated?: ArrayBuffer): Promise<void> {
+    // Read the immutable Blob before constructing a worklet, so there is no
+    // unattached readiness promise while the file read is still pending.
+    const buffer = validated ?? await data.arrayBuffer();
     const synth = new WorkletSynthesizer(this.context);
     const size = data.size;
 
     try {
       // Retain the original immutable Blob for optional isolated monitoring.
-      const buffer = validated ?? await data.arrayBuffer();
-      await synth.soundBankManager.addSoundBank(buffer, id);
-      await synth.isReady;
+      await Promise.all([synth.isReady, synth.soundBankManager.addSoundBank(buffer, id)]);
 
       const reportedPresets = synth.presetList.length
         ? [...synth.presetList]
@@ -237,7 +243,7 @@ export class AudioEngine {
     return bank;
   }
 
-  openMonitor(track: Track, report: (status: string) => void): OutputMonitor {
+  openMonitor(track: Track, report: (status: string) => void, sectionId?: string): OutputMonitor {
     this.monitorTarget?.close();
 
     const original = this.bankFor(track.instrument);
@@ -256,6 +262,7 @@ export class AudioEngine {
     const target: MonitorTarget = {
       trackId: track.id,
       sound: track.sound,
+      sectionId,
       fail: error => {
         if (closed)
           return;
@@ -304,8 +311,10 @@ export class AudioEngine {
       const synth = new WorkletSynthesizer(this.context);
       target.synth = synth;
 
-      await synth.soundBankManager.addSoundBank(buffer, original.id);
-      await synth.isReady;
+      // Closing while preparation is pending rejects both operations. Attach
+      // handlers to both immediately, rather than awaiting the bank first and
+      // leaving readiness to reject without a handler on a rapid modal close.
+      await Promise.all([synth.isReady, synth.soundBankManager.addSoundBank(buffer, original.id)]);
 
       if (closed || this.closed)
         return;
@@ -328,7 +337,7 @@ export class AudioEngine {
       }, target.fail);
 
       target.player = player;
-      player.setSound(target.sound);
+      player.setSound(target.sound, target.sectionId);
       report('');
       await player.follow(this.session);
     })().catch(target.fail);
@@ -407,13 +416,10 @@ export class AudioEngine {
 
     // Updating a control must never reset a channel or cut off its current notes.
     const automated = (parameter: AutomationParameter) => !preview && hasAutomation(track, parameter);
-    if (automated('volume')) {
-      // A scheduled CC is required for held-note volume changes. Keep the
-      // voice-count attenuation in the channel gain; never multiply the
-      // imported volume by the base setting a second time.
-      part.setSystemParameter('gain', 1 / Math.sqrt(settings.repetition.voices));
-    } else {
-      part.setSystemParameter('gain', voiceMix.volume / 100);
+    // The fader remains authoritative even while CC7 automation is active.
+    // Updating it changes held notes without replacing the scheduled lane.
+    part.setSystemParameter('gain', trackGain(settings.volume, preview ? 1 : settings.repetition.voices));
+    if (!automated('volume')) {
       synthesizer.controllerChange(channel, 7, 100);
     }
     if (!automated('pan')) synthesizer.controllerChange(channel, 10, ccFromValue('pan', voiceMix.pan));
@@ -446,13 +452,17 @@ export class AudioEngine {
       bank.synth.noteOff(channel, event.key, { time });
   }
 
-  setTrackSound(trackId: string, sound: SoundSettings) {
+  setTrackSound(trackId: string, sound: SoundSettings, sectionId?: string) {
+    const session = this.session;
+    session?.liveSound.preview(trackId, sound, sectionId);
+
     this.updateMonitor(target => {
       if (target.trackId !== trackId)
         return;
 
       target.sound = sound;
-      target.player?.setSound(sound);
+      target.sectionId = sectionId;
+      target.player?.setSound(sound, sectionId);
     });
 
     if (this.previewBank && this.previewTrack?.id === trackId) {
@@ -460,21 +470,72 @@ export class AudioEngine {
       this.applySound(this.previewBank, 0, this.previewTrack, 0, true);
     }
 
+    if (session)
+      this.refreshLiveSound(session);
+  }
+
+  // Commit/cancel a gesture or restore a sound-only history snapshot without
+  // touching the note cursor, leased channels or the transport's audio clock.
+  syncTrackSound(track: Track): void {
     const session = this.session;
-
-    if (!session)
-      return;
-
-    session.plan.lanes.forEach((lane, index) => {
-      if (lane.track.id !== trackId)
+    session?.liveSound.sync(track);
+    this.updateMonitor(target => {
+      if (target.trackId !== track.id)
         return;
-
-      const { bank, channel } = session.channels[index];
-      const settings = { ...sound, repetition: lane.track.sound.repetition };
-      const track = { ...lane.track, sound: settings };
-
-      this.applySound(bank, channel, track, lane.voice);
+      target.sound = track.sections?.find(section => section.id === target.sectionId)?.sound ?? track.sound;
+      target.player?.setSound(target.sound, target.sectionId);
     });
+    if (this.previewBank && this.previewTrack?.id === track.id) {
+      const sectionId = this.monitorTarget?.sectionId;
+      const sound = track.sections?.find(section => section.id === sectionId)?.sound ?? track.sound;
+      this.previewTrack = { ...this.previewTrack, sound };
+      this.applySound(this.previewBank, 0, this.previewTrack, 0, true);
+    }
+    if (session)
+      this.refreshLiveSound(session);
+  }
+
+  // Selecting a scope changes audition/monitor controls only. It must not be
+  // interpreted as an edit to whichever section currently owns a shared lane.
+  setMonitorScope(track: Track, sectionId?: string): void {
+    this.updateMonitor(target => {
+      if (target.trackId !== track.id)
+        return;
+      target.sectionId = sectionId;
+      target.sound = track.sections?.find(section => section.id === sectionId)?.sound ?? track.sound;
+      target.player?.setSound(target.sound, sectionId);
+    });
+  }
+
+  private refreshLiveSound(session: Session): void {
+    if (this.session !== session)
+      return;
+    const position = positionAtElapsed(session.window, this.context.currentTime - session.start);
+    session.plan.lanes.forEach((lane, index) => {
+      const track = session.liveSound.trackAt(lane, position);
+      if (session.appliedSound[index] === track.sound)
+        return;
+      const { bank, channel } = session.channels[index];
+      this.applySound(bank, channel, track, lane.voice);
+      session.appliedSound[index] = track.sound;
+    });
+    this.updateMonitor(target => target.player?.refreshSound());
+  }
+
+  private scheduleSoundBoundary(session: Session): void {
+    if (this.session !== session)
+      return;
+    clearTimeout(session.soundTimer);
+    const delay = session.liveSound.nextBoundaryDelay(session.window, this.context.currentTime - session.start);
+    if (delay === undefined)
+      return;
+    // Channel gain and direct drum tuning do not accept future timestamps in
+    // SpessaSynth. Apply at the running audio-clock boundary, without sending
+    // next-section settings early along with the note scheduler's lookahead.
+    session.soundTimer = window.setTimeout(() => {
+      this.refreshLiveSound(session);
+      this.scheduleSoundBoundary(session);
+    }, Math.max(1, Math.min(delay * 1000, 2147483647)));
   }
 
   // Channel zero is reserved for interactive audition, never transport.
@@ -512,10 +573,8 @@ export class AudioEngine {
           this.performanceVoice = undefined;
       },
       (parameter, value) => {
-        // Live volume is an absolute MIDI controller, not an additional
-        // multiplier on top of the knob's static preview gain.
-        if (parameter === 'volume')
-          bank.synth.midiChannels[0].setSystemParameter('gain', 1);
+        // Live controllers and recorded automation share the same independent
+        // fader gain; a live CC must never unmute a zero-volume instrument.
         this.sendControl(bank, 0, parameter, value);
       }
     );
@@ -597,6 +656,7 @@ export class AudioEngine {
         return false;
 
       const plan = buildPlan(project);
+      const liveSound = new LiveSoundState(project, plan);
       const region = playbackWindow(project, options, plan.end);
       const clicks = options.metronome ? buildClicks(project) : [];
       const firstEvents = windowEvents(plan.events, region.start, region.end);
@@ -625,10 +685,12 @@ export class AudioEngine {
 
       this.setMaster(project.masterVolume);
 
+      const appliedSound: SoundSettings[] = [];
       plan.lanes.forEach((lane, index) => {
         const { bank, channel } = channels[index];
-
-        this.configure(bank, channel, lane.track, lane.voice);
+        const track = liveSound.trackAt(lane, region.start);
+        this.configure(bank, channel, track, lane.voice);
+        appliedSound.push(track.sound);
       });
 
       const countIn = options.countIn ? countInClicks(project, options.startTick ?? 0) : undefined;
@@ -638,6 +700,8 @@ export class AudioEngine {
       const session: Session = {
         channels,
         plan,
+        liveSound,
+        appliedSound,
         start,
         cursor: new WindowCursor(firstEvents, loopEvents, region),
         clicks: new WindowCursor(firstClicks, loopClicks, region),
@@ -661,6 +725,7 @@ export class AudioEngine {
       session.timer = window.setInterval(() => this.pump(session), SCHEDULER_INTERVAL_MS);
 
       this.pump(session);
+      this.scheduleSoundBoundary(session);
 
       return true;
     } catch (error) {
@@ -680,6 +745,7 @@ export class AudioEngine {
       return;
 
     const now = this.context.currentTime;
+    this.refreshLiveSound(session);
     const horizon = now + LOOKAHEAD_SECONDS;
     let next = session.cursor.peek();
 
@@ -931,6 +997,7 @@ export class AudioEngine {
       return;
 
     clearInterval(session.timer);
+    clearTimeout(session.soundTimer);
 
     const now = this.context.currentTime;
     // Already-posted future notes cannot be recalled using this API. Silence the

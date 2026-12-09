@@ -2,16 +2,18 @@
   import { formatNumber } from '../ui/numbers';
   import { draggedKnob, knobFraction, knobValue } from '../ui/knob';
 
-  let { label, value, min, max, step = 1, unit = '', bipolar = false, automated = false,
+  let { label, value, defaultValue, min, max, step = 1, unit = '', bipolar = false, automated = false, relativeAutomation = false,
     disabled = false, onPreview, onChange }: {
     label: string;
     value: number;
+    defaultValue: number;
     min: number;
     max: number;
     step?: number;
     unit?: string;
     bipolar?: boolean;
     automated?: boolean;
+    relativeAutomation?: boolean;
     disabled?: boolean;
     onPreview?: (value: number) => void;
     onChange: (value: number) => void;
@@ -28,11 +30,26 @@
   let drag = $state<Drag | null>(null);
   let range = $derived({ min, max, step });
   let display = $derived(drag?.value ?? value);
+  let automationHelp = $derived(automated ? relativeAutomation
+    ? 'This knob sets the overall volume, including automated changes. Zero keeps the instrument silent.'
+    : `${label}: automation controls this parameter during playback. This knob edits its base value.`
+    : undefined);
   let fraction = $derived(knobFraction(display, range));
   let angle = $derived(135 + fraction * 270);
-  let formatted = $derived(bipolar
-    ? formatNumber(display) === '0' ? 'Center' : `${formatNumber(Math.abs(display))} ${display < 0 ? 'L' : 'R'}`
-    : `${formatNumber(display)}${unit}`);
+  let formatted = $derived(formatValue(display));
+  let resetValue = $derived(knobValue(defaultValue, range));
+  let resetLabel = $derived(`Reset ${label} to ${formatValue(resetValue)}`);
+
+  function formatValue(next: number) {
+    return bipolar
+      ? formatNumber(next) === '0' ? 'Center' : `${formatNumber(Math.abs(next))} ${next < 0 ? 'L' : 'R'}`
+      : `${formatNumber(next)}${unit}`;
+  }
+
+  function reset() {
+    if (!disabled && !drag && value !== resetValue)
+      onChange(resetValue);
+  }
 
   function down(event: PointerEvent) {
     if (disabled || event.button !== 0 || drag)
@@ -103,7 +120,7 @@
   }
 </script>
 
-<label class="hardware-knob" title={automated ? `${label}: automation controls this parameter during playback. This knob edits its base value.` : undefined}>
+<div class="hardware-knob" role="group" aria-label={label} title={automationHelp}>
   <span class="knob-label">{label}{#if automated}<span class="automation-indicator" aria-hidden="true"> A</span>{/if}</span>
   <span class="knob-face">
     <svg viewBox="0 0 100 100" aria-hidden="true">
@@ -119,14 +136,16 @@
         transform={`rotate(${angle} 50 50)`} />
     </svg>
     <!-- Native slider semantics, with hardware-style vertical dragging. -->
-    <input class="knob-input" type="range" aria-label={label} aria-valuetext={formatted} title={automated ? 'Automation overrides the base value during playback.' : undefined}
+    <input class="knob-input" type="range" aria-label={label} aria-valuetext={formatted} title={automationHelp}
       {min} {max} {step} value={display} {disabled} data-dragging={Boolean(drag)}
       onpointerdown={down} onpointermove={move} onpointerup={(event) => finish(event)}
       onpointercancel={(event) => finish(event, true)} onlostpointercapture={(event) => finish(event, true)}
       onkeydown={keydown} oninput={(event) => { if (!drag) onChange(Number(event.currentTarget.value)); }} />
   </span>
-  <output>{formatted}</output>
-</label>
+  <button class="knob-value" type="button" {disabled} aria-label={resetLabel}
+    title={`${resetLabel}. Double-click, or press Enter when focused.`}
+    ondblclick={reset} onclick={(event) => { if (event.detail === 0) reset(); }}>{formatted}</button>
+</div>
 
 <style>
   .hardware-knob {
@@ -158,5 +177,22 @@
   }
   .knob-face:focus-within { outline: 2px solid #ccc; outline-offset: 3px; border-radius: 50%; }
   .knob-face:has(input:disabled) { opacity: .48; }
-  output { font-size: 12px; color: #d3d3d3; font-variant-numeric: tabular-nums; min-height: 1.3em; }
+  .knob-value {
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    box-shadow: none;
+    padding: 2px 6px;
+    font: inherit;
+    font-size: 12px;
+    color: #d3d3d3;
+    font-variant-numeric: tabular-nums;
+    min-height: 1.3em;
+    cursor: pointer;
+    user-select: none;
+    touch-action: manipulation;
+  }
+  .knob-value:hover:not(:disabled) { color: #fff; background: #ffffff0d; }
+  .knob-value:focus-visible { outline: 2px solid #ccc; outline-offset: 2px; }
+  .knob-value:disabled { cursor: default; opacity: .48; }
 </style>

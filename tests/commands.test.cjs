@@ -134,7 +134,7 @@ test('arrangement context menu includes only navigation, selection and split at 
 test('instrument context actions target the clicked track and guard the final track', () => {
   const source = readFileSync(path.join(root, 'src/App.svelte'), 'utf8');
   const menu = source.slice(source.indexOf('function trackContextActions('), source.indexOf('function setInstrument('));
-  assert.deepEqual([...menu.matchAll(/label: '([^']+)'/g)].map(match => match[1]), ['Duplicate', 'Delete']);
+  assert.deepEqual([...menu.matchAll(/label: '([^']+)'/g)].map(match => match[1]).sort(), ['Delete', 'Duplicate', 'Move down', 'Move up']);
   assert.ok(menu.includes('copyTrack(id)'));
   assert.ok(menu.includes('deleteTrack(id)'));
   assert.ok(menu.includes('project.tracks.length <= 1'));

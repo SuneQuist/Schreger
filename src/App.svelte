@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatNumber, readDisplayedNumber } from './ui/numbers';
+  import { canApplySoundHistory } from './ui/sound-history';
   import { onMount, onDestroy, tick } from 'svelte';
   import { MAX_AUTOMATION_POINTS, soundControlParameters, baseValue, sortedPoints, type AutomationPoint } from './core/automation';
   import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
@@ -43,6 +44,7 @@
     type Track,
     type Note,
     type SoundSettings,
+    type ArrangementSection,
     type Pattern,
     type EditorLayout
   } from './core/project';
@@ -53,7 +55,10 @@
   import ScoreEditor from './editors/score/ScoreEditor.svelte';
   import Soundboard from './components/Soundboard.svelte';
   import ArrangementEditor from './components/ArrangementEditor.svelte';
-  import { reconcileSections, TRACK_DRAG_TYPE } from './core/arrangement';
+  import { reconcileSections, sectionsForTrack, TRACK_DRAG_TYPE } from './core/arrangement';
+  import { renderTrackSections, sectionAutomation, sectionSound, sectionSourceStart } from './core/arrangement-render';
+  import { moveTrack, reorderTrack, trackDropIndex, TRACK_REORDER_TYPE } from './core/track-order';
+  import { arrangementToSource, sourceToArrangement } from './core/source-navigation';
   import { barsForDuration, fitArrangement, formatDuration, parseDuration, trackEditorBars } from './core/duration';
   import ZoomControls from './components/ZoomControls.svelte';
   import {
@@ -103,9 +108,10 @@
   import { selectScoreFile } from './import/score-file';
   import type { ScorePlacement } from './core/import/placement';
 
-  // The project is the source of truth for both editors and playback.
+  // The project owns source notes and non-destructive arrangement placements.
   const initialProject = createProject();
   const colors = ['#c4de86', '#db86ce', '#d6b87b', '#8cb4d8', '#df9d87', '#8dc8bc'];
+  const unplacedSourceNotice = 'This source position is not placed in the arrangement.';
 
   let project = $state.raw<Project>(initialProject);
   let past = $state.raw<Project[]>([]);
@@ -146,7 +152,13 @@
   let requestedLoopStart = $state(0);
   let requestedLoopEnd = $state<number | null>(null);
 
+  // The transport always uses arrangement time. Editing uses source time,
+  // which may have several placements or no current placement at all.
   let positionTick = $state(0);
+  let sourceCursorTick = $state(0);
+  let preferredSourceSectionId = $state<string | null>(null);
+  let sourceSeekPending = $state(false);
+  let playing = $state(false);
   let rewindVersion = $state(0);
 
   let selectedId = $state(initialProject.tracks[0].id);
@@ -168,9 +180,30 @@
   })));
   let workingTicks = $derived(editorMode === 'simplified' ? gridTicks : editorTicks);
   let tempo = $derived(new TempoMap(project));
-  let editorPlayhead = $derived(positionTick <= workingTicks ? positionTick : null);
+  let playingSource = $derived(arrangementToSource(selected, positionTick, totalTicks));
+  let sourceCursorLocation = $derived(sourceToArrangement(selected, sourceCursorTick, totalTicks, {
+    preferredSectionId: preferredSourceSectionId, nearTick: positionTick, includeEnd: true
+  }));
+  let editorPlayhead = $derived(playing ? playingSource?.sourceTick ?? null :
+    sourceCursorTick <= workingTicks ? sourceCursorTick : null);
   let draggedTrackId = $state('');
+  let reorderSourceId = $state('');
+  let reorderTarget = $state.raw<{ id: string; edge: 'before' | 'after' } | null>(null);
+  let arrangementSectionId = $state<string | null>(null);
+  let soundSectionId = $state<string | null>(null);
+  let soundSections = $derived(sectionsForTrack(selected, barTicks(project), totalTicks, barBoundaries(project, project.bars)));
+  let soundSection = $derived(soundSections.find(section => section.id === soundSectionId));
+  let soundboardTrack = $derived(soundSection ? {
+    ...selected, sound: sectionSound(selected, soundSection), automation: sectionAutomation(selected, soundSection)
+  } : selected);
+  let soundboardProject = $derived({ ...project, bars: editorBars });
+  let soundboardMarker = $derived(soundSection
+    ? playing
+      ? sectionSourceStart(soundSection) + clamp(positionTick - soundSection.start, 0, soundSection.duration)
+      : clamp(sourceCursorTick, sectionSourceStart(soundSection), sectionSourceStart(soundSection) + soundSection.duration)
+    : playing ? playingSource?.sourceTick ?? sourceCursorTick : sourceCursorTick);
   let markerMeasure = $derived(measureAt(project, Math.min(positionTick, Math.max(0, totalTicks - 1))));
+  let sourceMarkerMeasure = $derived(measureAt(project, Math.min(sourceCursorTick, Math.max(0, workingTicks - 1))));
   let gridBoundaries = $derived(barBoundaries(project, barsForTicks(project, gridTicks)));
   let scoreBoundaries = $derived(barBoundaries(project, editorBars));
   let loopEnd = $derived(clamp(requestedLoopEnd ?? totalTicks, 1, totalTicks));
@@ -198,6 +231,7 @@
   let soundboardOpen = $state(false);
   let performanceOpen = $state(false);
   let performanceMarker = $state(0);
+  let performanceArrangementMarker = $state<number | null>(0);
   let fileDragActive = $state(false);
   let droppedScore = $state.raw<File[] | null>(null);
 
@@ -226,7 +260,6 @@
 
   let ready = $state(false);
   let loading = $state(false);
-  let playing = $state(false);
   let starting = $state(false);
   let loaded = $state(false);
   let storageError = $state('');
@@ -260,7 +293,7 @@
       return false;
     }
 
-    if (next.tracks.reduce((sum, track) => sum + (track.automation?.length ?? 0), 0) > MAX_AUTOMATION_POINTS) {
+    if (next.tracks.reduce((sum, track) => sum + (track.automation?.length ?? 0) + (track.sections ?? []).reduce((count, section) => count + (section.automation?.length ?? 0), 0), 0) > MAX_AUTOMATION_POINTS) {
       error = 'Project automation point limit reached (20,000).';
       return false;
     }
@@ -296,7 +329,7 @@
     past = [...past.slice(-99), project];
     future = [];
     project = fitted;
-    positionTick = clamp(positionTick, 0, markerLimit());
+    clampNavigation();
     loaded = true;
 
     return true;
@@ -306,48 +339,49 @@
     return commit(updateTrack(project, id, update));
   }
 
-  function undo() {
-    if (busy || !past.length)
+  function moveHistory(direction: 'undo' | 'redo', allowLive = false) {
+    if (transportLocked || (playing && !allowLive) || !(direction === 'undo' ? past.length : future.length))
       return;
 
     compositionNotice = '';
 
-    future = [project, ...future];
-    project = past[past.length - 1];
-    past = past.slice(0, -1);
+    if (direction === 'undo') {
+      future = [project, ...future];
+      project = past[past.length - 1];
+      past = past.slice(0, -1);
+    } else {
+      past = [...past, project];
+      project = future[0];
+      future = future.slice(1);
+    }
 
-    positionTick = clamp(positionTick, 0, markerLimit());
+    clampNavigation();
     setSelection([]);
   }
 
+  function undo() {
+    moveHistory('undo');
+  }
+
   function redo() {
-    if (busy || !future.length)
-      return;
-
-    compositionNotice = '';
-
-    past = [...past, project];
-    project = future[0];
-    future = future.slice(1);
-
-    positionTick = clamp(positionTick, 0, markerLimit());
-    setSelection([]);
+    moveHistory('redo');
   }
 
   function soundboardHistory(direction: 'undo' | 'redo') {
     if (transportLocked || !(direction === 'undo' ? past.length : future.length))
       return;
 
-    if (playing)
+    const next = direction === 'undo' ? past[past.length - 1] : future[0];
+    const live = playing && canApplySoundHistory(project, next);
+    if (playing && !live)
       pause();
 
-    if (direction === 'undo')
-      undo();
-    else
-      redo();
+    moveHistory(direction, live);
 
     engine?.setMaster(project.masterVolume);
-    engine?.setTrackSound(selected.id, selected.sound);
+    for (const track of project.tracks)
+      engine?.syncTrackSound(track);
+    engine?.setMonitorScope(selected, soundSection?.id);
   }
 
   async function replace(next: Project, preservePrevious = true) {
@@ -379,6 +413,10 @@
     setSelection([]);
 
     positionTick = 0;
+    sourceCursorTick = 0;
+    preferredSourceSectionId = null;
+    sourceSeekPending = false;
+    captureSourceCursor();
     rewindVersion++;
     requestedLoopStart = 0;
     requestedLoopEnd = null;
@@ -397,12 +435,20 @@
       return;
 
     compositionNotice = '';
+    if (selectedId !== id) {
+      arrangementSectionId = null;
+      soundSectionId = null;
+      preferredSourceSectionId = null;
+      sourceCursorTick = 0;
+      sourceSeekPending = false;
+    }
 
     selectedId = id;
     scoreClef = 'auto';
     selectionTrack = id;
     selectionIds = [];
-    positionTick = clamp(positionTick, 0, markerLimit());
+    clampNavigation();
+    captureSourceCursor();
 
     if (listeningMode !== 'all')
       restartListening();
@@ -424,7 +470,7 @@
     if (listeningMode === 'ghosts' && id !== selected.id)
       restartListening();
     else if (!playing)
-      positionTick = clamp(positionTick, 0, markerLimit());
+      clampNavigation();
   }
 
   function changeListeningMode(mode: ListeningMode) {
@@ -459,22 +505,54 @@
     switchWorkspace('editor');
   }
 
-  function markerLimit(): number {
-    // While composing, a marker can be placed in empty editor space beyond
-    // the current song. Playback and the arrangement still have a fixed end.
-    return workspaceView === 'editor' && !playing
-      ? Math.max(totalTicks, editorTicks)
-      : totalTicks;
+  function openTrackSection(id: string, sourceTick: number, sectionId: string) {
+    if (transportLocked)
+      return;
+
+    const resume = playing;
+    if (resume)
+      pause();
+
+    openTrack(id, true);
+    preferredSourceSectionId = sectionId;
+    const placed = seekSource(sourceTick);
+
+    if (resume && placed)
+      void play();
+  }
+
+  function clampNavigation() {
+    positionTick = clamp(positionTick, 0, totalTicks);
+    sourceCursorTick = clamp(sourceCursorTick, 0, workingTicks);
+
+    if (preferredSourceSectionId && selected.sections !== undefined &&
+      !selected.sections.some(section => section.id === preferredSourceSectionId))
+      preferredSourceSectionId = null;
+  }
+
+  function captureSourceCursor() {
+    const location = arrangementToSource(selected, positionTick, totalTicks, true);
+
+    if (location) {
+      sourceCursorTick = location.sourceTick;
+      preferredSourceSectionId = location.sectionId;
+    }
   }
 
   function switchWorkspace(view: 'arrangement' | 'editor') {
+    if (view === 'editor' && workspaceView !== view)
+      captureSourceCursor();
+
+    if (view === 'arrangement')
+      sourceSeekPending = false;
+
     workspaceView = view;
     editorTool = 'edit';
     arrangementActionsOpen = false;
     noteActionsOpen = false;
     noteContext = null;
     trackContext = null;
-    positionTick = clamp(positionTick, 0, markerLimit());
+    clampNavigation();
   }
 
   function beginTrackDrag(event: DragEvent, track: Track) {
@@ -487,6 +565,98 @@
     draggedTrackId = track.id;
     event.dataTransfer.effectAllowed = 'copy';
     event.dataTransfer.setData(TRACK_DRAG_TYPE, track.id);
+  }
+
+  function finishTrackReorder() {
+    reorderSourceId = '';
+    reorderTarget = null;
+  }
+
+  function beginTrackReorder(event: DragEvent, id: string) {
+    if (compact || busy || !event.dataTransfer) {
+      event.preventDefault();
+
+      return;
+    }
+
+    trackContext = null;
+    reorderSourceId = id;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData(TRACK_REORDER_TYPE, id);
+  }
+
+  function trackReorderOver(event: DragEvent, id: string) {
+    if (compact || busy || !reorderSourceId || !event.dataTransfer?.types.includes(TRACK_REORDER_TYPE))
+      return;
+
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+
+    const row = event.currentTarget as HTMLElement;
+    const bounds = row.getBoundingClientRect();
+    reorderTarget = { id, edge: event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after' };
+
+    const scroller = row.closest('.tracks-scroll');
+
+    if (scroller) {
+      const area = scroller.getBoundingClientRect();
+
+      if (event.clientY < area.top + 32)
+        scroller.scrollTop -= 12;
+
+      if (event.clientY > area.bottom - 32)
+        scroller.scrollTop += 12;
+    }
+  }
+
+  function leaveTrackReorder(event: DragEvent, id: string) {
+    const row = event.currentTarget as HTMLElement;
+
+    if (reorderTarget?.id === id && !(event.relatedTarget instanceof Node && row.contains(event.relatedTarget)))
+      reorderTarget = null;
+  }
+
+  function dropTrackReorder(event: DragEvent, id: string) {
+    if (compact || busy || !reorderTarget || reorderTarget.id !== id ||
+        event.dataTransfer?.getData(TRACK_REORDER_TYPE) !== reorderSourceId)
+      return;
+
+    event.preventDefault();
+
+    const index = trackDropIndex(project.tracks, reorderSourceId, id, reorderTarget.edge);
+    const tracks = index === null ? project.tracks : reorderTrack(project.tracks, reorderSourceId, index);
+    finishTrackReorder();
+
+    if (tracks !== project.tracks)
+      commit({ ...project, tracks });
+  }
+
+  async function moveInstrument(id: string, direction: -1 | 1) {
+    if (compact || busy)
+      return;
+
+    const focused = document.activeElement instanceof HTMLElement &&
+      document.activeElement.matches('.track-reorder') && document.activeElement.dataset.trackId === id;
+    const tracks = moveTrack(project.tracks, id, direction);
+
+    if (tracks === project.tracks || !commit({ ...project, tracks }))
+      return;
+
+    if (focused) {
+      await tick();
+      const handle = Array.from(document.querySelectorAll<HTMLButtonElement>('.track-reorder'))
+        .find(button => button.dataset.trackId === id);
+      handle?.focus();
+      handle?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }
+
+  function openReorderActions(event: MouseEvent, trackId: string) {
+    if (compact || busy)
+      return;
+
+    const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    trackContext = { trackId, point: { clientX: bounds.right, clientY: bounds.bottom } };
   }
 
   function changeArrangementTracks(changed: Track[]): boolean {
@@ -516,13 +686,13 @@
   // Capture the clicked tick before closing the menu clears noteContext.
   function noteContextActions(at: number): ContextAction[] {
     return [
-      { label: 'Set indicator here', disabled: transportLocked, run: () => seek(at) },
+      { label: 'Set indicator here', disabled: transportLocked, run: () => seekSource(at) },
       { label: 'Select all', shortcut: 'Ctrl+A', disabled: !selected.notes.length, run: selectAll },
       { label: 'Clear selection', disabled: !selectedNotes.length, run: () => setSelection([]) }
     ];
   }
 
-  function splitNotes(at = positionTick) {
+  function splitNotes(at = sourceCursorTick) {
     if (busy || !selectedNotes.length)
       return;
 
@@ -614,7 +784,7 @@
       return false;
 
     try {
-      const result = placeHarmonyParts(project.tracks, parts, Math.round(positionTick), ticksForBars(project, MAX_PROJECT_BARS));
+      const result = placeHarmonyParts(project.tracks, parts, Math.round(sourceCursorTick), ticksForBars(project, MAX_PROJECT_BARS));
       const placements = [...result.placements.values()];
       const inserted = placements.reduce((sum, placement) => sum + placement.inserted.length, 0);
       const trimmed = placements.reduce((sum, placement) => sum + placement.trimmedCopies, 0);
@@ -638,7 +808,7 @@
     }
   }
 
-  function pastePattern(pattern: Pattern, at = positionTick) {
+  function pastePattern(pattern: Pattern, at = sourceCursorTick) {
     if (busy)
       return;
 
@@ -917,6 +1087,7 @@
       if (saved) {
         project = saved;
         selectedId = saved.tracks[0].id;
+        captureSourceCursor();
       }
 
       loaded = true;
@@ -1023,6 +1194,7 @@
       return;
 
     positionTick = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
+    captureSourceCursor();
     frame = requestAnimationFrame(frameUpdate);
   }
 
@@ -1031,6 +1203,17 @@
     starting = false;
 
     cancelAnimationFrame(frame);
+  }
+
+  async function playFromWorkspace() {
+    // An explicit click on unplaced source music must not silently resume
+    // some other passage. The arrangement and Soundboard keep their own
+    // ordinary song transport, including gaps and empty selected tracks.
+    if (workspaceView === 'editor' && !soundboardOpen && sourceSeekPending &&
+      !seekSource(sourceCursorTick))
+      return;
+
+    await play();
   }
 
   async function play(allowSilence = false) {
@@ -1051,6 +1234,7 @@
         if (!loop)
           positionTick = totalTicks;
 
+        captureSourceCursor();
         finish();
       }, {
         loop: !compact && loop,
@@ -1062,6 +1246,7 @@
       });
 
       if (started && !destroyed) {
+        sourceSeekPending = false;
         playing = true;
 
         frameUpdate();
@@ -1078,6 +1263,7 @@
       return;
 
     positionTick = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
+    captureSourceCursor();
 
     engine.stop();
     finish();
@@ -1091,6 +1277,10 @@
     finish();
 
     positionTick = 0;
+    sourceCursorTick = 0;
+    preferredSourceSectionId = null;
+    sourceSeekPending = false;
+    captureSourceCursor();
     views.rewind();
     rewindVersion++;
     compositionNotice = '';
@@ -1098,8 +1288,10 @@
 
   function panic() {
     // Unlike Stop, this does not reposition the marker or change the score.
-    if (playing && engine)
+    if (playing && engine) {
       positionTick = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
+      captureSourceCursor();
+    }
 
     exportAbort?.abort();
     engine?.panic();
@@ -1115,11 +1307,42 @@
     if (resume)
       pause();
 
-    positionTick = clamp(Math.round(tick), 0, resume ? totalTicks : markerLimit());
+    positionTick = clamp(Math.round(tick), 0, totalTicks);
+    sourceSeekPending = false;
+    captureSourceCursor();
     compositionNotice = '';
 
     if (resume)
       void play();
+  }
+
+  function seekSource(tick: number): boolean {
+    if (transportLocked)
+      return false;
+
+    const resume = playing;
+    if (resume)
+      pause();
+
+    sourceCursorTick = clamp(Math.round(tick), 0, workingTicks);
+    const location = sourceToArrangement(selected, sourceCursorTick, totalTicks, {
+      preferredSectionId: preferredSourceSectionId, nearTick: positionTick, includeEnd: true
+    });
+    sourceSeekPending = true;
+
+    if (!location) {
+      compositionNotice = `${unplacedSourceNotice} Place this passage to play it, or use the Arrangement transport.`;
+      return false;
+    }
+
+    positionTick = location.arrangementTick;
+    preferredSourceSectionId = location.sectionId;
+    compositionNotice = '';
+
+    if (resume)
+      void play();
+
+    return true;
   }
 
   function setLoopRegion(start: number, end: number) {
@@ -1175,25 +1398,58 @@
     selectionIds = selectionIds.filter(id => validIds.has(id));
   }
 
+  function editSoundSection(update: (section: ArrangementSection) => ArrangementSection, allowLive = false): boolean {
+    const target = soundSection;
+    if (!target || transportLocked || (playing && !allowLive)) return false;
+    const sections = soundSections.map(section => section.id === target.id ? update(section) : section);
+    return commit(updateTrack(project, selected.id, track => ({ ...track, sections })), allowLive);
+  }
+
+  function previewSound(sound: SoundSettings) {
+    engine?.setTrackSound(selected.id, sound, soundSection?.id);
+  }
+
   function changeSound(sound: SoundSettings) {
     if (transportLocked)
       return;
-
-    const original = selected.sound;
-    if (JSON.stringify(original) === JSON.stringify(sound))
+    const original = soundboardTrack.sound;
+    if (JSON.stringify(original) === JSON.stringify(sound)) {
+      engine?.syncTrackSound(selected);
       return;
-
-    const next = updateTrack(project, selected.id, track => ({ ...track, sound }));
-
-    if (commit(next, true))
-      engine?.setTrackSound(selected.id, sound);
-    else
-      engine?.setTrackSound(selected.id, original);
+    }
+    soundSection
+      ? editSoundSection(section => ({ ...section, sound: structuredClone(sound) }), true)
+      : commit(updateTrack(project, selected.id, track => ({ ...track, sound })), true);
+    // The committed project is authoritative, including a rejected edit or a
+    // completed gesture that had temporarily previewed a different value.
+    engine?.syncTrackSound(selected);
   }
 
   function changeAutomation(points: AutomationPoint[]) {
     if (busy) return false;
-    return changeTrack(selected.id, track => ({ ...track, automation: sortedPoints(points) }));
+    const automation = sortedPoints(points);
+    return soundSection
+      ? editSoundSection(section => ({ ...section, automation }))
+      : changeTrack(selected.id, track => ({ ...track, automation }));
+  }
+
+  function resetSectionSound() {
+    if (editSoundSection(section => {
+      const { sound: _sound, automation: _automation, ...inherited } = section;
+      return inherited;
+    })) engine?.syncTrackSound(selected);
+  }
+
+  function changeSoundScope(id: string | null) {
+    if (transportLocked) return;
+    engine?.syncTrackSound(selected);
+    engine?.stopPreview();
+    soundSectionId = id;
+    if (soundSection && workspaceView === 'arrangement') {
+      sourceCursorTick = sectionSourceStart(soundSection) + clamp(positionTick - soundSection.start, 0, soundSection.duration);
+      preferredSourceSectionId = soundSection.id;
+    }
+    engine?.setMonitorScope(selected, soundSection?.id);
   }
 
   function changeMaster(volume: number) {
@@ -1213,7 +1469,7 @@
         downloadFile(blob, project.name, 'mid');
       } else {
         const defaults = defaultSound();
-        if (project.tracks.some(track => track.sound.pitch !== 0 || soundControlParameters.some(parameter => baseValue(track.sound, parameter) !== baseValue(defaults, parameter)) || track.automation?.some(point => point.parameter !== 'volume' && point.parameter !== 'pan')) &&
+        if (project.tracks.flatMap(track => renderTrackSections(track)).some(({ track }) => track.sound.pitch !== 0 || soundControlParameters.some(parameter => baseValue(track.sound, parameter) !== baseValue(defaults, parameter)) || track.automation?.some(point => point.parameter !== 'volume' && point.parameter !== 'pan')) &&
           !window.confirm('MusicXML preserves volume and pan, but not pitch bends, other sound shaping or effect automation. Export anyway? Use MIDI or a Schreger project to retain these changes.'))
           return;
         const xml = exportMusicXml(project);
@@ -1358,11 +1614,16 @@
   }
 
   function trackContextActions(id: string): ContextAction[] {
-    const exists = project.tracks.some(track => track.id === id);
+    const index = project.tracks.findIndex(track => track.id === id);
+    const exists = index >= 0;
 
     return [
       { label: 'Duplicate', disabled: busy || !exists || project.tracks.length >= 64, run: () => void copyTrack(id) },
-      { label: 'Delete', disabled: busy || !exists || project.tracks.length <= 1, destructive: true, run: () => deleteTrack(id) }
+      { label: 'Delete', disabled: busy || !exists || project.tracks.length <= 1, destructive: true, run: () => deleteTrack(id) },
+      ...(!compact ? [
+        { label: 'Move up', disabled: busy || index <= 0, run: () => moveInstrument(id, -1) },
+        { label: 'Move down', disabled: busy || !exists || index === project.tracks.length - 1, run: () => moveInstrument(id, 1) }
+      ] : [])
     ];
   }
 
@@ -1415,9 +1676,10 @@
     }
 
     const wouldTruncate = project.tracks.some(track =>
-      track.notes.some(note => note.start + note.duration > arrangementEnd) ||
-      (track.sections ?? []).some(section => section.start + section.duration > arrangementEnd) ||
-      (track.automation ?? []).some(point => point.tick >= arrangementEnd)
+      track.sections !== undefined
+        ? track.sections.some(section => section.start + section.duration > arrangementEnd)
+        : track.notes.some(note => note.start + note.duration > arrangementEnd) ||
+          (track.automation ?? []).some(point => point.tick >= arrangementEnd)
     );
 
     if (wouldTruncate) {
@@ -1560,6 +1822,8 @@
 
   function openScoreImport() {
     closeMobileSettings();
+    if (workspaceView === 'arrangement')
+      captureSourceCursor();
     droppedScore = null;
     scoreImportOpen = true;
   }
@@ -1612,7 +1876,7 @@
       if (playing) {
         pause();
       } else if (!transportLocked) {
-        void play();
+        void playFromWorkspace();
       }
     },
     onReset: stop
@@ -1686,7 +1950,10 @@
 
     closeMobileSettings();
     switchWorkspace('editor');
-    performanceMarker = Math.round(positionTick);
+    performanceMarker = Math.round(sourceCursorTick);
+    performanceArrangementMarker = sourceToArrangement(selected, performanceMarker, totalTicks, {
+      preferredSectionId: preferredSourceSectionId, nearTick: positionTick
+    })?.arrangementTick ?? null;
     performanceOpen = true;
   }
 
@@ -1712,22 +1979,30 @@
     if (!changeTrack(selected.id, track => ({ ...track, notes: placement.notes, automation })))
       return false;
     setSelection(placement.inserted.map(note => note.id));
-    compositionNotice = placementSummary(placement);
-
     editorMode = 'simplified';
-    positionTick = marker;
+    seekSource(marker);
+    compositionNotice = placementSummary(placement);
 
     return true;
   }
 
   function openSoundboard() {
     closeMobileSettings();
+    soundSectionId = workspaceView === 'arrangement' ? arrangementSectionId : null;
+    if (workspaceView === 'arrangement') {
+      captureSourceCursor();
+      if (soundSection) {
+        sourceCursorTick = sectionSourceStart(soundSection) + clamp(positionTick - soundSection.start, 0, soundSection.duration);
+        preferredSourceSectionId = soundSection.id;
+      }
+    }
     soundboardOpen = true;
   }
 
   function closeSoundboard() {
     // Restore the committed settings if a knob gesture was interrupted.
-    engine?.setTrackSound(selected.id, selected.sound);
+    engine?.syncTrackSound(selected);
+    engine?.stopPreview();
     soundboardOpen = false;
   }
 
@@ -1735,7 +2010,13 @@
     const key = selectedNotes[0]?.key ?? selected.notes[0]?.key ??
       (selected.instrument.isDrum ? 38 : 60);
 
-    preview(key, 100);
+    if (!engine || !ready || busy) return;
+    try {
+      engine.setMaster(project.masterVolume);
+      engine.preview(soundboardTrack, key, 100);
+    } catch (cause) {
+      error = message(cause);
+    }
   }
 
   function navigateMobileSettings(category: SettingsCategory | null) {
@@ -1771,7 +2052,7 @@
     if (playing)
       pause();
     else
-      await play();
+      await playFromWorkspace();
   }
 
   function rewind() {
@@ -1781,10 +2062,15 @@
     // Rewind also resets remembered scroll positions without changing zoom.
     views.rewind();
     rewindVersion++;
+    sourceCursorTick = 0;
+    preferredSourceSectionId = null;
     seek(0);
   }
 
-  async function showArrangementActions() {
+  async function showArrangementActions(event: MouseEvent) {
+    // The opener sits outside the details element. Keep its click from
+    // reaching the window's outside-click closer after the awaited mount.
+    event.stopPropagation();
     closeMobileSettings();
 
     if (workspaceView !== 'arrangement')
@@ -2162,7 +2448,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.8">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.10">Schreger</div>
 
       <input
         class="project-name"
@@ -2227,7 +2513,7 @@
           {loading ? 'Initializing audio…' : 'Enable audio'}
         </button>
       {:else}
-        <button class="primary transport-play" class:transport-running={playing} disabled={transportLocked} onclick={() => playing ? pause() : void play()} aria-label={playing ? 'Pause' : 'Play'}>
+        <button class="primary transport-play" class:transport-running={playing} disabled={transportLocked} onclick={() => playing ? pause() : void playFromWorkspace()} aria-label={playing ? 'Pause' : 'Play'}>
           <span class="desktop-label">{playing ? 'Ⅱ Pause' : positionTick > 0 && positionTick < totalTicks ? '▶ Resume' : '▶ Play'}</span>
           <span class="compact-label" aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span>
         </button>
@@ -2263,7 +2549,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.8">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.10">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2422,9 +2708,31 @@
           <div
             class="track"
             class:active={track.id === selected.id}
+            class:reorder-before={reorderTarget?.id === track.id && reorderTarget.edge === 'before'}
+            class:reorder-after={reorderTarget?.id === track.id && reorderTarget.edge === 'after'}
+            ondragover={event => trackReorderOver(event, track.id)}
+            ondragleave={event => leaveTrackReorder(event, track.id)}
+            ondrop={event => dropTrackReorder(event, track.id)}
             role="group" aria-label={`${track.name} track controls`}
             oncontextmenu={event => openTrackContext(event, track.id)}
           >
+            {#if !compact}
+              <button class="track-reorder" draggable={!busy} disabled={busy}
+                data-track-id={track.id} aria-haspopup="dialog"
+                aria-label={`Reorder ${track.name}, track ${index + 1} of ${project.tracks.length}`}
+                aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                title="Drag to reorder, or use Alt+Up / Alt+Down. Click for track actions."
+                ondragstart={event => beginTrackReorder(event, track.id)} ondragend={finishTrackReorder}
+                onclick={event => openReorderActions(event, track.id)}
+                onkeydown={event => {
+                  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+                      (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    void moveInstrument(track.id, event.key === 'ArrowUp' ? -1 : 1);
+                  }
+                }}><svg viewBox="0 0 10 18" width="10" height="18" aria-hidden="true"><path d="M2 3h1m4 0h1M2 9h1m4 0h1M2 15h1m4 0h1" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg></button>
+            {/if}
             <button
               class="track-select"
               disabled={transportLocked}
@@ -2490,7 +2798,7 @@
         <div class="touch-edit-row" role="group" aria-label="Touch editing tools">
           <button class:engaged={editorTool === 'select'} aria-pressed={editorTool === 'select'} disabled={busy}
             onclick={() => editorTool = editorTool === 'select' ? 'edit' : 'select'}>Select</button>
-          <button disabled={busy} onclick={() => workspaceView === 'arrangement' ? void showArrangementActions() : showNoteActions()}>Actions</button>
+          <button disabled={busy} onclick={event => workspaceView === 'arrangement' ? void showArrangementActions(event) : showNoteActions()}>Actions</button>
           <span>{editorTool === 'pan' ? 'Pan' : editorTool === 'select' ? 'Select' : 'Edit'}</span>
         </div>
       {/if}
@@ -2500,7 +2808,9 @@
             {project} {compact} bind:sectionMenuOpen={arrangementActionsOpen} tool={editorTool} selectedId={selected.id} zoom={preferences.arrangementZoom} resetVersion={rewindVersion} memory={arrangementView}
             position={positionTick} {loop} {loopStart} {loopEnd} {colors}
             disabled={busy} seekDisabled={transportLocked} onZoom={zoomArrangement}
-            onSeek={seek} onLoop={setLoopRegion} onSelectTrack={selectTrack} onOpenTrack={(id) => openTrack(id, true)}
+            onSeek={seek} onLoop={setLoopRegion} onSelectTrack={selectTrack} onOpenTrack={openTrackSection}
+            onSelectSection={(id) => arrangementSectionId = id}
+            onSoundboard={(id, sectionId) => { selectTrack(id); arrangementSectionId = sectionId; openSoundboard(); }}
             onChangeTrack={(track) => changeTrack(track.id, () => track)} onChangeTracks={changeArrangementTracks}
             {draggedTrackId} onDropComplete={() => draggedTrackId = ''} onTempo={changeTempo}
             onError={(message) => error = message}
@@ -2540,6 +2850,15 @@
         </div>
         {/if}
 
+        <div class="editor-help">
+          Source notes · edits apply to all placements.
+          {#if !playing && !sourceCursorLocation && !compositionNotice.startsWith(unplacedSourceNotice)}
+            {unplacedSourceNotice}
+          {:else if playing && !playingSource}
+            No section is playing for this instrument.
+          {/if}
+        </div>
+
         {#if compositionNotice}
           <div class="editor-help" role="status">{compositionNotice}</div>
         {/if}
@@ -2559,7 +2878,7 @@
               playhead={editorPlayhead}
               disabled={busy}
               {selection}
-              onSeek={seek}
+              onSeek={seekSource}
               seekDisabled={transportLocked}
               onSelection={setSelection}
               onChange={changeNotes}
@@ -2586,7 +2905,7 @@
               playhead={editorPlayhead}
               disabled={busy}
               {selection}
-              onSeek={seek}
+              onSeek={seekSource}
               seekDisabled={transportLocked}
               onSelection={setSelection}
               onSignature={(keySignature) => commit({ ...project, keySignature })}
@@ -2652,7 +2971,7 @@
     {selected}
     {presets}
     options={instrumentOptions}
-    marker={Math.round(positionTick)}
+    marker={Math.round(sourceCursorTick)}
     {droppedScore}
     draggingFile={fileDragActive}
     onClose={closeScoreImport}
@@ -2670,8 +2989,8 @@
 {/if}
 
 {#if harmonyOpen}
-  <HarmonyPanel {project} instrument={selected.instrument} tracks={project.tracks} selectedId={selected.id} meter={markerMeasure.meter}
-    marker={Math.round(positionTick)} maxTicks={ticksForBars(project, MAX_PROJECT_BARS)}
+  <HarmonyPanel {project} instrument={selected.instrument} tracks={project.tracks} selectedId={selected.id} meter={sourceMarkerMeasure.meter}
+    marker={Math.round(sourceCursorTick)} maxTicks={ticksForBars(project, MAX_PROJECT_BARS)}
     onInsert={insertHarmony} onClose={() => harmonyOpen = false} />
 {/if}
 
@@ -2692,7 +3011,7 @@
       actions={noteContextActions(noteContext.tick)} onClose={closeNoteActions} />
   {/key}
 {:else if noteActionsOpen}
-  <NoteActions notes={selectedNotes} marker={positionTick} canPaste={Boolean(clipboard)}
+  <NoteActions instrument={selected.instrument} notes={selectedNotes} marker={sourceCursorTick} canPaste={Boolean(clipboard)}
     onCopy={copySelection} onCut={cutSelection} onPaste={() => clipboard && pastePattern(clipboard)}
     onDuplicate={duplicateSelection} onSplit={() => splitNotes()} onDelete={deleteSelection}
     onClear={() => setSelection([])} onAll={selectAll} defaultStep={gridStep} onAdjust={adjustSelection}
@@ -2718,7 +3037,7 @@
     {:else if mobileCategory === 'arrangement'}
       {@render transportFields('arrangement')}
       <small>Playback position: {formatDuration(elapsed)}</small>
-      <button onclick={() => void showArrangementActions()}>Section actions</button>
+      <button onclick={event => void showArrangementActions(event)}>Section actions</button>
       {@render selectionToggle()}
     {:else if mobileCategory === 'instrument'}
       {@render trackFields()}
@@ -2808,19 +3127,21 @@
 {/if}
 
 {#if soundboardOpen}
-  <Soundboard name={selected.name} trackId={selected.id} track={selected} {project} marker={positionTick} settings={selected.sound}
+  <Soundboard name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}
+    sections={soundSections} sectionId={soundSection?.id ?? null} onScope={changeSoundScope} onInherit={resetSectionSound}
+    sectionCustomized={Boolean(soundSection?.sound || soundSection?.automation)}
     onAutomation={changeAutomation} onUndo={() => soundboardHistory('undo')} onRedo={() => soundboardHistory('redo')} canUndo={past.length > 0} canRedo={future.length > 0}
     engine={ready ? engine : undefined} {playing} disabled={transportLocked} repetitionDisabled={busy}
     canEnable={!transportLocked && !catalogLoading} notice={error || storageError}
     onEnable={() => void initialize()} onAudition={auditionSound}
     onPlay={() => void toggleMobilePlayback()} onStop={stop}
-    onPreview={(sound) => engine?.setTrackSound(selected.id, sound)}
+    onPreview={previewSound}
     onChange={changeSound} onClose={closeSoundboard} />
 {/if}
 
 
 {#if performanceOpen}
-  <PerformanceEditor {project} track={selected} marker={performanceMarker}
+  <PerformanceEditor {project} track={selected} marker={performanceMarker} arrangementMarker={performanceArrangementMarker}
     engine={ready ? engine : undefined} canEnable={!transportLocked && !catalogLoading}
     {listeningMode} {ghostIds} notice={error || storageError} onEnable={initialize} onKeep={keepPerformance}
     onClose={() => performanceOpen = false} />

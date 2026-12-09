@@ -7,3 +7,9 @@ export const MASTER_GAIN = 2.8;
 export function masterGain(volume: number): number {
   return clamp(volume, 0, 100) / 100 * MASTER_GAIN;
 }
+
+// Apply the Soundboard fader independently of MIDI CC7 automation, while
+// retaining the existing attenuation for layered voices.
+export function trackGain(volume: number, voices = 1): number {
+  return clamp(volume, 0, 100) / 100 / Math.sqrt(Math.max(1, voices));
+}

@@ -1,5 +1,6 @@
 import { clamp, PPQ, uid, type Note, type Pattern, type Patch } from './project';
 import { instrumentFamily, layoutFor, noteOnRow, rowForNote, rowsFor, tuning, type Row } from './instruments';
+import { pitchFromSpelling } from './notation/pitch';
 
 // A pattern is a reusable snapshot, not another playback track. Its notes
 // start at zero and receive fresh identities whenever they are inserted.
@@ -538,6 +539,7 @@ export function splitSelectedNotes(notes: readonly Note[], selectedIds: Readonly
 
 export type NoteAdjustment =
   | { kind: 'set-velocity' | 'adjust-velocity'; value: number }
+  | { kind: 'transpose'; semitones: -12 | 12 }
   | { kind: 'quantize'; step: number }
   | { kind: 'humanize'; timingMs: number; velocity: number; keepChords: boolean };
 
@@ -545,6 +547,74 @@ export interface AdjustmentResult {
   notes: Note[];
   changed: number;
   blocked: number;
+}
+
+export function canTransposeOctave(notes: readonly Note[], instrument: Patch, semitones: -12 | 12): boolean {
+  return notes.length > 0 && !instrument.isDrum && notes.every(note =>
+    Number.isInteger(note.key) && note.key + semitones >= 0 && note.key + semitones <= 127
+  );
+}
+
+function octaveNote(note: Note, instrument: Patch, semitones: -12 | 12): Note {
+  const moved = structuredClone(note);
+  moved.key += semitones;
+
+  // An octave retains the written accidental, including enharmonic choices.
+  // Discard stale imported spellings rather than carrying a wrong octave.
+  const spelling = note.notation?.spelling;
+
+  if (spelling && moved.notation) {
+    const written = /^([a-g][#bn]{0,2})\/?(-?\d+)$/i.exec(spelling);
+
+    if (written && pitchFromSpelling(spelling) === note.key)
+      moved.notation.spelling = `${written[1]}/${Number(written[2]) + semitones / 12}`;
+    else
+      delete moved.notation.spelling;
+  }
+
+  if (moved.fingering) {
+    const openKey = tuning(instrument)[moved.fingering.string];
+
+    if (openKey === undefined || moved.key < openKey || moved.key - openKey > 24)
+      delete moved.fingering;
+  }
+
+  return moved;
+}
+
+// Transposition is one group edit. A single out-of-range note or collision
+// rejects it instead of changing the chord or trimming unrelated material.
+function transposeOctave(
+  notes: readonly Note[], ids: ReadonlySet<string>, instrument: Patch, semitones: -12 | 12
+): AdjustmentResult {
+  const selected = notes.filter(note => ids.has(note.id));
+
+  if (!selected.length)
+    return { notes: [...notes], changed: 0, blocked: 0 };
+
+  if (semitones !== -12 && semitones !== 12)
+    throw Error('Choose one octave up or down.');
+
+  if (instrument.isDrum)
+    throw Error('Octave transposition is unavailable for percussion tracks.');
+
+  if (!canTransposeOctave(selected, instrument, semitones))
+    throw Error('The whole selection must stay within MIDI pitches 0–127.');
+
+  const moved = selected.map(note => octaveNote(note, instrument, semitones));
+  const laneFor = laneResolver(instrument);
+  const occupied = occupiedIntervals(notes.filter(note => !ids.has(note.id)), laneFor);
+
+  for (const note of moved) {
+    const available = trimAgainst(note, occupied.get(laneFor(note)) ?? []);
+
+    if (!available || available.start !== note.start || available.duration !== note.duration)
+      throw Error('The octave move would overlap another note. Select those notes too, or move this selection first.');
+  }
+
+  const replacements = new Map(moved.map(note => [note.id, note]));
+
+  return { notes: notes.map(note => replacements.get(note.id) ?? note), changed: moved.length, blocked: 0 };
 }
 
 interface NoteClock {
@@ -581,6 +651,9 @@ export function adjustNotes(
 
   if (!Number.isSafeInteger(totalTicks) || totalTicks < 1)
     throw Error('Invalid editor length.');
+
+  if (adjustment.kind === 'transpose')
+    return transposeOctave(notes, ids, instrument, adjustment.semitones);
 
   function setVelocity(note: Note, value: number) {
     const velocity = clamp(Math.round(value), 1, 127);

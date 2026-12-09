@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { PPQ, type Note } from '../core/project';
-  import { canSplitNote, type NoteAdjustment } from '../core/composition';
+  import { PPQ, type Note, type Patch } from '../core/project';
+  import { canSplitNote, canTransposeOctave, type NoteAdjustment } from '../core/composition';
 
-  let { notes, marker, canPaste, onCopy, onCut, onPaste, onDuplicate, onSplit,
+  let { notes, instrument, marker, canPaste, onCopy, onCut, onPaste, onDuplicate, onSplit,
     onDelete, onClear, onAll, defaultStep, onAdjust, onClose }: {
     notes: Note[];
+    instrument: Patch;
     marker: number;
     canPaste: boolean;
     onCopy: () => void;
@@ -34,6 +35,8 @@
     : editMode === 'adjust-velocity' ? Number.isFinite(relative) && relative >= -126 && relative <= 126
       : true);
   let splittable = $derived(notes.some(note => canSplitNote(note, Math.round(marker))));
+  let octaveDown = $derived(canTransposeOctave(notes, instrument, -12));
+  let octaveUp = $derived(canTransposeOctave(notes, instrument, 12));
 
   onMount(() => {
     velocity = notes[0]?.velocity ?? 100;
@@ -63,6 +66,15 @@
     action();
     dialog.close();
   }
+
+  function moveOctave(semitones: -12 | 12) {
+    editError = '';
+
+    if (onAdjust({ kind: 'transpose', semitones }))
+      dialog.close();
+    else
+      editError = 'Could not move the selection by an octave. Check for overlapping notes at the destination.';
+  }
 </script>
 
 <dialog class="note-actions" aria-labelledby="note-actions-title" bind:this={dialog} onclose={onClose}>
@@ -75,6 +87,10 @@
       <button onclick={() => run(onCut)}>Cut</button>
       <button onclick={() => run(onCopy)}>Copy</button>
       <button onclick={() => run(onDuplicate)}>Duplicate</button>
+      <button disabled={!octaveDown} onclick={() => moveOctave(-12)}
+        title={instrument.isDrum ? 'Percussion pitches select different drum sounds' : 'Move every selected note down 12 semitones'}>Octave down</button>
+      <button disabled={!octaveUp} onclick={() => moveOctave(12)}
+        title={instrument.isDrum ? 'Percussion pitches select different drum sounds' : 'Move every selected note up 12 semitones'}>Octave up</button>
       {#if splittable}<button onclick={() => run(onSplit)}>Split at marker</button>{/if}
       <button class="note-delete" onclick={() => run(onDelete)}>Delete</button>
       <button onclick={() => run(onClear)}>Clear selection</button>
@@ -84,6 +100,9 @@
   </div>
   {#if notes.length}
     <div class="note-adjustment">
+      <small>{instrument.isDrum
+        ? 'Octave changes are unavailable for percussion tracks.'
+        : 'Octave changes move the whole selection together and keep its timing and velocities. Notes must remain within MIDI pitches 0–127.'}</small>
       <label class="adjustment-mode">Adjust selection
         <select bind:value={editMode}>
           <option value="set-velocity">Set velocity</option>

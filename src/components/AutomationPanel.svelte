@@ -411,6 +411,9 @@
     <button disabled={disabled} onclick={() => { selectedTicks = []; tickField = clamp(Math.round(marker),0,total-1); valueField = valueAt(points,base,tickField); }}>At marker</button>
   </div>
   <small>{points.length} points · {selectedTicks.length} selected · Base {formatNumber(base)}{definition.unit} · {disabled ? 'Pause to edit.' : 'Click/drag points · Shift or Select for groups.'}</small>
+  {#if parameter === 'volume'}
+    <small>The Volume knob controls the overall level while this lane shapes it over time. A knob value of 0 keeps the instrument silent.</small>
+  {/if}
 </section>
 
 <style>

@@ -24,51 +24,51 @@ function fixture() {
   return { project, track, measure };
 }
 
-test('a track editor retains its requested minimum independently of the song and other instruments', () => {
+test('every instrument editor spans the composition and retains a longer requested minimum', () => {
   const { project, track, measure } = fixture();
   const other = makeTrack(gm(40, 'Violin'));
   other.editorBars = 2;
   other.notes = [makeNote(60, measure * 10, PPQ)];
   project.tracks.push(other);
 
-  assert.equal(trackEditorBars(project, track), 8);
-  assert.equal(trackEditorBars(project, other), 11);
+  assert.equal(trackEditorBars(project, track), 16);
+  assert.equal(trackEditorBars(project, other), 16);
   assert.equal(songTicks(project), 16 * measure);
   assert.deepEqual(parseProject(JSON.stringify(project)), project);
 });
 
-test('a short section late in the song extends its instrument editor to the section end', () => {
+test('moving an arrangement section does not shorten the full composition editor', () => {
   const { project, track, measure } = fixture();
   track.sections = [{ id: 'later', name: 'Outro', start: 11 * measure, duration: measure / 2 }];
 
   assert.equal(trackContentEnd(track), 11.5 * measure);
-  assert.equal(trackEditorBars(project, track), 12);
+  assert.equal(trackEditorBars(project, track), 16);
   track.sections[0].start = measure;
-  assert.equal(trackEditorBars(project, track), 8);
+  assert.equal(trackEditorBars(project, track), 16);
 });
 
-test('extending and cropping an empty named section changes the effective editor length but not the saved floor', () => {
+test('cropping a section leaves the full composition editor and its saved floor intact', () => {
   const { project, track, measure } = fixture();
   track.sections = [{ id: 'section', name: 'Intro', start: 0, duration: 13 * measure }];
 
-  assert.equal(trackEditorBars(project, track), 13);
+  assert.equal(trackEditorBars(project, track), 16);
   track.sections[0].duration = measure * 5;
-  assert.equal(trackEditorBars(project, track), 8);
+  assert.equal(trackEditorBars(project, track), 16);
   assert.equal(track.editorBars, 8);
 });
 
-test('legacy projects without editorBars stay valid and use a four-bar default or their occupied end', () => {
+test('projects without editorBars span the song and retain a four-bar minimum', () => {
   const project = createProject();
   project.bars = 20;
   const track = project.tracks[0];
 
-  assert.equal(trackEditorBars(project, track), 4);
+  assert.equal(trackEditorBars(project, track), 20);
   assert.equal(parseProject(JSON.stringify(project)).tracks[0].editorBars, undefined);
   project.bars = 2;
   assert.equal(trackEditorBars(project, track), 4);
   project.bars = 20;
   track.notes.push(makeNote(60, 8 * barTicks(project), PPQ));
-  assert.equal(trackEditorBars(project, track), 9);
+  assert.equal(trackEditorBars(project, track), 20);
 });
 
 test('track editor bars are validated on load', () => {
@@ -156,4 +156,33 @@ test('a score can be imported at a marker in independent empty editor space', ()
   assert.equal(placement.project.tracks[0].notes[0].start, marker);
   assert.equal(trackEditorBars(placement.project, placement.project.tracks[0]), 16);
   assert.throws(() => importParts(project, [{ part, instrument: track.instrument }], MAX_PROJECT_BARS * barTicks(project)));
+});
+
+
+test('hidden source notes stay editable while explicit arranged length follows placed windows', () => {
+  const project = createProject();
+  const track = project.tracks[0];
+  const measure = barTicks(project);
+  track.notes = [makeNote(60, 12 * measure, PPQ)];
+  track.sections = [{ id: 'short', name: 'Short', start: 0, sourceStart: 12 * measure, duration: PPQ }];
+  assert.equal(trackContentEnd(track), PPQ);
+  assert.equal(fitArrangement(project), project);
+  assert.equal(trackEditorBars(project, track), 13);
+  track.sections = [];
+  assert.equal(trackContentEnd(track), 0);
+  assert.equal(trackEditorBars(project, track), 13);
+  assert.deepEqual(parseProject(JSON.stringify(project)), project);
+});
+
+test('source-local section automation extends the editor and obeys the project meter limit', () => {
+  const project = createProject();
+  project.timeSignature = [3, 4];
+  const track = project.tracks[0];
+  const measure = barTicks(project);
+  track.sections = [{ id: 'part', name: 'Part', start: 0, sourceStart: 0, duration: PPQ,
+    automation: [{ parameter: 'pan', tick: 7 * measure, value: 30, curve: 'step' }] }];
+  assert.equal(trackEditorBars(project, track), 8);
+  assert.equal(fitArrangement(project), project);
+  track.sections[0].automation[0].tick = MAX_PROJECT_BARS * measure;
+  assert.throws(() => fitArrangement(project), /Source music exceeds/);
 });

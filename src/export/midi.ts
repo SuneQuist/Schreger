@@ -1,6 +1,7 @@
-import { AUTOMATION_PARAMETERS, baseValue, soundControlParameters, controlMessage, ccFromValue, sampledAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS } from '../core/automation';
+import { AUTOMATION_PARAMETERS, baseValue, soundControlParameters, controlMessage, ccFromValue, exportMidiVolume, hasAutomation, DEFAULT_VOLUME_CONTROL, sampledAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS } from '../core/automation';
 import { PPQ, songTicks, ticksForBars, audibleTracks, type Note, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
+import { renderTrackSections } from '../core/arrangement-render';
 
 interface MidiEvent {
   tick: number;
@@ -92,7 +93,7 @@ function instrumentEvents(track: Track, notes: Note[], port: number, channel: nu
   const settings = [
     [0, patch.bankMSB],
     [32, patch.bankLSB],
-    [7, audible ? controller(sound.volume) : 0],
+    [7, audible ? controller(exportMidiVolume(sound, hasAutomation(track, 'volume') ? baseValue(sound, 'volume') : DEFAULT_VOLUME_CONTROL)) : 0],
     [10, ccFromValue('pan', sound.pan)],
     ...soundControlParameters.map(parameter => [AUTOMATION_PARAMETERS[parameter].cc, ccFromValue(parameter, baseValue(sound, parameter))])
   ];
@@ -119,7 +120,7 @@ function instrumentEvents(track: Track, notes: Note[], port: number, channel: nu
       const bend = wheelFromPitch(point.value, bendRange);
       events.push({ tick: point.tick, order: 5, bytes: [0xe0 | channel, bend & 127, bend >> 7] });
     } else {
-      const value = point.parameter === 'volume' && !audible ? 0 : point.value;
+      const value = point.parameter === 'volume' ? audible ? exportMidiVolume(sound, point.value) : 0 : point.value;
       const [status, ...data] = controlMessage(point.parameter, value);
       events.push({ tick: point.tick, order: 5, bytes: [status | channel, ...data] });
     }
@@ -193,10 +194,11 @@ export function exportMidi(project: Project): Uint8Array<ArrayBuffer> {
   const ports: Set<number>[] = [];
   const audibleIds = new Set(audibleTracks(project).map(track => track.id));
 
-  for (const track of project.tracks) {
+  for (const source of project.tracks) {
+    for (const { track } of renderTrackSections(source)) {
     for (const lane of splitOverlaps(track.notes)) {
       const { port, channel } = allocateMidiChannel(ports, track.instrument.isDrum);
-      const events = instrumentEvents(track, lane.notes, port, channel, audibleIds.has(track.id), tempo, end);
+      const events = instrumentEvents(track, lane.notes, port, channel, audibleIds.has(source.id), tempo, end);
       count += events.length;
       if (count > MAX_AUTOMATION_EVENTS)
         throw Error('MIDI export event limit exceeded. Reduce automation density or overlaps.');
@@ -204,6 +206,10 @@ export function exportMidi(project: Project): Uint8Array<ArrayBuffer> {
       tracks.push(trackChunk(events, end));
     }
   }
+
+  }
+  if (tracks.length > 65535)
+    throw Error('MIDI track limit exceeded. Reduce sections or overlaps.');
 
   const header = [77, 84, 104, 100, 0, 0, 0, 6, 0, 1, ...integerBytes(tracks.length, 2), ...integerBytes(PPQ, 2)];
   const file = new Uint8Array(header.length + tracks.reduce((length, track) => length + track.length, 0));

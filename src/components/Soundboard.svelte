@@ -2,7 +2,10 @@
   import { onMount, untrack } from 'svelte';
   import type { AudioEngine } from '../audio/engine';
   import type { OutputMonitor } from '../audio/monitor';
-  import { patchId, type Project, type SoundSettings, type Track } from '../core/project';
+  import { patchId, type ArrangementSection, type Project, type SoundSettings, type Track } from '../core/project';
+  import { formatNumber } from '../ui/numbers';
+  import { PPQ } from '../core/project';
+  import { sectionSourceStart } from '../core/arrangement-render';
   import { attachTransportKeys } from '../ui/transport-keys';
   import SoundPanel from './SoundPanel.svelte';
   import AutomationPanel from './AutomationPanel.svelte';
@@ -10,7 +13,12 @@
   import SoundAnalyzer from './SoundAnalyzer.svelte';
 
   let { name, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
-    notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose }: {
+    notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized }: {
+    sections: ArrangementSection[];
+    sectionId: string | null;
+    onScope: (id: string | null) => void;
+    onInherit: () => void;
+    sectionCustomized: boolean;
     name: string;
     trackId: string;
     track: Track;
@@ -47,7 +55,11 @@
   let monitorStatus = $state('');
   let backdropPress = false;
   let panel = $state<'sound' | 'shaping' | 'automation'>('sound');
+  // Memoize the primitive ID: the parent track object changes for every saved
+  // knob gesture, but the analyzer should keep its existing synthesizer.
+  let monitorTrackId = $derived(trackId);
   let instrumentIdentity = $derived(patchId(track.instrument));
+  let section = $derived(sections.find(item => item.id === sectionId));
   let automated = $derived([...new Set((track.automation ?? []).map(point => point.parameter))]);
 
   onMount(() => {
@@ -66,7 +78,7 @@
     if (!audio)
       return;
 
-    const id = trackId;
+    const id = monitorTrackId;
     const patch = instrumentIdentity;
     const selected = untrack(() => track);
 
@@ -75,7 +87,7 @@
 
     // Sound adjustments update the existing monitor, not its SoundFont.
     try {
-      const connection = audio.openMonitor(selected, status => monitorStatus = status);
+      const connection = audio.openMonitor(selected, status => monitorStatus = status, untrack(() => sectionId ?? undefined));
       monitor = connection;
 
       return () => {
@@ -135,6 +147,23 @@
         <button class="board-close" bind:this={closeButton} aria-label="Close Soundboard" title="Close (Esc)" onclick={() => dialog.close()}>×</button>
       </header>
 
+      <div class="board-scope">
+        <label>Apply to
+          <select aria-label="Soundboard scope" value={sectionId ?? ''} {disabled}
+            onchange={event => onScope(event.currentTarget.value || null)}>
+            <option value="">Instrument defaults</option>
+            {#each sections as item (item.id)}
+              <option value={item.id}>{item.name} · beat {formatNumber(item.start / PPQ + 1)}</option>
+            {/each}
+          </select>
+        </label>
+        {#if section}
+          <small>Section only · source beats {formatNumber(sectionSourceStart(section) / PPQ + 1)}–{formatNumber((sectionSourceStart(section) + section.duration) / PPQ + 1)}</small>
+          <button disabled={disabled || playing || !sectionCustomized} onclick={onInherit}>Use instrument defaults</button>
+        {:else}
+          <small>Used by sections without their own settings.</small>
+        {/if}
+      </div>
       <div class="board-tabs" role="group" aria-label="Soundboard panel">
         <button class:primary={panel === 'sound'} aria-pressed={panel === 'sound'} onclick={() => selectPanel('sound')}>Sound</button>
         <button class:primary={panel === 'shaping'} aria-pressed={panel === 'shaping'} onclick={() => selectPanel('shaping')}>Shaping</button>
@@ -144,16 +173,16 @@
       <div class="board-scroll" bind:this={boardScroll} role="region" aria-label="Soundboard controls and analyzer" tabindex="0">
         <div class="board-panels">
           <div class="board-pane" class:inactive={panel !== 'sound'} inert={panel !== 'sound'}>
-            <SoundPanel {settings} {automated} disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
+            <SoundPanel {settings} {automated} {disabled} {repetitionDisabled} {onPreview} {onChange} />
           </div>
           <div class="board-pane" class:inactive={panel !== 'shaping'} inert={panel !== 'shaping'}>
-            <SoundPanel {settings} {automated} shaping disabled={disabled || playing && Boolean(track.automation?.length)} {repetitionDisabled} {onPreview} {onChange} />
+            <SoundPanel {settings} {automated} shaping {disabled} {repetitionDisabled} {onPreview} {onChange} />
           </div>
           <div class="board-pane" class:inactive={panel !== 'automation'} inert={panel !== 'automation'}>
             <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} />
           </div>
         </div>
-        <small class="board-parameter-note">A marks automated knobs. Automation overrides base settings during playback.</small>
+        <small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>
         <SoundAnalyzer {monitor} status={monitorStatus} />
       </div>
 
@@ -165,7 +194,7 @@
         {:else}
           <button class="primary" disabled={!canEnable} onclick={onEnable}>Enable audio</button>
         {/if}
-        <small>Drag knobs up/down · Shift for fine adjustment · Arrow keys for precise values</small>
+        <small>Drag knobs to hear changes live · Shift for fine adjustment · Double-click a value to reset</small>
       </div>
       {#if notice}<p class="board-notice" role="status">{notice}</p>{/if}
     </div>
@@ -173,6 +202,10 @@
 </dialog>
 
 <style>
+  .board-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 18px; }
+  .board-scope label { display: flex; align-items: center; gap: 8px; }
+  .board-scope select { min-width: 0; max-width: min(330px, 65vw); }
+  .board-scope small { color: #cfcfcf; }
   .soundboard {
     width: min(940px, calc(100vw - 32px));
     height: min(840px, calc(100dvh - 32px));

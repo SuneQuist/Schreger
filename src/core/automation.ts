@@ -38,6 +38,9 @@ export interface AutomationPoint {
 export const MAX_AUTOMATION_POINTS = 20000;
 export const MAX_AUTOMATION_EVENTS = 640000;
 export const PITCH_RANGE = 48;
+// Channel volume starts at MIDI CC 100. The Soundboard fader is a separate
+// gain stage, so an automation lane must not reuse that fader as its base.
+export const DEFAULT_VOLUME_CONTROL = 10000 / 127;
 export const parameters = Object.keys(AUTOMATION_PARAMETERS) as AutomationParameter[];
 
 export function isParameter(value: unknown): value is AutomationParameter {
@@ -67,6 +70,7 @@ export function isSwitchParameter(parameter: AutomationParameter): boolean {
 }
 
 export function baseValue(sound: SoundSettings, parameter: AutomationParameter): number {
+  if (parameter === 'volume') return sound.volumeControlBase ?? DEFAULT_VOLUME_CONTROL;
   if (parameter === 'expression') return 100;
   if (parameter === 'modulation' || parameter === 'pressure') return 0;
   return sound[parameter] ?? 0;
@@ -119,6 +123,19 @@ export function lanePoints(track: Track, parameter: AutomationParameter): Automa
 
 export function hasAutomation(track: Track, parameter: AutomationParameter): boolean {
   return Boolean(track.automation?.some(point => point.parameter === parameter));
+}
+
+// Version 1 gave a volume lane exclusive ownership of the level. Retain its
+// starting value separately, including the origin of a first smooth curve.
+// No synthetic points are needed, even for a project at the point limit.
+export function migrateLegacyVolume(track: Track): Track {
+  if (!hasAutomation(track, 'volume'))
+    return track;
+
+  return {
+    ...track,
+    sound: { ...track.sound, volume: 100, volumeControlBase: track.sound.volume }
+  };
 }
 
 // A monotone S-curve: slow start, faster middle, slow finish. Evaluate
@@ -245,6 +262,15 @@ export function ccFromValue(parameter: AutomationParameter, value: number): numb
   return Math.round(limitValue(parameter, value) * 127 / 100);
 }
 
+// MIDI's conventional CC7 response is squared; the Soundboard's gain is
+// linear. Fold the fader into that controller without applying it again
+// on import. MIDI's 7-bit precision and custom bank modulators can still
+// make a rendered MIDI mix differ slightly from the original audio.
+export function exportMidiVolume(sound: SoundSettings, value = DEFAULT_VOLUME_CONTROL): number {
+  const gain = Math.max(0, Math.min(100, sound.volume)) / 100;
+  return Math.round(ccFromValue('volume', value) * Math.sqrt(gain)) * 100 / 127;
+}
+
 // A channel-pressure event has no controller number and only one data byte.
 // Share this encoding between real-time playback and the MIDI writer.
 export function controlMessage(parameter: Exclude<AutomationParameter, 'pitch'>, value: number): number[] {
@@ -298,8 +324,9 @@ export function sliceAutomation(track: Track, start: number, end: number): Autom
 
 export type ImportedSound = Partial<Omit<SoundSettings, 'repetition'>>;
 
-// A single initial setting belongs to the Sound tab. Keep evolving controls
-// in the Automation tab and preserve their initial value as the base.
+// A single initial setting belongs to the Sound tab, except for volume.
+// Keep imported channel volume in automation with a neutral fader so it
+// is not applied a second time as linear gain.
 export function importedControls(points: readonly AutomationPoint[], defaults: ImportedSound = {}): {
   sound: ImportedSound; automation: AutomationPoint[];
 } {
@@ -307,10 +334,20 @@ export function importedControls(points: readonly AutomationPoint[], defaults: I
   const automation: AutomationPoint[] = [];
   const sorted = sortedPoints(points);
 
+  if (defaults.volume !== undefined && !sorted.some(point => point.parameter === 'volume'))
+    sorted.push({ parameter: 'volume', tick: 0, value: defaults.volume, curve: 'step' });
+
   for (const parameter of parameters) {
     const lane = sorted.filter(point => point.parameter === parameter);
     if (!lane.length)
       continue;
+
+    if (parameter === 'volume') {
+      sound.volume = 100;
+      sound.volumeControlBase = defaults.volumeControlBase ?? defaults.volume ?? DEFAULT_VOLUME_CONTROL;
+      automation.push(...lane);
+      continue;
+    }
 
     if (parameter !== 'expression' && parameter !== 'modulation' && parameter !== 'pressure' && parameter !== 'pitch') {
       if (lane[0].tick === 0) {

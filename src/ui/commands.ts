@@ -26,8 +26,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Panic'], action: 'Silence all audio channels without rewinding', detail: 'Cancels an active WAV export. Find it in View, or Settings → Application → View on mobile.' },
       { keys: ['Ctrl', '←'], action: 'Switch to Arrangement' },
       { keys: ['Ctrl', '→'], action: 'Switch to Instrument' },
-      { keys: ['Ctrl', 'Z'], action: 'Undo the last edit', detail: 'Also works in all Soundboard tabs; pauses playback if necessary.' },
-      { keys: ['Ctrl', 'Shift', 'Z'], action: 'Redo the last undone edit', detail: 'Also works in all Soundboard tabs; pauses playback if necessary.' },
+      { keys: ['Ctrl', 'Z'], action: 'Undo the last edit', detail: 'Soundboard knob edits undo during playback; changes to notes, timing or automation pause playback.' },
+      { keys: ['Ctrl', 'Shift', 'Z'], action: 'Redo the last undone edit', detail: 'Soundboard knob edits redo during playback; changes to notes, timing or automation pause playback.' },
       { keys: ['Loop button'], action: 'Enable or disable looping', detail: 'Desktop only.' },
       { keys: ['View', 'Metronome'], action: 'Enable or disable the audible beat reference', detail: 'Desktop only; not part of the project or exported audio.' }
     ]
@@ -45,19 +45,21 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Double-click empty lane'], action: 'Create a new section' },
       { keys: ['Double-click section'], action: 'Open its instrument editor' },
       { keys: ['Right-click section or lane'], action: 'Open arrangement actions', detail: 'Set the indicator, select all, clear selection or split at the pointer.' },
-      { keys: ['Right-click instrument'], action: 'Duplicate or delete that instrument', detail: 'Works in either workspace; the last instrument cannot be deleted.' },
-      { keys: ['Drag instrument'], action: 'Place or copy a section into its own lane' },
+      { keys: ['Right-click instrument'], action: 'Duplicate, delete or reorder that instrument', detail: 'Works in either workspace; the last instrument cannot be deleted. Move up and Move down are available on desktop.' },
+      { keys: ['Drag instrument handle'], action: 'Reorder instrument tracks', detail: 'Desktop only. Drag the handle in the instrument list; the arrangement lanes follow the same order. Undo restores the previous order.' },
+      { keys: ['Alt', '↑ / ↓'], action: 'Move a focused instrument handle up or down', detail: 'Desktop only. Focus the reorder handle first. Enter on the handle opens track actions.' },
+      { keys: ['Drag instrument'], action: 'Place its source in its own lane', detail: 'Start from the beginning, or continue after the preceding section when source music remains.' },
       { keys: ['Drag section centre'], action: 'Move a section' },
       {
         keys: ['Drag either section edge'],
         action: 'Shorten or extend a section',
-        detail: 'Shortening crops notes; extending adds empty space.'
+        detail: 'Trimming changes only the played source window. Extend it to reveal the original notes again.'
       },
-      { keys: ['Delete / Backspace'], action: 'Delete selected sections and their notes' },
+      { keys: ['Delete / Backspace'], action: 'Remove selected placements', detail: 'The instrument’s source notes remain available in its editor.' },
       {
         keys: ['C'],
         action: 'Split selected sections at the playback marker',
-        detail: 'A split cannot cut through a sustained note.'
+        detail: 'A split can pass through a sustained note. Adjacent sections with unchanged source and settings preserve that note’s attack.'
       },
       { keys: ['Esc'], action: 'Clear section selection' },
       { keys: ['+ Section button'], action: 'Create a section at the marker' },
@@ -78,6 +80,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
         detail: 'Existing notes take priority; very short copies are skipped.'
       },
       { keys: ['Ctrl', 'D'], action: 'Duplicate selected notes' },
+      { keys: ['Actions', 'Octave down / Octave up'], action: 'Move selected notes by one octave', detail: 'Pitched instruments only. All selected notes move together by 12 semitones, retaining timing and velocities. A move outside MIDI pitches 0–127 or into another note is rejected.' },
       {
         keys: ['Delete / Backspace'],
         action: 'Delete selected notes',
@@ -195,9 +198,11 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     commands: [
       { keys: ['Space'], action: 'Play or pause the composition inside the Soundboard' },
       { keys: ['Ctrl', 'Space'], action: 'Stop and rewind' },
-      { keys: ['Drag knob'], action: 'Adjust a sound parameter vertically' },
+      { keys: ['Drag knob'], action: 'Adjust a sound parameter vertically', detail: 'Hear changes during playback for the chosen instrument or section. Automated parameters still follow their lanes; Volume scales its lane.' },
       { keys: ['Shift', 'Drag knob'], action: 'Make a finer sound adjustment' },
       { keys: ['Arrow keys'], action: 'Adjust a focused knob by one step' },
+      { keys: ['Double-click knob value'], action: 'Reset that knob to its standard value' },
+      { keys: ['Enter on knob value'], action: 'Reset the focused value to its standard value' },
       { keys: ['Click backdrop or X'], action: 'Close the Soundboard without stopping playback' },
       { keys: ['Esc'], action: 'Dismiss the Soundboard' }
     ]

@@ -162,13 +162,15 @@ test('repeat expansion restores the written meter at the repeated passage', () =
   assert.deepEqual(score.meterChanges, [{bar:1,timeSignature:[3,4]}, {bar:2,timeSignature:[4,4]}, {bar:3,timeSignature:[3,4]}]);
 });
 
-test('overview and automatic arrangement sections use actual occupied measures', () => {
+test('overview uses occupied measures while arrangement windows end at their actual last notes', () => {
   const project = mixedProject();
   const boundaries = barBoundaries(project, project.bars);
   const passages = occupiedPassages(project.tracks[0].notes, 4 * PPQ, songTicks(project), boundaries);
   assert.deepEqual(passages, [{ start: 0, end: 10 * PPQ }, { start: 12.5 * PPQ, end: 15 * PPQ }]);
   const sections = sectionsForTrack(project.tracks[0], 4 * PPQ, songTicks(project), boundaries);
-  assert.deepEqual(sections.map(section => ({ start: section.start, end: section.start + section.duration })), passages);
+  assert.deepEqual(sections.map(section => ({ start: section.start, end: section.start + section.duration })), [
+    { start: 0, end: 8 * PPQ }, { start: 12.5 * PPQ, end: 13 * PPQ }
+  ]);
 });
 
 test('odd-meter snapping retains the actual bar edge even with quarter-note snap', () => {

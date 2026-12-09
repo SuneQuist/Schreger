@@ -29,6 +29,7 @@
 }
 
 .track {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 3px;
@@ -503,3 +504,29 @@ button.tempo-marker {
   background: var(--primary);
   color: var(--primary-text);
 }
+
+/* Desktop track ordering has its own handle, separate from section placement. */
+.track-reorder {
+  flex: 0 0 18px;
+  min-width: 18px;
+  width: 18px;
+  padding: 3px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  align-self: stretch;
+}
+.track-reorder:active { cursor: grabbing; }
+.track-reorder:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.track.reorder-before::before, .track.reorder-after::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--primary);
+  pointer-events: none;
+}
+.track.reorder-before::before { top: -3px; }
+.track.reorder-after::after { bottom: -3px; }

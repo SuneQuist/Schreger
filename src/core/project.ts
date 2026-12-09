@@ -1,4 +1,4 @@
-import { additionalSoundDefaults, readAutomation, MAX_AUTOMATION_POINTS, type AutomationPoint } from './automation';
+import { additionalSoundDefaults, readAutomation, migrateLegacyVolume, MAX_AUTOMATION_POINTS, type AutomationPoint } from './automation';
 
 export const PPQ = 960;
 export const MAX_PROJECT_BARS = 4096;
@@ -9,7 +9,7 @@ export const MAX_TRACK_SECTIONS = 20000;
 
 // The largest supported meter is 12/2 (24 quarter-note beats per bar).
 export const MAX_PROJECT_TICKS = MAX_PROJECT_BARS * 24 * PPQ;
-export const VERSION = 1;
+export const VERSION = 2;
 
 export type EditorLayout = 'keyboard' | 'tablature' | 'percussion' | 'strings' | 'melodic' | 'mallet';
 
@@ -50,6 +50,8 @@ export interface Repetition {
 
 export interface SoundSettings {
   volume: number;
+  // Initial controller level, independent of the volume fader. Retained by legacy migration.
+  volumeControlBase?: number;
   pan: number;
   reverb: number;
   echo: number;
@@ -66,12 +68,16 @@ export interface SoundSettings {
   repetition: Repetition;
 }
 
-// Sections describe ranges of the shared track notes, not duplicate note data.
+// Sections place a non-destructive window of the shared source notes on the arrangement.
 export interface ArrangementSection {
   id: string;
   name: string;
   start: number;
   duration: number;
+  sourceStart?: number;
+  // Missing overrides inherit the instrument's settings. Automation uses source ticks.
+  sound?: SoundSettings;
+  automation?: AutomationPoint[];
 }
 
 export interface Track {
@@ -114,7 +120,7 @@ export interface MeterChange {
 type MeterMap = { timeSignature: Meter; meterChanges?: readonly MeterChange[] };
 
 export interface Project {
-  version: 1;
+  version: 2;
   name: string;
   bpm: number;
   timeSignature: Meter;
@@ -462,7 +468,7 @@ const readArray = (value: unknown, max: number): unknown[] => {
 export function parseProject(text: string): Project {
   const data = readObject(JSON.parse(text));
 
-  if (data.version !== VERSION)
+  if (data.version !== 1 && data.version !== VERSION)
     throw Error('Unsupported project version');
 
   const meter = readArray(data.timeSignature, 2);
@@ -476,7 +482,7 @@ export function parseProject(text: string): Project {
     throw Error('Invalid time signature');
 
   const project: Project = {
-    version: 1,
+    version: VERSION,
     name: readString(data.name),
     bpm: readNumber(data.bpm, MIN_BPM, MAX_BPM),
     timeSignature: [readNumber(meter[0], 1, 12, true), denominator],
@@ -515,6 +521,7 @@ export function parseProject(text: string): Project {
   }
 
   const end = songTicks(project);
+  const sourceEnd = data.version === 1 ? end : ticksForBars(project, MAX_PROJECT_BARS);
 
   if (data.tempoChanges !== undefined) {
     project.tempoChanges = readArray(data.tempoChanges, MAX_TEMPO_CHANGES).map(rawChange => {
@@ -580,11 +587,43 @@ export function parseProject(text: string): Project {
     return note;
   }
 
+
+  function readSound(raw: unknown): SoundSettings {
+    const sound = readObject(raw);
+    const repetition = readObject(sound.repetition);
+    const result: SoundSettings = {
+      volume: readNumber(sound.volume, 0, 100),
+      pan: readNumber(sound.pan, -100, 100),
+      reverb: readNumber(sound.reverb, 0, 100),
+      echo: readNumber(sound.echo, 0, 100),
+      pitch: readNumber(sound.pitch, -12, 12),
+      tone: readNumber(sound.tone, 0, 100),
+      chorus: readNumber(sound.chorus === undefined ? 0 : sound.chorus, 0, 100),
+      resonance: readNumber(sound.resonance === undefined ? 0 : sound.resonance, -100, 100),
+      attack: readNumber(sound.attack === undefined ? 0 : sound.attack, -100, 100),
+      decay: readNumber(sound.decay === undefined ? 0 : sound.decay, -100, 100),
+      release: readNumber(sound.release === undefined ? 0 : sound.release, -100, 100),
+      glide: readNumber(sound.glide === undefined ? 0 : sound.glide, 0, 100),
+      portamento: readNumber(sound.portamento === undefined ? 0 : sound.portamento, 0, 100),
+      softPedal: readNumber(sound.softPedal === undefined ? 0 : sound.softPedal, 0, 100),
+      repetition: {
+        voices: readNumber(repetition.voices, 1, 16, true),
+        offsetMs: readNumber(repetition.offsetMs, 0, 200),
+        random: readBoolean(repetition.random)
+      }
+    };
+
+    if (![0, 100].includes(result.portamento) || ![0, 100].includes(result.softPedal))
+      throw Error('Invalid sound switch setting.');
+    if (sound.volumeControlBase !== undefined)
+      result.volumeControlBase = readNumber(sound.volumeControlBase, 0, 100);
+    return result;
+  }
+
   project.tracks = readArray(data.tracks, 64).map(raw => {
     const trackData = readObject(raw);
     const instrument = readObject(trackData.instrument);
-    const sound = readObject(trackData.sound);
-    const repetition = readObject(sound.repetition);
+    const trackEnd = data.version === 1 || trackData.sections === undefined ? end : sourceEnd;
 
     const track: Track = {
       id: readId(trackData.id),
@@ -598,35 +637,12 @@ export function parseProject(text: string): Project {
       },
       muted: readBoolean(trackData.muted),
       solo: readBoolean(trackData.solo),
-      sound: {
-        volume: readNumber(sound.volume, 0, 100),
-        pan: readNumber(sound.pan, -100, 100),
-        reverb: readNumber(sound.reverb, 0, 100),
-        echo: readNumber(sound.echo, 0, 100),
-        pitch: readNumber(sound.pitch, -12, 12),
-        tone: readNumber(sound.tone, 0, 100),
-        chorus: readNumber(sound.chorus === undefined ? 0 : sound.chorus, 0, 100),
-        resonance: readNumber(sound.resonance === undefined ? 0 : sound.resonance, -100, 100),
-        attack: readNumber(sound.attack === undefined ? 0 : sound.attack, -100, 100),
-        decay: readNumber(sound.decay === undefined ? 0 : sound.decay, -100, 100),
-        release: readNumber(sound.release === undefined ? 0 : sound.release, -100, 100),
-        glide: readNumber(sound.glide === undefined ? 0 : sound.glide, 0, 100),
-        portamento: readNumber(sound.portamento === undefined ? 0 : sound.portamento, 0, 100),
-        softPedal: readNumber(sound.softPedal === undefined ? 0 : sound.softPedal, 0, 100),
-        repetition: {
-          voices: readNumber(repetition.voices, 1, 16, true),
-          offsetMs: readNumber(repetition.offsetMs, 0, 200),
-          random: readBoolean(repetition.random)
-        }
-      },
+      sound: readSound(trackData.sound),
       notes: []
     };
 
-    if (![0, 100].includes(track.sound.portamento) || ![0, 100].includes(track.sound.softPedal))
-      throw Error('Invalid sound switch setting.');
-
     if (trackData.automation !== undefined) {
-      track.automation = readAutomation(trackData.automation, end);
+      track.automation = readAutomation(trackData.automation, trackEnd);
       automationCount += track.automation.length;
       if (automationCount > MAX_AUTOMATION_POINTS)
         throw Error('Project automation point limit reached.');
@@ -663,18 +679,33 @@ export function parseProject(text: string): Project {
     if (trackData.editorBars !== undefined)
       track.editorBars = readNumber(trackData.editorBars, 1, MAX_PROJECT_BARS, true);
 
-    track.notes = readArray(trackData.notes, 20000).map(rawNote => readNote(rawNote, end));
+    track.notes = readArray(trackData.notes, 20000).map(rawNote => readNote(rawNote, trackEnd));
     if (trackData.sections !== undefined) {
       track.sections = readArray(trackData.sections, MAX_TRACK_SECTIONS).map(rawSection => {
         const section = readObject(rawSection);
         const start = readNumber(section.start, 0, end - 1, true);
 
-        return {
+        const duration = readNumber(section.duration, 1, end - start, true);
+        const sourceStart = data.version === 1 || section.sourceStart === undefined
+          ? start : readNumber(section.sourceStart, 0, sourceEnd - duration, true);
+        if (sourceStart + duration > sourceEnd)
+          throw Error('Section source window exceeds the project limit.');
+        const result: ArrangementSection = {
           id: readString(section.id),
           name: readString(section.name),
           start,
-          duration: readNumber(section.duration, 1, end - start, true)
+          duration,
+          ...(data.version === 1 || section.sourceStart !== undefined ? { sourceStart } : {})
         };
+        if (data.version !== 1 && section.sound !== undefined)
+          result.sound = readSound(section.sound);
+        if (data.version !== 1 && section.automation !== undefined) {
+          result.automation = readAutomation(section.automation, sourceEnd);
+          automationCount += result.automation.length;
+          if (automationCount > MAX_AUTOMATION_POINTS)
+            throw Error('Project automation point limit reached.');
+        }
+        return result;
       }).sort((left, right) => left.start - right.start);
 
       const sections = track.sections;
@@ -690,7 +721,7 @@ export function parseProject(text: string): Project {
       let sectionIndex = 0;
       const orderedNotes = [...track.notes].sort((left, right) => left.start - right.start);
 
-      for (const note of orderedNotes) {
+      for (const note of data.version === 1 ? orderedNotes : []) {
         while (sectionIndex < sections.length &&
           sections[sectionIndex].start + sections[sectionIndex].duration <= note.start)
           sectionIndex++;
@@ -708,7 +739,7 @@ export function parseProject(text: string): Project {
     if (noteCount > 20000)
       throw Error('Project note limit exceeded');
 
-    return track;
+    return data.version === 1 ? migrateLegacyVolume(track) : track;
   });
 
   if (!project.tracks.length)

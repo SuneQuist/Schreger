@@ -1,3 +1,4 @@
+import { renderTrackSections } from './arrangement-render';
 import { baseValue, lanePoints, limitValue, MAX_AUTOMATION_POINTS, parameters, sliceAutomation, sortedPoints, trimTransition, valueAt, type AutomationParameter, type AutomationPoint } from './automation';
 import { audibleTracks, measureAt, meterTicks, ticksForBars, clamp, makeNote, MAX_PROJECT_BARS, PPQ, type Fingering, type Note, type Project, type Track } from './project';
 import { TempoMap } from './tempo';
@@ -90,10 +91,14 @@ export class PerformanceCapture {
   private markerSeconds: number;
   readonly limit: number;
 
-  constructor(project: Project, readonly marker: number, readonly startClock: number) {
+  constructor(project: Project, readonly marker: number, readonly startClock: number, maxDuration = Infinity) {
     this.tempo = new TempoMap(project);
     this.markerSeconds = this.tempo.secondsAt(marker);
-    this.limit = Math.max(0, ticksForBars(project, MAX_PROJECT_BARS) - marker);
+    const available = Math.max(0, ticksForBars(project, MAX_PROJECT_BARS) - marker);
+    const requested = Number.isNaN(maxDuration) ? available : Math.floor(maxDuration);
+    // A placed source passage can have less writable space than its position
+    // in the arrangement. Bound notes and controllers before the UI polls.
+    this.limit = Math.max(0, Math.min(available, requested));
   }
 
   tickAt(clock: number): number {
@@ -216,7 +221,7 @@ export function backingProject(project: Project, listening: Project | undefined,
 export function accompaniedReview(project: Project, listening: Project, track: Track, take: Take, marker: number): Project {
   const result = reviewProject(project, track, take, marker);
   const end = marker + take.duration;
-  const backing = audibleTracks(listening).map(item => ({
+  const backing = audibleTracks(listening).flatMap(source => renderTrackSections(source)).map(({ track: item }) => ({
     ...item, muted: false, solo: false, sections: undefined, editorBars: undefined,
     automation: sliceAutomation(item, marker, end),
     notes: item.notes.flatMap(note => {

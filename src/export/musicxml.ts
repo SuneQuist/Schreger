@@ -1,8 +1,9 @@
-import { sampledAutomation } from '../core/automation';
+import { baseValue, DEFAULT_VOLUME_CONTROL, exportMidiVolume, hasAutomation, sampledAutomation } from '../core/automation';
 import { PPQ, barTicks, barBoundaries, meterForBar, type Note, type Project, type Track } from '../core/project';
 import { buildScore, DURATIONS, type ScoreSegment } from '../core/notation/measure';
 import { clefFor, drumSpelling, KEY_SIGNATURES, spellPitch } from '../core/notation/pitch';
 import { TempoMap } from '../core/tempo';
+import { arrangedNotes, renderTrackSections } from '../core/arrangement-render';
 
 function escapeXml(value: string): string {
   return value.replace(/[&<>"']/g, character => ({
@@ -35,7 +36,8 @@ function partDefinition(track: Track, partId: string, index: number): string {
   const patch = track.instrument;
   const instruments: string[] = [];
   const midi: string[] = [];
-  const sound = `<volume>${track.sound.volume}</volume><pan>${track.sound.pan * .9}</pan>`;
+  const volume = exportMidiVolume(track.sound, hasAutomation(track, 'volume') ? baseValue(track.sound, 'volume') : DEFAULT_VOLUME_CONTROL);
+  const sound = `<volume>${volume}</volume><pan>${track.sound.pan * .9}</pan>`;
 
   if (patch.isDrum) {
     const keys = [...new Set(track.notes.map(note => note.key))];
@@ -112,14 +114,27 @@ export function exportMusicXml(project: Project): string {
   const parts: string[] = [];
   const definitions: string[] = [];
 
-  project.tracks.forEach((track, index) => {
+  project.tracks.forEach((source, index) => {
+    const track = { ...source, notes: arrangedNotes(source) };
     const partId = `P${index + 1}`;
     const score = buildScore(track.notes, measureTicks, project.bars, boundaries);
     const measures: string[] = [];
 
     definitions.push(partDefinition(track, partId, index));
 
-    const controls = sampledAutomation({ ...track, automation: track.automation?.filter(point => point.parameter === 'volume' || point.parameter === 'pan') }, tempo, boundaries.at(-1) ?? 0);
+    const runs = renderTrackSections(source, false);
+    const controls = runs.flatMap(run => {
+      const effective = run.track;
+      const points = sampledAutomation({ ...effective, automation: effective.automation?.filter(point => point.parameter === 'volume' || point.parameter === 'pan') }, tempo, boundaries.at(-1) ?? 0);
+      // Each placed section restores its own mixer values at its first tick.
+      const initial = [
+        { parameter: 'volume' as const, tick: run.start, value: exportMidiVolume(effective.sound, hasAutomation(effective, 'volume') ? baseValue(effective.sound, 'volume') : DEFAULT_VOLUME_CONTROL), curve: 'step' as const },
+        { parameter: 'pan' as const, tick: run.start, value: effective.sound.pan, curve: 'step' as const }
+      ];
+      return [...initial, ...points.filter(point => point.tick >= run.start && point.tick < run.end).map(point => ({
+        ...point, value: point.parameter === 'volume' ? exportMidiVolume(effective.sound, point.value) : point.value
+      }))];
+    }).sort((left, right) => left.tick - right.tick);
     let controlIndex = 0;
     const instrumentIds = track.instrument.isDrum
       ? [...new Set(track.notes.map(note => drumId(partId, note.key)))]

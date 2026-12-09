@@ -248,7 +248,7 @@ test('visible selected grips take priority over a neighbouring body', () => {
   assert.equal(findNoteHit([selected, neighbour], 210), null);
 });
 
-test('edited notes remain valid through section reconciliation and project serialization', () => {
+test('edited source notes remain valid while an explicitly trimmed placement keeps its length', () => {
   const project = createProject();
   const track = project.tracks[0];
   const selected = makeNote(60, 0, PPQ);
@@ -265,7 +265,7 @@ test('edited notes remain valid through section reconciliation and project seria
 
   assert.equal(restored.tracks[0].notes.length, 1);
   assert.equal(restored.tracks[0].notes[0].duration, 2 * PPQ);
-  assert.equal(restored.tracks[0].sections[0].duration, 2 * PPQ);
+  assert.equal(restored.tracks[0].sections[0].duration, PPQ);
   assert.ok(buildPlan(restored).events.length > 0);
 });
 

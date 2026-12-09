@@ -1,0 +1,54 @@
+import { sectionsForTrack } from '../core/arrangement';
+import { sectionSound, sectionSourceStart } from '../core/arrangement-render';
+import { barBoundaries, barTicks, songTicks, type Project } from '../core/project';
+
+// Projects contain JSON values. Ignore absent versus undefined properties,
+// while keeping array order and every defined structural value significant.
+function equalValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) || Array.isArray(right))
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+      left.every((value, index) => equalValue(value, right[index]));
+
+  const first = left as Record<string, unknown>;
+  const second = right as Record<string, unknown>;
+  const keys = Object.keys(first).filter(key => first[key] !== undefined);
+  return keys.length === Object.keys(second).filter(key => second[key] !== undefined).length &&
+    keys.every(key => Object.hasOwn(second, key) && equalValue(first[key], second[key]));
+}
+
+/** Sound-only history can keep the current transport and held notes running. */
+export function canApplySoundHistory(previous: Project, next: Project): boolean {
+  const { tracks: previousTracks, masterVolume: _previousMaster, ...previousStructure } = previous;
+  const { tracks: nextTracks, masterVolume: _nextMaster, ...nextStructure } = next;
+  if (!equalValue(previousStructure, nextStructure) || previousTracks.length !== nextTracks.length) return false;
+
+  const measure = barTicks(previous);
+  const total = songTicks(previous);
+  const boundaries = barBoundaries(previous, previous.bars);
+
+  return previousTracks.every((previousTrack, index) => {
+    const nextTrack = nextTracks[index];
+    const { sound: previousSound, sections: _previousSections, ...previousTrackStructure } = previousTrack;
+    const { sound: nextSound, sections: _nextSections, ...nextTrackStructure } = nextTrack;
+    if (!equalValue(previousTrackStructure, nextTrackStructure) ||
+      !equalValue(previousSound.repetition, nextSound.repetition)) return false;
+
+    // The first section sound edit materializes the existing implicit windows.
+    // Their generated IDs and placement stay the same, so this is still a
+    // sound edit rather than an arrangement edit.
+    const before = sectionsForTrack(previousTrack, measure, total, boundaries);
+    const after = sectionsForTrack(nextTrack, measure, total, boundaries);
+    if (before.length !== after.length) return false;
+
+    return before.every((previousSection, sectionIndex) => {
+      const nextSection = after[sectionIndex];
+      const { sound: _previousSound, sourceStart: _previousSource, ...previousSectionStructure } = previousSection;
+      const { sound: _nextSound, sourceStart: _nextSource, ...nextSectionStructure } = nextSection;
+      return equalValue(previousSectionStructure, nextSectionStructure) &&
+        sectionSourceStart(previousSection) === sectionSourceStart(nextSection) &&
+        equalValue(sectionSound(previousTrack, previousSection).repetition, sectionSound(nextTrack, nextSection).repetition);
+    });
+  });
+}

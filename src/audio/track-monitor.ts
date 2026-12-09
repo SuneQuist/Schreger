@@ -1,11 +1,13 @@
 import type { SoundSettings, Track } from '../core/project';
 import type { Event, Lane, PlaybackPlan } from './plan';
+import type { LiveSoundState } from './live-sound';
 import { positionAtElapsed, windowEvents, WindowCursor, type PlaybackWindow } from './transport';
 
 export interface MonitorPlaybackSource {
   plan: PlaybackPlan;
   window: PlaybackWindow;
   start: number;
+  liveSound?: LiveSoundState;
 }
 
 // The monitor has a separate synthesizer so shared effects and channel output
@@ -25,6 +27,8 @@ interface MonitorPlayback {
   lanes: Lane[];
   cursor: WindowCursor<Event>;
   start: number;
+  window: PlaybackWindow;
+  appliedSound: SoundSettings[];
   lastSent: number;
 }
 
@@ -33,7 +37,7 @@ export function isolateTrack(plan: PlaybackPlan, trackId: string): PlaybackPlan 
   const mapping = new Map<number, number>();
 
   plan.lanes.forEach((lane, index) => {
-    if (lane.track.id !== trackId)
+    if ((lane.sourceTrackId ?? lane.track.id) !== trackId)
       return;
 
     mapping.set(index, lanes.length);
@@ -67,6 +71,7 @@ export class TrackMonitor {
   private source: MonitorPlaybackSource | undefined;
   private previewTrack: Track | undefined;
   private sound: SoundSettings | undefined;
+  private sectionId: string | undefined;
   private generation = 0;
   private closed = false;
   private queue = Promise.resolve();
@@ -77,8 +82,9 @@ export class TrackMonitor {
     private onError: (error: unknown) => void
   ) { }
 
-  private withSound(track: Track, preview = false): Track {
-    if (!this.sound)
+  private withSound(track: Track, preview = false, lane?: Lane): Track {
+    const targeted = this.sectionId ? lane?.sectionIds?.includes(this.sectionId) : !lane?.soundOverride;
+    if (!this.sound || !preview && !targeted)
       return track;
 
     const sound = preview
@@ -88,17 +94,28 @@ export class TrackMonitor {
     return { ...track, sound };
   }
 
-  setSound(sound: SoundSettings) {
+  setSound(sound: SoundSettings, sectionId?: string) {
     this.sound = sound;
+    this.sectionId = sectionId;
 
-    const playback = this.playback;
-
-    playback?.lanes.forEach((lane, index) => {
-      this.driver.applySound(playback.channels[index], this.withSound(lane.track), lane.voice);
-    });
+    this.refreshSound();
 
     if (this.previewTrack)
       this.driver.applySound(0, this.withSound(this.previewTrack, true), 0, true);
+  }
+
+  refreshSound(): void {
+    const playback = this.playback;
+    if (!playback || this.closed)
+      return;
+    const position = positionAtElapsed(playback.window, this.driver.now() - playback.start);
+    playback.lanes.forEach((lane, index) => {
+      const track = this.source?.liveSound?.trackAt(lane, position) ?? this.withSound(lane.track, false, lane);
+      if (playback.appliedSound[index] === track.sound)
+        return;
+      this.driver.applySound(playback.channels[index], track, lane.voice);
+      playback.appliedSound[index] = track.sound;
+    });
   }
 
   follow(source: MonitorPlaybackSource | undefined): Promise<void> {
@@ -149,8 +166,11 @@ export class TrackMonitor {
           return;
         }
 
+        const appliedSound: SoundSettings[] = [];
         plan.lanes.forEach((lane, index) => {
-          this.driver.configure(channels[index], this.withSound(lane.track), lane.voice);
+          const track = source.liveSound?.trackAt(lane, window.start) ?? this.withSound(lane.track, false, lane);
+          this.driver.configure(channels[index], track, lane.voice);
+          appliedSound.push(track.sound);
         });
 
         this.playback = {
@@ -158,6 +178,8 @@ export class TrackMonitor {
           lanes: plan.lanes,
           cursor: new WindowCursor(first, repeated, window),
           start,
+          window,
+          appliedSound,
           lastSent: start
         };
 
@@ -183,6 +205,7 @@ export class TrackMonitor {
 
     try {
       const now = this.driver.now();
+      this.refreshSound();
       let next = playback.cursor.peek();
 
       while (next && playback.start + next.time <= horizon) {

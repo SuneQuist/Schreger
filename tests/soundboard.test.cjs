@@ -360,7 +360,9 @@ test('Soundboard history controls are shared across tabs and own modal transport
   assert.match(board, /onToggle: onPlay/);
   assert.match(board, /onReset: onStop/);
   assert.ok(board.indexOf('class="board-history"') < board.indexOf('class="board-panels"'));
-  assert.match(app, /function soundboardHistory\([^]*?if \(playing\)\s+pause\(\);[^]*?engine\?\.setTrackSound\(selected\.id, selected\.sound\)/);
+  assert.match(app, /function soundboardHistory\([^]*?canApplySoundHistory\(project, next\)[^]*?if \(playing && !live\)\s+pause\(\);/);
+  assert.match(app, /function soundboardHistory\([^]*?moveHistory\(direction, live\)[^]*?engine\?\.syncTrackSound\(track\)/);
+  assert.match(app, /function previewSound\([^]*?engine\?\.setTrackSound\(selected\.id, sound, soundSection\?\.id\)/);
   assert.match(knob, /if \(previous\.value !== previous\.original\)\s*\{\s*onChange\(previous\.value\)/);
 });
 

@@ -2,8 +2,64 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
+const typescript = require('typescript');
 const root = path.resolve(__dirname, '..');
 const read = file => readFileSync(path.join(root, file), 'utf8');
+
+function appHandler(name) {
+  const app = read('src/App.svelte');
+  const script = app.slice(app.indexOf('<script lang="ts">') + '<script lang="ts">'.length, app.indexOf('</script>'));
+  const source = typescript.createSourceFile('App.ts', script, typescript.ScriptTarget.Latest, true);
+  const declaration = source.statements.find(statement =>
+    typescript.isFunctionDeclaration(statement) && statement.name?.text === name);
+  assert.ok(declaration, `App handler ${name} exists`);
+  return typescript.transpileModule(declaration.getText(source), {
+    compilerOptions: { target: typescript.ScriptTarget.ES2022, module: typescript.ModuleKind.CommonJS }
+  }).outputText;
+}
+
+test('mobile section actions survive the opening click and still dismiss on outside clicks', async () => {
+  class Target {
+    constructor(insideMenu = false) { this.insideMenu = insideMenu; }
+    closest() { return this.insideMenu ? this : null; }
+  }
+  const handlers = new Function('Element', `
+    let workspaceView = 'editor';
+    let arrangementActionsOpen = false;
+    let settingsClosed = 0;
+    const menu = {
+      get open() { return arrangementActionsOpen; },
+      set open(value) { arrangementActionsOpen = value; }
+    };
+    const document = { querySelectorAll: () => arrangementActionsOpen ? [menu] : [] };
+    const tick = () => Promise.resolve();
+    const closeMobileSettings = () => settingsClosed++;
+    const switchWorkspace = value => workspaceView = value;
+    ${appHandler('showArrangementActions')}
+    ${appHandler('closeMenus')}
+    return { showArrangementActions, closeMenus,
+      state: () => ({ workspaceView, arrangementActionsOpen, settingsClosed }) };
+  `)(Target);
+
+  const opener = {
+    target: new Target(), stopped: false,
+    stopPropagation() { this.stopped = true; }
+  };
+  const opening = handlers.showArrangementActions(opener);
+  assert.equal(opener.stopped, true, 'Opening click must be stopped before the awaited mount');
+  await opening;
+  if (!opener.stopped)
+    handlers.closeMenus(opener);
+  assert.deepEqual(handlers.state(), { workspaceView: 'arrangement', arrangementActionsOpen: true, settingsClosed: 1 });
+
+  handlers.closeMenus({ target: new Target(true) });
+  assert.equal(handlers.state().arrangementActionsOpen, true, 'Clicks inside the actions stay open');
+  handlers.closeMenus({ target: new Target() });
+  assert.equal(handlers.state().arrangementActionsOpen, false, 'An unrelated outside click still dismisses');
+
+  const app = read('src/App.svelte');
+  assert.equal(app.match(/showArrangementActions\(event\)/g)?.length, 2, 'Both mobile openers forward their event');
+});
 
 test('touch mode is wired into both editors and arrangement instead of forking note data', () => {
   const app = read('src/App.svelte');
@@ -75,8 +131,15 @@ test('compact playback cannot enable loops or click tracks through the ruler', (
 test('rewind seeks to the beginning and the custom mobile button opens theory', () => {
   const app = read('src/App.svelte');
   const mobile = app.slice(app.indexOf('<div class="mobile-header">'), app.indexOf('{#if exporting}'));
+  const rewind = app.slice(app.indexOf('  function rewind()'), app.indexOf('  async function showArrangementActions('));
+  const seek = app.slice(app.indexOf('  function seek(tick:'), app.indexOf('  function seekSource(tick:'));
 
-  assert.match(app, /function rewind\(\)[^]*?rewindVersion\+\+;\s*seek\(0\);/);
+  assert.match(rewind, /if \(transportLocked\)\s+return;/);
+  assert.match(rewind, /views\.rewind\(\);\s*rewindVersion\+\+;\s*sourceCursorTick = 0;\s*preferredSourceSectionId = null;\s*seek\(0\);/);
+  assert.match(seek, /positionTick = clamp\(Math\.round\(tick\), 0, totalTicks\);/);
+  assert.match(seek, /sourceSeekPending = false;\s*captureSourceCursor\(\);/);
+  assert.ok(app.includes('onSeek={seek} onLoop={setLoopRegion}'));
+  assert.equal(app.match(/onSeek=\{seekSource\}/g)?.length, 2);
   assert.ok(mobile.includes('onclick={rewind}'));
   assert.ok(mobile.includes('onclick={() => void toggleMobilePlayback()}'));
   assert.ok(mobile.includes('aria-label="Music theory"'));

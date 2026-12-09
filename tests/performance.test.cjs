@@ -177,7 +177,7 @@ test('Realistic dialog is wired to one project commit, independent review, and c
   assert.ok(app.includes('onKeep={keepPerformance}'));
   assert.ok(app.includes('!soundboardOpen && !performanceOpen'));
   assert.ok(app.includes('commitPlacement(placement)'));
-  assert.ok(editor.includes('reviewProject(project, track, preparedTake, marker)'));
+  assert.ok(editor.includes('reviewProject(project, track, preparedTake, timelineMarker)'));
   assert.ok(editor.includes('engine.play(playback,'));
   assert.ok(editor.includes('onKeep(preparedTake, marker)'));
   assert.ok(editor.includes('dialog.showModal()'));
