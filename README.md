@@ -4,9 +4,10 @@
 
 [![Open Schreger](https://img.shields.io/badge/Open-Schreger-26738f)](https://schreger.netlify.app/) [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE) [![Status: Public beta](https://img.shields.io/badge/Status-Public%20beta-777777)](https://schreger.netlify.app/)
 
-Schreger is a place to turn musical ideas into compositions. Arrange instruments, write melodies, explore chords, record performances and shape your sound — all from your browser.
-
-The project aims to make music creation approachable without sacrificing the freedom to experiment. It brings together the simplicity of a piano roll, the structure of sheet music and the flexibility of a small music production studio.
+Schreger was made simply because I refused to buy the FL Studio package to save my files.
+I didn't like its interface, and honestly I still do not, even after Ive gotten accustomed to it.
+This is the real reason for Schreger, and also that I wanted something easier to use and something where I could study music.<br/>
+**Enjoy!**
 
 **No ads. No subscriptions. No mandatory accounts. Your music stays yours.**
 
