@@ -249,3 +249,41 @@ export function positionAtElapsed(window: PlaybackWindow, elapsed: number): numb
 
   return window.loopStart + (position - window.end) % (window.end - window.loopStart);
 }
+
+
+// A suspended main thread can leave several notes and controller events in the
+// past. Replaying all of them at the current clock time creates an audible
+// burst and additional worklet load. Chase only the final controller values,
+// note-offs, and notes that are still held at the recovery point. The cursor
+// retains future events and MIDI exports never use this live-only recovery.
+export function catchUpMissedEvents(
+  cursor: WindowCursor<Event>, startTime: number, now: number, tolerance = .075
+): { events: Event[]; skipped: number } {
+  const controls = new Map<string, Event>();
+  const offs = new Map<string, Event>();
+  const held = new Map<string, Event>();
+  let skipped = 0;
+  let next = cursor.peek();
+  while (next && startTime + next.time < now - tolerance) {
+    const event = next.item;
+    if (event.control) {
+      controls.set(`${event.lane}:${event.control.parameter}`, event);
+    } else {
+      const identity = `${event.lane}:${event.key}`;
+      if (event.on) {
+        held.set(identity, event);
+      } else {
+        held.delete(identity);
+        offs.set(identity, event);
+      }
+    }
+    skipped++;
+    cursor.advance();
+    next = cursor.peek();
+  }
+  return {
+    // Note-offs first, then current controllers, then still-sounding note-ons.
+    events: [...offs.values(), ...controls.values(), ...held.values()],
+    skipped
+  };
+}

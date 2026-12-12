@@ -9,6 +9,7 @@
   import { findNoteHit, noteGrips, type NoteHit, type NoteTarget } from '../core/note-geometry';
   import { displaySpacing, measureSnap, gridLabelWidth, gridRegion, notesInView, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks, zoomForRange, type EditorTool, type TimelineRange } from '../core/timeline';
   import { browseTimeline, timelineViewport } from '../ui/timeline-viewport';
+  import { isPitchViewport, pitchAtViewportCenter, scrollToCenterPitch } from '../ui/pitch-viewport';
   import type { WorkspaceView } from '../ui/workspace-views';
   import TimelineOverview from '../components/TimelineOverview.svelte';
   import { touchHold, type TouchPoint } from '../ui/touch-gestures';
@@ -25,6 +26,8 @@
     onZoom,
     resetVersion,
     memory,
+    initialPitch,
+    onPitchViewChange = () => {},
     track,
     ghosts = [],
     totalTicks,
@@ -53,6 +56,8 @@
     onZoom: (zoom: number) => void;
     resetVersion: number;
     memory?: WorkspaceView;
+    initialPitch?: number;
+    onPitchViewChange?: (key: number) => void;
     track: Track;
     ghosts?: GhostReference[];
     totalTicks: number;
@@ -305,7 +310,9 @@
       if (remembered)
         return;
 
-      scroll.scrollTop = startAtTop ? 0 : Math.max(0, HEADER_HEIGHT + middleRow * rowHeight - 48);
+      scroll.scrollTop = startAtTop ? 0 : initialPitch === undefined
+        ? Math.max(0, HEADER_HEIGHT + middleRow * rowHeight - 48)
+        : scrollToCenterPitch(rows, initialPitch, scroll.clientHeight, rowHeight, HEADER_HEIGHT);
 
       // Keep the transport marker reachable when switching instrument layouts.
       const markerX = LABEL_WIDTH + (playhead ?? 0) * pixelsPerTick;
@@ -346,6 +353,9 @@
 
   function syncScroll(event: Event & { currentTarget: HTMLDivElement }) {
     scrollLeft = event.currentTarget.scrollLeft;
+    if (isPitchViewport(rows, track.instrument.isDrum))
+      onPitchViewChange(pitchAtViewportCenter(rows, event.currentTarget.scrollTop,
+        event.currentTarget.clientHeight, rowHeight, HEADER_HEIGHT));
   }
 
   const snap = (ticks: number) => measureSnap(ticks, step, boundaries);
@@ -1045,7 +1055,10 @@
     origin: LABEL_WIDTH,
     pinnedLeft: LABEL_WIDTH,
     markerTick: playhead,
-    resetVersion, memory
+    resetVersion, memory,
+    verticalRestoreTop: initialPitch !== undefined && isPitchViewport(rows, track.instrument.isDrum)
+      ? (viewportHeight: number) => scrollToCenterPitch(rows, initialPitch, viewportHeight, rowHeight, HEADER_HEIGHT)
+      : undefined
   }}
   onscroll={syncScroll}
 >

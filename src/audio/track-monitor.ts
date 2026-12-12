@@ -1,7 +1,7 @@
 import type { SoundSettings, Track } from '../core/project';
 import type { Event, Lane, PlaybackPlan } from './plan';
 import type { LiveSoundState } from './live-sound';
-import { positionAtElapsed, windowEvents, WindowCursor, type PlaybackWindow } from './transport';
+import { catchUpMissedEvents, positionAtElapsed, windowEvents, WindowCursor, type PlaybackWindow } from './transport';
 
 export interface MonitorPlaybackSource {
   plan: PlaybackPlan;
@@ -205,8 +205,18 @@ export class TrackMonitor {
 
     try {
       const now = this.driver.now();
-      this.refreshSound();
+      // Engine refreshes isolated channels on sound edits and section
+      // boundaries; doing it again per 30 ms audio pump wastes a second
+      // full lane scan, especially on layered/repeated passages.
       let next = playback.cursor.peek();
+      if (next && now - (playback.start + next.time) > .075) {
+        const caught = catchUpMissedEvents(playback.cursor, playback.start, now);
+        for (const event of caught.events)
+          this.driver.send(playback.channels[event.lane], event, now);
+        if (caught.events.length)
+          playback.lastSent = Math.max(playback.lastSent, now);
+        next = playback.cursor.peek();
+      }
 
       while (next && playback.start + next.time <= horizon) {
         const time = Math.max(now, playback.start + next.time);

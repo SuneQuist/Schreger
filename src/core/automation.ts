@@ -226,9 +226,17 @@ export function sampledAutomation(track: Track, tempo: TempoMap, end: number): A
       if (point.curve !== 'step' && point.tick > previous.tick && point.value !== previous.value) {
         const duration = tempo.secondsAt(point.tick) - tempo.secondsAt(previous.tick);
         const count = Math.min(256, point.tick - previous.tick, Math.max(1, Math.ceil(duration * 30)));
+        let lastMidiValue = parameter === 'pitch'
+          ? wheelFromPitch(previous.value)
+          : ccFromValue(parameter, previous.value);
         for (let index = 1; index < count; index++) {
           const tick = previous.tick + Math.round((point.tick - previous.tick) * index / count);
-          result.push({ parameter, tick, value: transitionValue(previous.value, point, (tick - previous.tick) / (point.tick - previous.tick)), curve: 'step' });
+          const value = transitionValue(previous.value, point, (tick - previous.tick) / (point.tick - previous.tick));
+          const midiValue = parameter === 'pitch' ? wheelFromPitch(value) : ccFromValue(parameter, value);
+          if (midiValue === lastMidiValue)
+            continue;
+          result.push({ parameter, tick, value, curve: 'step' });
+          lastMidiValue = midiValue;
         }
       }
 

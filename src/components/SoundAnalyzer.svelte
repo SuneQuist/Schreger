@@ -151,8 +151,9 @@
       if (!context)
         return;
 
-      // Avoid unnecessary 60–120 Hz canvas work on mobile devices.
-      if (time - lastDraw >= 1000 / 30) {
+      // Audio synthesis takes priority over decorative analysis, particularly
+      // while a second isolated SoundFont worklet is providing this display.
+      if (!document.hidden && time - lastDraw >= 1000 / 20) {
         lastDraw = time;
         const width = Math.max(1, surface.clientWidth);
         const height = Math.max(1, surface.clientHeight);
@@ -166,15 +167,18 @@
         }
 
         context.setTransform(ratio, 0, 0, ratio, 0, 0);
-        analyser?.getFloatFrequencyData(bins);
-        analyser?.getFloatTimeDomainData(samples);
+        const updateReadout = time - lastReadout >= 150;
+        if (display === 'spectrum' || updateReadout)
+          analyser?.getFloatFrequencyData(bins);
+        if (display === 'waveform' || updateReadout)
+          analyser?.getFloatTimeDomainData(samples);
 
         if (display === 'spectrum')
           drawSpectrum(context, width, height, bins, sampleRate, fftSize);
         else
           drawWaveform(context, width, height, samples, sampleRate);
 
-        if (time - lastReadout >= 150) {
+        if (updateReadout) {
           lastReadout = time;
           const rms = rmsDecibels(samples);
 

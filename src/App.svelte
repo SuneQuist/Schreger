@@ -234,6 +234,9 @@
   let performanceOpen = $state(false);
   // Playing-keyboard octave belongs to the session, not the instrument dialog.
   let performanceOctave = $state(4);
+  // Shared piano-roll pitch remains stable across instrument and patch changes;
+  // horizontal timeline positions remain individually remembered per track.
+  let lastPianoRollPitch = $state<number | undefined>(undefined);
   let performanceMarker = $state(0);
   let performanceArrangementMarker = $state<number | null>(0);
   let fileDragActive = $state(false);
@@ -1202,13 +1205,14 @@
     if (!playing || !engine)
       return;
 
-    if (shouldRefreshPlayhead(lastFrameRefresh, timestamp)) {
+    if (!document.hidden && shouldRefreshPlayhead(lastFrameRefresh, timestamp)) {
       lastFrameRefresh = timestamp;
       const current = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
-      if (current !== positionTick) {
+      if (current !== positionTick)
         positionTick = current;
-        captureSourceCursor();
-      }
+      // Do not chase the source cursor thirty times per second. The editor
+      // playhead already derives from the arrangement position; the saved
+      // source cursor only needs updating on pause, seek and completion.
     }
     frame = requestAnimationFrame(frameUpdate);
   }
@@ -2464,7 +2468,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.11">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.12">Schreger</div>
 
       <input
         class="project-name"
@@ -2565,7 +2569,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.11">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.12">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2887,6 +2891,8 @@
               zoom={gridZoom}
               onZoom={zoomEditor}
               resetVersion={rewindVersion} memory={gridView}
+              initialPitch={lastPianoRollPitch}
+              onPitchViewChange={key => lastPianoRollPitch = key}
               track={selected}
               {ghosts}
               totalTicks={gridTicks}

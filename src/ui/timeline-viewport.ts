@@ -19,6 +19,9 @@ export interface ViewportOptions {
   panEnabled?: boolean;
   followEnabled?: boolean;
   memory?: WorkspaceView;
+  // When entering a different piano roll, keep the current *pitch register*
+  // even when that track has an older remembered horizontal/vertical position.
+  verticalRestoreTop?: (viewportHeight: number) => number;
 }
 
 interface ZoomAnchor {
@@ -38,6 +41,8 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
   let lastScrollLeft = node.scrollLeft;
   let lastScrollTop = node.scrollTop;
   let restore = initial.memory?.position;
+  if (restore && initial.verticalRestoreTop)
+    restore = { ...restore, top: initial.verticalRestoreTop(node.clientHeight) };
   let reveal = !restore;
   let rewind = false;
   let pan: { pointer: number; x: number; y: number; left: number; top: number } | null = null;

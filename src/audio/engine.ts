@@ -2,6 +2,7 @@ import { AUTOMATION_PARAMETERS, PITCH_RANGE, baseValue, soundControlParameters, 
 import { abortable } from './abort';
 import { WorkletSynthesizer } from 'spessasynth_lib';
 import { ChannelPool } from './channels';
+import { soundBoundaryDue } from './scheduler';
 import { heldVoice, type PerformanceVoice } from './performance';
 import { masterGain, trackGain } from './gain';
 import { monitorOutput, type OutputMonitor } from './monitor';
@@ -10,7 +11,7 @@ import { LiveSoundState } from './live-sound';
 import { acquireBankChannels, releaseBankChannels, type BankLease } from './leases';
 import {
   buildClicks, countInClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
-  WindowCursor, type Click, type PlaybackWindow, type TransportOptions
+  catchUpMissedEvents, WindowCursor, type Click, type PlaybackWindow, type TransportOptions
 } from './transport';
 import { buildPlan, voiceSettings, channelPitch, type Event, type PlaybackPlan } from './plan';
 import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type SoundSettings } from '../core/project';
@@ -60,6 +61,9 @@ interface Session {
   lastSent: number;
   timer: number;
   soundTimer?: number;
+  // Audio-clock deadline of the next section change; ordinary pumps can skip
+  // expensive per-lane sound resolution until this point is actually reached.
+  soundBoundaryAt?: number;
   onEnd: () => void;
 }
 
@@ -529,7 +533,9 @@ export class AudioEngine {
     if (this.session !== session)
       return;
     clearTimeout(session.soundTimer);
-    const delay = session.liveSound.nextBoundaryDelay(session.window, this.context.currentTime - session.start);
+    const now = this.context.currentTime;
+    const delay = session.liveSound.nextBoundaryDelay(session.window, now - session.start);
+    session.soundBoundaryAt = delay === undefined ? undefined : now + delay;
     if (delay === undefined)
       return;
     // Channel gain and direct drum tuning do not accept future timestamps in
@@ -748,7 +754,13 @@ export class AudioEngine {
       return;
 
     const now = this.context.currentTime;
-    this.refreshLiveSound(session);
+    // Sections are refreshed at their scheduled boundaries and on explicit
+    // edits. Rechecking every lane every 30 ms used CPU even on static songs.
+    // Recover if the boundary timer was delayed by a busy main thread.
+    if (soundBoundaryDue(session.soundBoundaryAt, now)) {
+      this.refreshLiveSound(session);
+      this.scheduleSoundBoundary(session);
+    }
     const horizon = now + LOOKAHEAD_SECONDS;
     let next = session.cursor.peek();
 
@@ -765,6 +777,17 @@ export class AudioEngine {
       this.stop(session.keepPerformance);
       session.onEnd();
       return;
+    }
+
+    if (next && now - (session.start + next.time) > .075) {
+      const caught = catchUpMissedEvents(session.cursor, session.start, now);
+      for (const event of caught.events) {
+        const { bank, channel } = session.channels[event.lane];
+        this.sendEvent(bank, channel, event, now);
+      }
+      if (caught.events.length)
+        session.lastSent = Math.max(session.lastSent, now);
+      next = session.cursor.peek();
     }
 
     while (next && session.start + next.time <= horizon) {

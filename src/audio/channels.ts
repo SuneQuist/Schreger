@@ -14,6 +14,7 @@ export class ChannelPool {
   private leased = new Set<number>([0]);
   private blockedUntil = new Map<number, number>();
   private sequence = 0;
+  private peakActive = 0;
 
   constructor(private synth: ChannelBackend) { }
 
@@ -55,9 +56,29 @@ export class ChannelPool {
     });
   }
 
+  private async waitForFence(fence: number, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    // One additional standby channel keeps a rapid restart responsive. If that
+    // is also quarantined, wait for the already scheduled messages to expire
+    // instead of creating a new permanent channel on every Play/Stop cycle.
+    const ms = Math.max(1, Math.min(250, Math.ceil((fence - this.synth.currentTime) * 1000)));
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: unknown) => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        if (error) reject(error);
+        else resolve();
+      };
+      const abort = () => finish(signal?.reason ?? new DOMException('Channel allocation cancelled.', 'AbortError'));
+      const timer = globalThis.setTimeout(() => finish(), ms);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  }
+
   // Called serially by the transport. If allocation fails, roll back all leases.
   async acquire(count: number, signal?: AbortSignal): Promise<number[]> {
     const allocated: number[] = [];
+    const began = Date.now();
 
     try {
       while (allocated.length < count) {
@@ -73,12 +94,25 @@ export class ChannelPool {
         }
 
         if (index < 0) {
-          await this.createChannel(signal);
+          const blocked = [...this.blockedUntil.entries()]
+            .filter(([channel, fence]) => !this.leased.has(channel) && fence > this.synth.currentTime)
+            .map(([, fence]) => fence);
+          const earliest = blocked.length ? Math.min(...blocked) : undefined;
+          const playableChannels = this.synth.midiChannels.length - 1;
+
+          if (earliest !== undefined && playableChannels >= this.peakActive + 1) {
+            if (Date.now() - began > 5000)
+              throw Error('Audio channels are still waiting for the playback clock. Resume audio and try again.');
+            await this.waitForFence(earliest, signal);
+          } else {
+            await this.createChannel(signal);
+          }
 
           continue;
         }
 
         this.leased.add(index);
+        this.peakActive = Math.max(this.peakActive, this.leased.size - 1);
         this.blockedUntil.delete(index);
         allocated.push(index);
       }
