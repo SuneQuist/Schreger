@@ -540,6 +540,7 @@ export function splitSelectedNotes(notes: readonly Note[], selectedIds: Readonly
 export type NoteAdjustment =
   | { kind: 'set-velocity' | 'adjust-velocity'; value: number }
   | { kind: 'transpose'; semitones: -12 | 12 }
+  | { kind: 'close-gaps' }
   | { kind: 'quantize'; step: number }
   | { kind: 'humanize'; timingMs: number; velocity: number; keepChords: boolean };
 
@@ -617,6 +618,66 @@ function transposeOctave(
   return { notes: notes.map(note => replacements.get(note.id) ?? note), changed: moved.length, blocked: 0 };
 }
 
+// A chord is every selected note with exactly the same start tick. Keep
+// that shared onset, and use the latest note-off as the chord's end. This is
+// deliberately tick-based: no quantization or rhythm rounding takes place.
+function onsetGroups(notes: readonly Note[]): { start: number; end: number; notes: Note[] }[] {
+  const groups = new Map<number, Note[]>();
+  for (const note of notes) {
+    const group = groups.get(note.start) ?? [];
+    group.push(note);
+    groups.set(note.start, group);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([start, members]) => ({ start, end: Math.max(...members.map(note => note.start + note.duration)), notes: members }));
+}
+
+// The first selected chord stays anchored. Later chords may move backwards
+// to the preceding selected chord's latest note-off, but never forwards.
+export function canCloseNoteGaps(selected: readonly Note[]): boolean {
+  const groups = onsetGroups(selected);
+  if (groups.length < 2) return false;
+  let end = groups[0].end;
+  for (const group of groups.slice(1)) {
+    if (group.start > end) return true;
+    end = Math.max(end, group.end);
+  }
+  return false;
+}
+
+function closeNoteGaps(notes: readonly Note[], ids: ReadonlySet<string>, instrument: Patch): AdjustmentResult {
+  const selected = notes.filter(note => ids.has(note.id));
+  const groups = onsetGroups(selected);
+  if (groups.length < 2)
+    return { notes: [...notes], changed: 0, blocked: 0 };
+
+  const replacements = new Map<string, Note>();
+  let previousEnd = groups[0].end;
+  for (const group of groups.slice(1)) {
+    const start = Math.min(group.start, previousEnd);
+    if (start < group.start)
+      for (const note of group.notes)
+        replacements.set(note.id, { ...note, start });
+    previousEnd = Math.max(previousEnd, start + group.end - group.start);
+  }
+
+  if (!replacements.size)
+    return { notes: [...notes], changed: 0, blocked: 0 };
+
+  // Never overwrite or shorten an unselected note. Check every moved note
+  // against the unaffected notes on its pitch (or instrument string lane).
+  const laneFor = laneResolver(instrument);
+  const occupied = occupiedIntervals(notes.filter(note => !ids.has(note.id)), laneFor);
+  for (const note of replacements.values()) {
+    const available = trimAgainst(note, occupied.get(laneFor(note)) ?? []);
+    if (!available || available.start !== note.start || available.duration !== note.duration)
+      throw Error('Closing gaps would overlap an unselected note. Include it in the selection or move it first.');
+  }
+
+  return { notes: notes.map(note => replacements.get(note.id) ?? note), changed: replacements.size, blocked: 0 };
+}
+
 interface NoteClock {
   secondsAt(tick: number): number;
   tickAt(seconds: number): number;
@@ -654,6 +715,9 @@ export function adjustNotes(
 
   if (adjustment.kind === 'transpose')
     return transposeOctave(notes, ids, instrument, adjustment.semitones);
+
+  if (adjustment.kind === 'close-gaps')
+    return closeNoteGaps(notes, ids, instrument);
 
   function setVelocity(note: Note, value: number) {
     const velocity = clamp(Math.round(value), 1, 127);

@@ -55,6 +55,7 @@
   } = $props();
 
   let page = $state(untrack(() => memory?.page ?? 0));
+  let lastAddedNoteId = $state<string | null>(null);
 
   let clef = $derived(track.instrument.isDrum ? 'percussion' :
     manualClef === 'auto' ? clefFor(track.instrument) : manualClef);
@@ -124,6 +125,7 @@
   }
 
   function selectNote(id: string, additive: boolean) {
+    lastAddedNoteId = null;
     onSelection(additive ? toggleNote(selection, id) : [id]);
 
     const note = track.notes.find(existing => existing.id === id);
@@ -161,6 +163,7 @@
     if (!track.instrument.isDrum)
       note.notation = { spelling };
 
+    lastAddedNoteId = note.id;
     onSelection([note.id]);
 
     onChange([...track.notes, note]);
@@ -344,7 +347,7 @@
               <div class="paper-measure" style:width={`${entry.width}px`}>
                 <ScoreMeasure zoom={entry.scale * 100} engraving={entry.engraving} measure={entry.measure} lastMeasure={entry.measure.index === bars - 1}
                   {clef} {signature} meter={meterForBar({ timeSignature: meter, meterChanges }, entry.measure.index)} showMeter={meterChanges.some(change => change.bar === entry.measure.index)} {selection} {playhead} {disabled} {seekDisabled} {tool}
-                  {onSeek} onSelect={selectNote} onAdd={addNote} onMove={moveNote} onDelete={deleteNote} onKeydown={keydown} onContext={noteContext} />
+                  {onSeek} onSelect={selectNote} onClearSelection={() => onSelection([])} allowBlankAdd={selection.length === 1 && selection[0] === lastAddedNoteId} onAdd={addNote} onMove={moveNote} onDelete={deleteNote} onKeydown={keydown} onContext={noteContext} />
               </div>
             {/each}
           </div>

@@ -40,8 +40,11 @@ interface MonitorTarget {
   close(): void;
 }
 
-const LOOKAHEAD_SECONDS = .12;
-const SCHEDULER_INTERVAL_MS = 25;
+// Queue worklet events ahead of the audio clock so short main-thread stalls
+// (layout, GC, scrolling) do not turn note scheduling into audible jitter.
+// This does not delay sound controls, which are applied live.
+const LOOKAHEAD_SECONDS = .22;
+const SCHEDULER_INTERVAL_MS = 30;
 
 interface Session {
   channels: ChannelLease[];

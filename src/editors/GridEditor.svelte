@@ -158,6 +158,9 @@
   }
 
   let drafts = $state.raw<Note[]>([]);
+  // Allow consecutive one-click note entry after creating a note. Selecting
+  // an existing note switches the next blank click to deselection instead.
+  let lastCreatedNoteId: string | null = null;
   let gesture = $state.raw<NoteGesture | null>(null);
   let hovered = $state.raw<NoteHit | null>(null);
 
@@ -171,6 +174,7 @@
     first: Point;
     last: Point;
     initialSelection: string[];
+    keepSelectionOnEmpty?: boolean;
     hitId?: string;
   }
 
@@ -479,8 +483,13 @@
     const existing = region === 'notes' ? hitBody(x, y) : undefined;
 
     if (existing) {
-      deleteNote(existing.id);
-      return;
+      // Preserve direct right-click deletion for unselected notes. On a
+      // multi-selection, offer the group commands rather than deleting one
+      // note before the musician can choose Close gaps.
+      if (!selection.includes(existing.id) || selection.length < 2) {
+        deleteNote(existing.id);
+        return;
+      }
     }
 
     onContext({ clientX: event.clientX, clientY: event.clientY,
@@ -570,6 +579,16 @@
     event.preventDefault();
     grid.focus({ preventScroll: true });
 
+    // A blank left-click clears an existing selection rather than creating a
+    // throwaway note. The next click in the same position can add normally.
+    if (!existing && selection.length && !additive && tool === 'edit' &&
+      !(selection.length === 1 && selection[0] === lastCreatedNoteId)) {
+      event.preventDefault();
+      grid.focus({ preventScroll: true });
+      onSelection([]);
+      return;
+    }
+
     if (additive) {
       const first = boxPoint({ x, y });
 
@@ -578,6 +597,7 @@
         first,
         last: first,
         initialSelection: [...selection],
+        keepSelectionOnEmpty: event.shiftKey,
         hitId: existing?.id
       };
 
@@ -592,6 +612,7 @@
     grid.setPointerCapture(event.pointerId);
 
     if (existing) {
+      lastCreatedNoteId = null;
       const members = selection.includes(existing.id)
         ? track.notes.filter(note => selection.includes(note.id))
         : [existing];
@@ -765,6 +786,8 @@
         onSelection(boxSelection(completed));
       else if (completed.hitId)
         onSelection(toggleNote(completed.initialSelection, completed.hitId));
+      else if (!completed.keepSelectionOnEmpty)
+        onSelection([]);
 
       return;
     }
@@ -783,10 +806,13 @@
     if (disabled || !edited.length)
       return;
 
-    if (created)
+    if (created) {
+      lastCreatedNoteId = edited[0]?.id ?? null;
       onChange([...track.notes, ...edited]);
-    else
+    } else {
+      lastCreatedNoteId = null;
       onEditSelection(edited);
+    }
   }
 
   function cancel(event?: PointerEvent) {

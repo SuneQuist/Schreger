@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { PPQ, type Note, type Patch } from '../core/project';
-  import { canSplitNote, canTransposeOctave, type NoteAdjustment } from '../core/composition';
+  import { canSplitNote, canTransposeOctave, canCloseNoteGaps, type NoteAdjustment } from '../core/composition';
 
   let { notes, instrument, marker, canPaste, onCopy, onCut, onPaste, onDuplicate, onSplit,
     onDelete, onClear, onAll, defaultStep, onAdjust, onClose }: {
@@ -37,6 +37,7 @@
   let splittable = $derived(notes.some(note => canSplitNote(note, Math.round(marker))));
   let octaveDown = $derived(canTransposeOctave(notes, instrument, -12));
   let octaveUp = $derived(canTransposeOctave(notes, instrument, 12));
+  let hasGaps = $derived(canCloseNoteGaps(notes));
 
   onMount(() => {
     velocity = notes[0]?.velocity ?? 100;
@@ -91,6 +92,11 @@
         title={instrument.isDrum ? 'Percussion pitches select different drum sounds' : 'Move every selected note down 12 semitones'}>Octave down</button>
       <button disabled={!octaveUp} onclick={() => moveOctave(12)}
         title={instrument.isDrum ? 'Percussion pitches select different drum sounds' : 'Move every selected note up 12 semitones'}>Octave up</button>
+      <button disabled={!hasGaps} title="Keep the first selected chord in place and move later chords backwards until they touch. Preserves note lengths and chord voicing." onclick={() => {
+        editError = '';
+        if (onAdjust({ kind: 'close-gaps' })) dialog.close();
+        else editError = 'Could not close the gaps. Check that the selected chords can move without overlapping other notes.';
+      }}>Close gaps</button>
       {#if splittable}<button onclick={() => run(onSplit)}>Split at marker</button>{/if}
       <button class="note-delete" onclick={() => run(onDelete)}>Delete</button>
       <button onclick={() => run(onClear)}>Clear selection</button>

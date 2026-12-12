@@ -105,7 +105,7 @@ test('context menus fit the viewport and touch events retain long-press behavior
   assert.equal(isTouchContext({}), false);
 });
 
-test('desktop right-click deletes only the clicked note; empty space opens a minimal menu', () => {
+test('desktop right-click deletes unselected notes and opens Close gaps for selected chords', () => {
   const read = file => readFileSync(path.join(root, file), 'utf8');
   const grid = read('src/editors/GridEditor.svelte');
   const score = read('src/editors/score/ScoreMeasure.svelte');
@@ -114,11 +114,11 @@ test('desktop right-click deletes only the clicked note; empty space opens a min
     assert.ok(source.includes('oncontextmenu={desktopContext}'));
     assert.match(source, /function desktopContext[^]*?isTouchContext\(event\) \|\| disabled/);
   }
-  assert.match(grid, /if \(existing\) \{\s*deleteNote\(existing.id\);\s*return;/);
+  assert.match(grid, /if \(existing\) \{[^]*?selection\.includes\(existing.id\) \|\| selection\.length < 2\) \{\s*deleteNote\(existing.id\);\s*return;/);
   assert.match(grid, /function deleteNote\(id: string\)[^]*?track.notes.filter\(note => note.id !== id\)/);
   assert.match(score, /if \(hit\) \{\s*onDelete\(hit.id\);\s*return;/);
   const menu = app.slice(app.indexOf('function noteContextActions('), app.indexOf('function splitNotes('));
-  assert.deepEqual([...menu.matchAll(/label: '([^']+)'/g)].map(match => match[1]), ['Set indicator here', 'Select all', 'Clear selection']);
+  assert.deepEqual([...menu.matchAll(/label: '([^']+)'/g)].map(match => match[1]), ['Close gaps (backward)', 'Set indicator here', 'Select all', 'Clear selection']);
   assert.ok(app.includes('onClose={closeNoteActions}'));
 });
 

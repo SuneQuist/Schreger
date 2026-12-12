@@ -3,8 +3,10 @@
   import { noteName, rowsFor } from '../core/instruments';
   import type { Track } from '../core/project';
 
-  let { track, disabled, velocity, active, onPress, onRelease, onReleaseAll }: {
+  let { track, octave = 4, onOctaveChange = () => {}, disabled, velocity, active, onPress, onRelease, onReleaseAll }: {
     track: Track;
+    octave?: number;
+    onOctaveChange?: (octave: number) => void;
     disabled: boolean;
     velocity: number;
     active: readonly string[];
@@ -13,7 +15,6 @@
     onReleaseAll: () => void;
   } = $props();
 
-  let octave = $state(4);
   let fretPage = $state(0);
   let drumPage = $state(0);
   let family = $derived(performanceKind(track));
@@ -104,7 +105,7 @@
 
   function changeOctave(delta: number) {
     releaseAll();
-    octave = Math.max(0, Math.min(7, octave + delta));
+    onOctaveChange(Math.max(0, Math.min(7, octave + delta)));
   }
 
   function codeLabel(code?: string): string {

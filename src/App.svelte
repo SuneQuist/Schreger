@@ -71,6 +71,7 @@
   import InstrumentLibrary from './components/InstrumentLibrary.svelte';
   import {
     adjustNotes,
+    canCloseNoteGaps,
     capturePattern,
     duplicateNotes,
     pasteAtMarker,
@@ -104,6 +105,7 @@
   import { attachFileDrop } from './ui/file-drop';
   import { WorkspaceViews } from './ui/workspace-views';
   import { attachTransportKeys } from './ui/transport-keys';
+  import { shouldRefreshPlayhead } from './ui/playback-refresh';
   import { COMPACT_WORKSPACE_QUERY, TABLET_SIDEBAR_QUERY } from './ui/adaptive-layout';
   import { selectScoreFile } from './import/score-file';
   import type { ScorePlacement } from './core/import/placement';
@@ -230,6 +232,8 @@
   let trackContext = $state.raw<{ trackId: string; point: ContextPoint } | null>(null);
   let soundboardOpen = $state(false);
   let performanceOpen = $state(false);
+  // Playing-keyboard octave belongs to the session, not the instrument dialog.
+  let performanceOctave = $state(4);
   let performanceMarker = $state(0);
   let performanceArrangementMarker = $state<number | null>(0);
   let fileDragActive = $state(false);
@@ -279,6 +283,7 @@
 
   let elapsed = $derived(tempo.secondsAt(positionTick));
   let frame = 0;
+  let lastFrameRefresh = -Infinity;
   let destroyed = false;
   let fileInput: HTMLInputElement;
 
@@ -686,6 +691,7 @@
   // Capture the clicked tick before closing the menu clears noteContext.
   function noteContextActions(at: number): ContextAction[] {
     return [
+      ...(selection.length > 1 ? [{ label: 'Close gaps (backward)', disabled: !canCloseNoteGaps(selectedNotes), run: () => { adjustSelection({ kind: 'close-gaps' }); } }] : []),
       { label: 'Set indicator here', disabled: transportLocked, run: () => seekSource(at) },
       { label: 'Select all', shortcut: 'Ctrl+A', disabled: !selected.notes.length, run: selectAll },
       { label: 'Clear selection', disabled: !selectedNotes.length, run: () => setSelection([]) }
@@ -1189,16 +1195,26 @@
     }
   }
 
-  function frameUpdate() {
+  // The audio engine schedules against AudioContext.currentTime independently.
+  // Avoid invalidating the entire Svelte studio on every 60/120 Hz display
+  // frame: dense grids and arrangements can otherwise starve the audio timer.
+  function frameUpdate(timestamp: number) {
     if (!playing || !engine)
       return;
 
-    positionTick = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
-    captureSourceCursor();
+    if (shouldRefreshPlayhead(lastFrameRefresh, timestamp)) {
+      lastFrameRefresh = timestamp;
+      const current = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
+      if (current !== positionTick) {
+        positionTick = current;
+        captureSourceCursor();
+      }
+    }
     frame = requestAnimationFrame(frameUpdate);
   }
 
   function finish() {
+    lastFrameRefresh = -Infinity;
     playing = false;
     starting = false;
 
@@ -1249,7 +1265,7 @@
         sourceSeekPending = false;
         playing = true;
 
-        frameUpdate();
+        frameUpdate(performance.now());
       }
     } catch (cause) {
       error = message(cause);
@@ -2448,7 +2464,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.10">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.11">Schreger</div>
 
       <input
         class="project-name"
@@ -2549,7 +2565,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.10">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.11">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3141,7 +3157,7 @@
 
 
 {#if performanceOpen}
-  <PerformanceEditor {project} track={selected} marker={performanceMarker} arrangementMarker={performanceArrangementMarker}
+  <PerformanceEditor {project} track={selected} octave={performanceOctave} onOctaveChange={value => performanceOctave = value} marker={performanceMarker} arrangementMarker={performanceArrangementMarker}
     engine={ready ? engine : undefined} canEnable={!transportLocked && !catalogLoading}
     {listeningMode} {ghostIds} notice={error || storageError} onEnable={initialize} onKeep={keepPerformance}
     onClose={() => performanceOpen = false} />

@@ -8,10 +8,11 @@
   import { isTouchContext, type TimelineContext } from '../../ui/context-menu';
   import { renderMeasure, tickAtX, xAtTick, type ScoreGeometry, type NoteHit } from './renderer';
 
-  let { zoom = 100, tool = 'edit', measure, lastMeasure, clef, signature, meter, showMeter = false, engraving, selection, playhead, disabled, seekDisabled,
-    onSeek, onSelect, onAdd, onMove, onDelete, onKeydown, onContext }: {
+  let { zoom = 100, tool = 'edit', allowBlankAdd = false, measure, lastMeasure, clef, signature, meter, showMeter = false, engraving, selection, playhead, disabled, seekDisabled,
+    onSeek, onSelect, onClearSelection, onAdd, onMove, onDelete, onKeydown, onContext }: {
     zoom?: number;
     tool?: EditorTool;
+    allowBlankAdd?: boolean;
     measure: ScoreMeasure;
     lastMeasure: boolean;
     clef: Clef;
@@ -25,6 +26,7 @@
     seekDisabled: boolean;
     onSeek: (tick: number) => void;
     onSelect: (id: string, additive: boolean) => void;
+    onClearSelection: () => void;
     onAdd: (start: number, step: number) => void;
     onMove: (id: string, steps: number) => void;
     onDelete: (id: string) => void;
@@ -255,7 +257,16 @@
     if (event.shiftKey || tool === 'select') {
       if (hit)
         commitOrDefer(event, () => { if (!disabled) onSelect(hit.id, true); });
+      else if (!event.shiftKey && selection.length)
+        commitOrDefer(event, () => { if (!disabled) onClearSelection(); });
 
+      return;
+    }
+
+    // A blank click clears a prior note selection before inserting music,
+    // matching the simplified grid. Use the next click to add at this spot.
+    if (!hit && selection.length && !allowBlankAdd && tool === 'edit') {
+      commitOrDefer(event, () => { if (!disabled) onClearSelection(); });
       return;
     }
 

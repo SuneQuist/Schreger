@@ -98,15 +98,17 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Ctrl', 'Enter'], action: 'Seek to the keyboard cursor' },
       { keys: ['Ctrl', 'Left-click'], action: 'Seek without placing a note' },
       { keys: ['Shift', 'Left-click note'], action: 'Toggle a note in the selection' },
-      { keys: ['Right-click note'], action: 'Delete the clicked note', detail: 'Other selected notes are not deleted.' },
-      { keys: ['Right-click empty grid or staff'], action: 'Open navigation and selection actions', detail: 'Set the indicator, select all or clear selection.' }
+      { keys: ['Right-click unselected note'], action: 'Delete the clicked note', detail: 'An unselected note is deleted immediately; other selected notes are preserved.' },
+      { keys: ['Right-click a note in a multi-selection'], action: 'Open group note actions', detail: 'Choose Close gaps (backward) to move later simultaneous-onset groups next to the preceding group without changing note durations. Collisions with unselected notes block the move.' },
+      { keys: ['Actions', 'Close gaps'], action: 'Remove gaps between selected chords', detail: 'Works with mouse or touch. The first onset stays fixed; later selected chords slide back to the preceding selected chord end.' },
+      { keys: ['Right-click empty grid or staff'], action: 'Open navigation and selection actions', detail: 'Set the indicator, select all, clear selection or—when multiple notes are selected—close their gaps.' }
     ]
   },
   {
     title: 'Simplified editor',
     context: 'Piano roll, percussion, tablature, strings, melodic and mallet layouts.',
     commands: [
-      { keys: ['Left-click empty grid'], action: 'Place a note' },
+      { keys: ['Left-click empty grid'], action: 'Clear selection or place a note', detail: 'A blank click after selecting existing notes clears the selection; drawing consecutive new notes still takes one click each.' },
       { keys: ['Left-click note'], action: 'Select or preview a note' },
       { keys: ['Click pitch or row label'], action: 'Preview its sound' },
       { keys: ['Click grid ruler'], action: 'Set the playback marker' },
@@ -125,7 +127,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     title: 'Scoresheet',
     context: 'A4 score editor for the selected instrument.',
     commands: [
-      { keys: ['Left-click empty staff'], action: 'Place a note' },
+      { keys: ['Left-click empty staff'], action: 'Clear selection or insert a score note', detail: 'A blank click after selecting existing notes clears the selection; adding consecutive new notes still takes one click each.' },
       { keys: ['Left-click note'], action: 'Select a note' },
       {
         keys: ['Drag note vertically'],

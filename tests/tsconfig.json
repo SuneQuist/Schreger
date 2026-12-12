@@ -58,6 +58,7 @@
     "../src/core/note-geometry.ts",
     "../src/ui/commands.ts",
     "../src/ui/transport-keys.ts",
+    "../src/ui/playback-refresh.ts",
     "../src/audio/gain.ts",
     "../src/audio/live-sound.ts",
     "../src/ui/sound-history.ts",

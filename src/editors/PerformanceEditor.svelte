@@ -13,9 +13,11 @@
   import { PerformanceCapture, accompaniedReview, backingProject, overdubTake, performanceKind, quantizeTake, reviewProject, type PlayedPitch, type Take } from '../core/performance';
   import InstrumentSurface from './InstrumentSurface.svelte';
 
-  let { project, track, marker, arrangementMarker, engine, canEnable, notice, listeningMode, ghostIds, onEnable, onKeep, onClose }: {
+  let { project, track, octave = 4, onOctaveChange = () => {}, marker, arrangementMarker, engine, canEnable, notice, listeningMode, ghostIds, onEnable, onKeep, onClose }: {
     project: Project;
     track: Track;
+    octave?: number;
+    onOctaveChange?: (octave: number) => void;
     marker: number;
     arrangementMarker: number | null;
     engine?: AudioEngine;
@@ -445,7 +447,7 @@
   {#if !hasArrangementPosition}
     <p class="take-status">This source position is not placed in the arrangement.</p>
   {/if}
-  <InstrumentSurface {track} disabled={!ready} {velocity} {active} onPress={press} onRelease={release} onReleaseAll={releaseAll} />
+  <InstrumentSurface {track} {octave} {onOctaveChange} disabled={!ready} {velocity} {active} onPress={press} onRelease={release} onReleaseAll={releaseAll} />
 
   {#if recordBusy}
     <p class="take-status" role="status">{arming ? 'Preparing recording…' : countdown > 0 ? 'Count-in · recording starts after the last beat.' : 'Recording notes · finish when you are ready.'}</p>
