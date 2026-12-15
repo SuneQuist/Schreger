@@ -127,6 +127,9 @@ function instrumentEvents(track: Track, notes: Note[], port: number, channel: nu
   }
 
   for (const note of notes) {
+    // In MIDI, Note On with velocity 0 means Note Off. Exporting a silent
+    // editable note as such could stop an audible same-pitch note.
+    if (note.velocity === 0) continue;
     events.push({ tick: note.start, order: 6, bytes: [0x90 | channel, note.key, note.velocity] });
     events.push({ tick: note.start + note.duration, order: 4, bytes: [0x80 | channel, note.key, 0] });
   }
@@ -141,7 +144,8 @@ interface MidiLane {
 
 function splitOverlaps(notes: readonly Note[]): MidiLane[] {
   const lanes: MidiLane[] = [];
-  const sorted = [...notes].sort((left, right) => left.start - right.start);
+  const sorted = notes.filter(note => note.velocity > 0)
+    .sort((left, right) => left.start - right.start);
 
   for (const note of sorted) {
     let lane = lanes.find(candidate => (candidate.keyEnds.get(note.key) ?? 0) <= note.start);

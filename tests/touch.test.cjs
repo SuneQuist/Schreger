@@ -113,17 +113,17 @@ test('mobile settings reuse desktop fields and the actual editor defaults', () =
   assert.ok(score.includes('length = $bindable(PPQ)'));
 });
 
-test('compact playback cannot enable loops or click tracks through the ruler', () => {
+test('compact playback supports toggled loops and ruler selection without adding metronome clicks', () => {
   const app = read('src/App.svelte');
   const arrangement = read('src/components/ArrangementEditor.svelte');
   const ruler = read('src/components/TimelineRuler.svelte');
   const view = read('src/components/ViewSettings.svelte');
 
-  assert.ok(app.includes('loop: !compact && loop'));
-  assert.ok(app.includes('metronome: !compact && metronome'));
-  assert.match(app, /function setLoopRegion\([^]*?if \(compact \|\| transportLocked\)/);
-  assert.ok(arrangement.includes('allowLoop={!compact}'));
+  assert.ok(app.includes('loop,\n        metronome: !compact && metronome'));
+  assert.match(app, /function setLoopRegion\([^]*?if \(transportLocked\)/);
+  assert.ok(arrangement.includes('allowLoop={true}'));
   assert.ok(ruler.includes('if (!allowLoop || Math.abs'));
+  assert.ok(app.includes('class="mobile-icon mobile-loop"'));
   assert.ok(view.includes('Metronome'));
   assert.ok(!app.includes('>Click</button>'));
 });

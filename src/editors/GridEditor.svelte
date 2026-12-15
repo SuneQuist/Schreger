@@ -10,6 +10,7 @@
   import { displaySpacing, measureSnap, gridLabelWidth, gridRegion, notesInView, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks, zoomForRange, type EditorTool, type TimelineRange } from '../core/timeline';
   import { browseTimeline, timelineViewport } from '../ui/timeline-viewport';
   import { isPitchViewport, pitchAtViewportCenter, scrollToCenterPitch } from '../ui/pitch-viewport';
+  import { dragTickDelta, enteredVelocity, selectionVelocity } from '../ui/note-gesture';
   import type { WorkspaceView } from '../ui/workspace-views';
   import TimelineOverview from '../components/TimelineOverview.svelte';
   import { touchHold, type TouchPoint } from '../ui/touch-gestures';
@@ -43,6 +44,9 @@
     onSelection,
     onChange,
     onEditSelection,
+    loop = false,
+    loopRegions = [],
+    onLoop = () => {},
     onPreview,
     onContext
   }: {
@@ -73,6 +77,9 @@
     onSelection: (ids: string[]) => void;
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
+    loop?: boolean;
+    loopRegions?: readonly { start: number; end: number }[];
+    onLoop?: (start: number, end: number) => void;
     onPreview: (key: number, velocity: number) => void;
     onContext: (context?: TimelineContext) => void;
   } = $props();
@@ -160,6 +167,10 @@
     pointer: number;
     pointerTick: number;
     row: number;
+    pointerX: number;
+    pointerY: number;
+    shiftSelecting: boolean;
+    dragged: boolean;
   }
 
   let drafts = $state.raw<Note[]>([]);
@@ -168,6 +179,8 @@
   let lastCreatedNoteId: string | null = null;
   let gesture = $state.raw<NoteGesture | null>(null);
   let hovered = $state.raw<NoteHit | null>(null);
+  let editedVelocity = $derived(selectionVelocity(track.notes, selection));
+  let rulerGesture = $state.raw<{ pointer: number; x: number; first: number; last: number } | null>(null);
 
   interface Point {
     x: number;
@@ -506,6 +519,70 @@
       tick: clamp(snap((x - LABEL_WIDTH) / pixelsPerTick), 0, totalTicks) });
   }
 
+  function rulerTick(event: PointerEvent): number {
+    const { x } = coords(event);
+    return clamp(Math.round((x - LABEL_WIDTH) / pixelsPerTick), 0, totalTicks);
+  }
+
+  function rulerDown(event: PointerEvent) {
+    if (event.button !== 0 || seekDisabled || rulerGesture) return;
+    event.preventDefault();
+    const at = rulerTick(event);
+    rulerGesture = { pointer: event.pointerId, x: event.clientX, first: at, last: at };
+    (event.currentTarget as SVGSVGElement).setPointerCapture(event.pointerId);
+  }
+
+  function rulerMove(event: PointerEvent) {
+    if (rulerGesture?.pointer === event.pointerId)
+      rulerGesture = { ...rulerGesture, last: rulerTick(event) };
+  }
+
+  function rulerUp(event: PointerEvent) {
+    const active = rulerGesture;
+    if (!active || active.pointer !== event.pointerId) return;
+    rulerGesture = null;
+    const element = event.currentTarget as SVGSVGElement;
+    if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId);
+    const end = rulerTick(event);
+    if (Math.abs(event.clientX - active.x) < 5) {
+      onSeek(end);
+      return;
+    }
+    const low = Math.min(active.first, end);
+    const high = Math.max(active.first, end);
+    const beatStart = snapBeat(low, false);
+    const beatEnd = snapBeat(high, true);
+    if (beatEnd > beatStart) onLoop(beatStart, beatEnd);
+  }
+
+  function rulerCancel(event: PointerEvent) {
+    if (rulerGesture?.pointer === event.pointerId) rulerGesture = null;
+  }
+
+  function snapBeat(position: number, upper: boolean): number {
+    const bar = boundaries ? boundaryIndex(boundaries, Math.min(position, totalTicks - 1))
+      : Math.floor(position / measureTicks);
+    const start = boundaries?.[bar] ?? bar * measureTicks;
+    const [_, denominator] = meterForBar({ timeSignature: meter, meterChanges }, bar);
+    const beat = PPQ * 4 / denominator;
+    const raw = (position - start) / beat;
+    const result = start + (upper ? Math.ceil(raw) : Math.floor(raw)) * beat;
+    return clamp(Math.round(result), 0, totalTicks);
+  }
+
+  function changeVelocity(raw: string) {
+    const next = enteredVelocity(raw);
+    if (disabled || next === null) return;
+    if (!selection.length) {
+      velocity = next;
+      return;
+    }
+    const ids = new Set(selection);
+    const edited = track.notes.filter(note => ids.has(note.id) && note.velocity !== next)
+      .map(note => ({ ...note, velocity: next }));
+    if (edited.length) onEditSelection(edited);
+  }
+
   function finishTouchSeek(event: PointerEvent) {
     if (touchSeek?.pointer !== event.pointerId)
       return;
@@ -572,7 +649,7 @@
     keyboardRow = rowIndex;
     keyboardTick = clamp(snap((x - LABEL_WIDTH) / pixelsPerTick), 0, measureSnap(Math.max(0, totalTicks - 1), step, boundaries));
 
-    const target = event.button === 0 && !additive && tool === 'edit' ? hitTarget(x, y, event.pointerType === 'touch' || event.pointerType === 'pen' || coarsePointer) : null;
+    const target = event.button === 0 && tool === 'edit' ? hitTarget(x, y, event.pointerType === 'touch' || event.pointerType === 'pen' || coarsePointer) : null;
     const existing = target
       ? track.notes.find(note => note.id === target.id)
       : hitBody(x, y);
@@ -599,7 +676,10 @@
       return;
     }
 
-    if (additive) {
+    // Shift-click still toggles selection, but Shift-drag directly on a note
+    // is a freehand move/resize. Defer the click decision until pointer-up.
+    const shiftDrag = event.shiftKey && tool === 'edit' && Boolean(existing);
+    if (additive && !shiftDrag) {
       const first = boxPoint({ x, y });
 
       boxGesture = {
@@ -627,7 +707,7 @@
         ? track.notes.filter(note => selection.includes(note.id))
         : [existing];
 
-      if (!selection.includes(existing.id))
+      if (!selection.includes(existing.id) && !shiftDrag)
         onSelection([existing.id]);
 
       const region = target?.region ?? 'move';
@@ -641,7 +721,11 @@
         members,
         pointer: event.pointerId,
         pointerTick: (x - LABEL_WIDTH) / pixelsPerTick,
-        row: rowIndex
+        row: rowIndex,
+        pointerX: x,
+        pointerY: y,
+        shiftSelecting: shiftDrag,
+        dragged: false
       };
 
       onPreview(existing.key, existing.velocity);
@@ -671,7 +755,11 @@
         members: [note],
         pointer: event.pointerId,
         pointerTick: (x - LABEL_WIDTH) / pixelsPerTick,
-        row: rowIndex
+        row: rowIndex,
+        pointerX: x,
+        pointerY: y,
+        shiftSelecting: false,
+        dragged: false
       };
 
       onPreview(note.key, note.velocity);
@@ -710,27 +798,33 @@
     // Do not drag a note into the invisible area behind a pinned label.
     const { x, y } = boxPoint(point);
     const pointerTick = (x - LABEL_WIDTH) / pixelsPerTick;
+    if (activeGesture.shiftSelecting && !activeGesture.dragged) {
+      if (Math.hypot(x - activeGesture.pointerX, y - activeGesture.pointerY) < BOX_DRAG_THRESHOLD)
+        return;
+      gesture = { ...activeGesture, dragged: true };
+    }
 
-    // Snap the displacement rather than the absolute endpoint. Off-grid
-    // imported notes retain their timing when the gesture starts or ends.
-    const delta = Math.round((pointerTick - activeGesture.pointerTick) / step) * step;
+    // Shift bypasses snapping for moving and resizing, including when pressed
+    // partway through a drag. A tick remains an integer, never a float.
+    const delta = dragTickDelta(activeGesture.pointerTick, pointerTick, step, event.shiftKey);
 
     if (activeGesture.mode === 'resize-start' || activeGesture.mode === 'resize-end') {
       const edge = activeGesture.mode === 'resize-start' ? 'start' : 'end';
 
       drafts = resizeSelectedNotes(
-        activeGesture.members, edge, delta, step, totalTicks, track.instrument
+        activeGesture.members, edge, delta, event.shiftKey ? 1 : step, totalTicks, track.instrument
       );
 
       return;
     }
 
     if (activeGesture.mode === 'create') {
-      const target = measureSnap(pointerTick, step, boundaries, true);
+      const activeStep = event.shiftKey ? 1 : step;
+      const target = event.shiftKey ? Math.round(pointerTick) : measureSnap(pointerTick, step, boundaries, true);
       const remaining = totalTicks - note.start;
-      const duration = target <= note.start + step
+      const duration = target <= note.start + activeStep
         ? note.duration
-        : clamp(target - note.start, Math.min(step, remaining), remaining);
+        : clamp(target - note.start, Math.min(activeStep, remaining), remaining);
 
       drafts = [{ ...note, duration }];
 
@@ -808,10 +902,18 @@
     // Pointer-up may arrive at a new position without a final move event.
     move(event);
 
-    const created = gesture.mode === 'create';
+    const completed = gesture;
+    const created = completed.mode === 'create';
     const edited = drafts;
 
     cancel();
+
+    if (completed.shiftSelecting && !completed.dragged) {
+      onSelection(toggleNote(selection, completed.original.id));
+      return;
+    }
+    if (completed.shiftSelecting && !selection.includes(completed.original.id))
+      onSelection([completed.original.id]);
 
     if (disabled || !edited.length)
       return;
@@ -1010,15 +1112,18 @@
   </label>
 
   <label class="note-default">
-    Velocity
+    {selection.length ? `Selected velocity (${selection.length})` : 'New note velocity'}
 
     <input
       type="number"
-      min="1"
+      min="0"
       max="127"
-      value={velocity}
+      placeholder={selection.length && editedVelocity === null ? 'Mixed' : ''}
+      title={selection.length ? 'Change only the selected notes; 0 makes them silent' : 'Velocity for new notes; 0 makes them silent'}
+      aria-label={selection.length ? 'Selected notes velocity' : 'New notes velocity'}
+      value={selection.length ? editedVelocity ?? '' : velocity}
       disabled={disabled}
-      onchange={(event) => velocity = clamp(Math.round(Number(event.currentTarget.value) || 100), 1, 127)}
+      onchange={(event) => changeVelocity(event.currentTarget.value)}
     />
   </label>
 
@@ -1078,15 +1183,34 @@
         width={width - LABEL_WIDTH}
         height={HEADER_HEIGHT}
         viewBox={`${LABEL_WIDTH} 0 ${width - LABEL_WIDTH} ${HEADER_HEIGHT}`}
-        aria-label="Bar ruler. Click to seek."
+        aria-label="Bar ruler. Click to seek; drag to choose a loop region."
         role="application"
-        onpointerdown={down}
-        onpointerup={finishTouchSeek}
-        onpointercancel={cancel}
-        onlostpointercapture={cancel}
+        onpointerdown={rulerDown}
+        onpointermove={rulerMove}
+        onpointerup={rulerUp}
+        onpointercancel={rulerCancel}
+        onlostpointercapture={rulerCancel}
         oncontextmenu={desktopContext}
       >
         <rect x={LABEL_WIDTH} width={width - LABEL_WIDTH} height={HEADER_HEIGHT} fill="var(--grid-header)"></rect>
+
+        <!-- Loop shading belongs exclusively to the bar ruler, not the notes. -->
+        {#if loop}
+          {#each loopRegions as region, index (index)}
+            {@const start = clamp(region.start, 0, totalTicks)}
+            {@const end = clamp(region.end, start, totalTicks)}
+            <rect x={LABEL_WIDTH + start * pixelsPerTick} y="0"
+              width={(end - start) * pixelsPerTick} height={HEADER_HEIGHT}
+              fill="var(--loop-fill)" stroke="var(--loop-border)" stroke-width="1" pointer-events="none"></rect>
+          {/each}
+        {/if}
+
+        {#if rulerGesture && Math.abs(rulerGesture.last - rulerGesture.first) > 1}
+          {@const start = snapBeat(Math.min(rulerGesture.first, rulerGesture.last), false)}
+          {@const end = snapBeat(Math.max(rulerGesture.first, rulerGesture.last), true)}
+          <rect x={LABEL_WIDTH + start * pixelsPerTick} y="0" width={(end - start) * pixelsPerTick}
+            height={HEADER_HEIGHT} fill="var(--loop-fill)" stroke="var(--loop-border)" stroke-width="1" pointer-events="none"></rect>
+        {/if}
 
         {#each barLines as barStart (barStart)}
           <text

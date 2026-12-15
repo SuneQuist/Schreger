@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatNumber, readDisplayedNumber } from './ui/numbers';
   import { canApplySoundHistory } from './ui/sound-history';
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { MAX_AUTOMATION_POINTS, soundControlParameters, baseValue, sortedPoints, type AutomationPoint } from './core/automation';
   import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
   import { DURATIONS } from './core/notation/measure';
@@ -58,7 +58,7 @@
   import { reconcileSections, sectionsForTrack, TRACK_DRAG_TYPE } from './core/arrangement';
   import { renderTrackSections, sectionAutomation, sectionSound, sectionSourceStart } from './core/arrangement-render';
   import { moveTrack, reorderTrack, trackDropIndex, TRACK_REORDER_TYPE } from './core/track-order';
-  import { arrangementToSource, sourceToArrangement } from './core/source-navigation';
+  import { arrangementToSource, sourceToArrangement, sourceLoopRegions, sourceLoopToArrangement } from './core/source-navigation';
   import { barsForDuration, fitArrangement, formatDuration, parseDuration, trackEditorBars } from './core/duration';
   import ZoomControls from './components/ZoomControls.svelte';
   import {
@@ -109,6 +109,8 @@
   import { COMPACT_WORKSPACE_QUERY, TABLET_SIDEBAR_QUERY } from './ui/adaptive-layout';
   import { selectScoreFile } from './import/score-file';
   import type { ScorePlacement } from './core/import/placement';
+  import ToastNotice from './components/ToastNotice.svelte';
+  import { makeNotice, type Notice, type NoticeTone } from './ui/notifications';
 
   // The project owns source notes and non-destructive arrangement placements.
   const initialProject = createProject();
@@ -210,6 +212,7 @@
   let scoreBoundaries = $derived(barBoundaries(project, editorBars));
   let loopEnd = $derived(clamp(requestedLoopEnd ?? totalTicks, 1, totalTicks));
   let loopStart = $derived(clamp(requestedLoopStart, 0, Math.max(0, loopEnd - 1)));
+  let editorLoopRegions = $derived(sourceLoopRegions(selected, loopStart, loopEnd, totalTicks));
 
   let selectionIds = $state.raw<string[]>([]);
   let selectionTrack = $state('');
@@ -222,7 +225,8 @@
 
   let clipboard = $state.raw<Pattern | null>(null);
 
-  let compositionNotice = $state('');
+  let toastNotice = $state.raw<Notice | null>(null);
+  let toastSequence = 0;
   let scoreImportOpen = $state(false);
   let commandReferenceOpen = $state(false);
   let aboutOpen = $state(false);
@@ -290,6 +294,29 @@
   let destroyed = false;
   let fileInput: HTMLInputElement;
 
+  function notify(text: string, tone: NoticeTone = 'hint') {
+    // Never bury a failed autosave or missing library behind ordinary tips.
+    if (untrack(() => toastNotice?.tone) === 'storage' && (tone === 'hint' || tone === 'warning'))
+      return;
+
+    const notice = makeNotice(++toastSequence, text, tone);
+    if (notice) toastNotice = notice;
+  }
+
+  function dismissNotice(id: number) {
+    const notice = toastNotice;
+    if (!notice || notice.id !== id) return;
+
+    toastNotice = null;
+    if (notice.tone === 'error' && error === notice.text) error = '';
+    if (notice.tone === 'storage' && storageError === notice.text) storageError = '';
+
+    // If a second error temporarily obscures an actionable storage warning,
+    // restore it after that error has been read or dismissed.
+    if (notice.tone !== 'storage' && storageError)
+      notify(storageError, 'storage');
+  }
+
 
   function commit(next: Project, allowLive = false) {
     if (transportLocked || (playing && !allowLive))
@@ -332,7 +359,6 @@
       return false;
     }
 
-    compositionNotice = '';
 
     past = [...past.slice(-99), project];
     future = [];
@@ -351,7 +377,6 @@
     if (transportLocked || (playing && !allowLive) || !(direction === 'undo' ? past.length : future.length))
       return;
 
-    compositionNotice = '';
 
     if (direction === 'undo') {
       future = [project, ...future];
@@ -442,7 +467,6 @@
     if (transportLocked || (id === selectedId && selectionTrack === id))
       return;
 
-    compositionNotice = '';
     if (selectedId !== id) {
       arrangementSectionId = null;
       soundSectionId = null;
@@ -548,8 +572,10 @@
   }
 
   function switchWorkspace(view: 'arrangement' | 'editor') {
-    if (view === 'editor' && workspaceView !== view)
+    if (view === 'editor' && workspaceView !== view) {
       captureSourceCursor();
+      notify(`Source notes · edits apply to all placements.${!sourceCursorLocation ? ` ${unplacedSourceNotice}` : ''}`);
+    }
 
     if (view === 'arrangement')
       sourceSeekPending = false;
@@ -721,7 +747,7 @@
       if (result.changed && !changeTrack(selected.id, track => ({ ...track, notes: result.notes })))
         return false;
 
-      compositionNotice = `${result.changed} notes adjusted${result.blocked ? ` · ${result.blocked} timing changes blocked to protect other notes` : ''}`;
+      notify(`${result.changed} notes adjusted${result.blocked ? ` · ${result.blocked} timing changes blocked to protect other notes` : ''}`);
       error = '';
 
       return true;
@@ -770,7 +796,7 @@
     const summary = placementSummary(placement);
 
     if (!placement.inserted.length) {
-      compositionNotice = summary;
+      notify(summary);
 
       return;
     }
@@ -783,7 +809,7 @@
     if (changed) {
       setSelection(placement.inserted.map(note => note.id));
 
-      compositionNotice = summary;
+      notify(summary);
       error = '';
     }
   }
@@ -807,7 +833,7 @@
         setSelection(result.placements.get(selected.id)?.inserted.map(note => note.id) ?? []);
       }
 
-      compositionNotice = `${inserted} notes inserted across ${count} instruments${trimmed ? ` · ${trimmed} shortened` : ''}${skipped ? ` · ${skipped} blocked or too short` : ''}`;
+      notify(`${inserted} notes inserted across ${count} instruments${trimmed ? ` · ${trimmed} shortened` : ''}${skipped ? ` · ${skipped} blocked or too short` : ''}`);
       error = '';
 
       return true;
@@ -1139,27 +1165,42 @@
     try {
       saveLocal(snapshot);
       autosaveStatus = 'saved';
+      // Reading notification state must not make autosave depend on toasts.
+      const previousFailure = untrack(() => storageError);
+      if (previousFailure.startsWith('Autosave failed:')) {
+        if (untrack(() => toastNotice?.tone === 'storage' && toastNotice.text === previousFailure))
+          toastNotice = null;
+        storageError = '';
+      }
     } catch (cause) {
       autosaveStatus = 'failed';
       storageError = `Autosave failed: ${message(cause)}. Download a project file.`;
     }
   });
 
+  // Ordinary errors are short-lived. Storage failures are actionable and
+  // remain available until dismissed, rather than vanishing during recovery.
+  let lastNotifiedError = '';
+  let lastNotifiedStorageError = '';
   $effect(() => {
     const currentError = error;
-    const currentStorageError = currentError ? '' : storageError;
+    const currentStorageError = storageError;
 
-    if (!currentError && !currentStorageError)
-      return;
+    if (currentStorageError && currentStorageError !== lastNotifiedStorageError)
+      notify(currentStorageError, 'storage');
+    else if (currentError && currentError !== lastNotifiedError)
+      notify(currentError, 'error');
 
-    // Only the visible notice expires. A newer error starts a fresh timer.
+    lastNotifiedError = currentError;
+    lastNotifiedStorageError = currentStorageError;
+  });
+
+  $effect(() => {
+    const currentError = error;
+    if (!currentError) return;
     const timer = window.setTimeout(() => {
-      if (currentError)
-        error = '';
-      else
-        storageError = '';
-    }, 4000);
-
+      if (error === currentError) error = '';
+    }, 6500);
     return () => window.clearTimeout(timer);
   });
 
@@ -1243,7 +1284,7 @@
     if (positionTick >= totalTicks)
       positionTick = 0;
 
-    if (!compact && loop && (positionTick < loopStart || positionTick >= loopEnd))
+    if (loop && (positionTick < loopStart || positionTick >= loopEnd))
       positionTick = loopStart;
 
     starting = true;
@@ -1257,7 +1298,7 @@
         captureSourceCursor();
         finish();
       }, {
-        loop: !compact && loop,
+        loop,
         metronome: !compact && metronome,
         startTick: positionTick,
         loopStart,
@@ -1303,7 +1344,6 @@
     captureSourceCursor();
     views.rewind();
     rewindVersion++;
-    compositionNotice = '';
   }
 
   function panic() {
@@ -1330,7 +1370,6 @@
     positionTick = clamp(Math.round(tick), 0, totalTicks);
     sourceSeekPending = false;
     captureSourceCursor();
-    compositionNotice = '';
 
     if (resume)
       void play();
@@ -1351,13 +1390,12 @@
     sourceSeekPending = true;
 
     if (!location) {
-      compositionNotice = `${unplacedSourceNotice} Place this passage to play it, or use the Arrangement transport.`;
+      notify(`${unplacedSourceNotice} Place this passage to play it, or use the Arrangement transport.`, 'warning');
       return false;
     }
 
     positionTick = location.arrangementTick;
     preferredSourceSectionId = location.sectionId;
-    compositionNotice = '';
 
     if (resume)
       void play();
@@ -1366,7 +1404,7 @@
   }
 
   function setLoopRegion(start: number, end: number) {
-    if (compact || transportLocked)
+    if (transportLocked)
       return;
 
     requestedLoopStart = start;
@@ -1374,6 +1412,29 @@
     loop = true;
 
     seek(start);
+  }
+
+  function toggleLoop() {
+    if (transportLocked) return;
+    // The audio engine captures the loop window at play(). Restart its
+    // scheduler from the current musical position to apply the toggle now.
+    const resume = playing;
+    if (resume) pause();
+    loop = !loop;
+    if (resume) void play();
+  }
+
+  function setSourceLoopRegion(start: number, end: number) {
+    if (transportLocked) return;
+    const location = sourceLoopToArrangement(selected, start, end, totalTicks, {
+      preferredSectionId: preferredSourceSectionId, nearTick: positionTick
+    });
+    if (!location) {
+      notify('Loop range must fit inside one placed section. Select the range in Arrangement instead.', 'warning');
+      return;
+    }
+    preferredSourceSectionId = location.sectionId;
+    setLoopRegion(location.start, location.end);
   }
 
   function changeTempo(tick: number, bpm: number | null) {
@@ -1834,7 +1895,7 @@
     const visibleTrack = placement.project.tracks.find(track => track.id === placement.trackIds[0]);
 
     setSelection(visibleTrack?.notes.filter(note => inserted.has(note.id)).map(note => note.id) ?? []);
-    compositionNotice = `Imported ${placement.insertedIds.length} notes · ${placement.trimmed} trimmed · ${placement.skipped} skipped`;
+    notify(`Imported ${placement.insertedIds.length} notes · ${placement.trimmed} trimmed · ${placement.skipped} skipped`);
     error = '';
 
     return true;
@@ -2001,7 +2062,7 @@
     setSelection(placement.inserted.map(note => note.id));
     editorMode = 'simplified';
     seekSource(marker);
-    compositionNotice = placementSummary(placement);
+    notify(placementSummary(placement));
 
     return true;
   }
@@ -2194,6 +2255,13 @@
   onMount(() => {
     if (import.meta.env.PROD)
       return watchOfflineUpdates(update => offlineUpdate = update);
+  });
+
+  $effect(() => {
+    if (offlineUpdate?.updated && !updatedNoticeDismissed) {
+      updatedNoticeDismissed = true;
+      notify('Schreger has been updated.');
+    }
   });
 
   async function applyUpdate() {
@@ -2468,7 +2536,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.12">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.14">Schreger</div>
 
       <input
         class="project-name"
@@ -2540,10 +2608,12 @@
         <button disabled={exporting} onclick={stop} title="Stop and return to start (Ctrl+Space)" aria-label="Stop"><span class="desktop-label">■ Stop</span><span class="compact-label" aria-hidden="true">■</span></button>
       {/if}
 
-      {#if workspaceView === 'arrangement'}
-        <button class="desktop-transport-control" class:engaged={loop} aria-pressed={loop} disabled={busy}
-          onclick={() => loop = !loop} title="Loop the selected region">Loop</button>
-      {/if}
+      <button class="loop-toggle" class:engaged={loop} aria-pressed={loop} disabled={transportLocked}
+        onclick={toggleLoop} title={loop ? 'Disable loop playback' : 'Enable loop playback'}
+        aria-label="Loop playback">
+        <span class="desktop-label">↻ Loop</span>
+        <span class="compact-label" aria-hidden="true">↻</span>
+      </button>
 
       <span class="clock">
         {Math.floor(elapsed / 60).toString().padStart(2, '0')}:{Math.floor(elapsed % 60).toString().padStart(2, '0')}.{Math.floor(elapsed % 1 * 10)}
@@ -2569,7 +2639,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.12">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.14">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2617,6 +2687,11 @@
             </button>
             <button class="mobile-icon mobile-stop" disabled={exporting || loading} aria-label="Stop" title="Stop" onclick={stop}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1" /></svg>
+            </button>
+            <button class="mobile-icon mobile-loop" class:engaged={loop} disabled={transportLocked}
+              aria-label="Loop playback" aria-pressed={loop} title={loop ? 'Disable loop playback' : 'Enable loop playback'}
+              onclick={toggleLoop}>
+              <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M5.5 9A7 7 0 0 1 18 7l2 5M18.5 15A7 7 0 0 1 6 17l-2-5"/></svg>
             </button>
           </div>
           <div class="mobile-button-group segmented-controls mobile-workspace-switch" role="group" aria-label="Workspace view">
@@ -2673,11 +2748,6 @@
       <button class="primary" disabled={busy || !loaded || recoveryBusy || catalogLoading || performanceOpen || (!offlineUpdate?.ready && !offlineUpdate?.reloadRequired)}
         onclick={() => void applyUpdate()}>{applyingUpdate ? 'Updating…' : 'Save and reload'}</button>
     </div>
-  {:else if offlineUpdate?.updated && !updatedNoticeDismissed}
-    <div class="update-notice" role="status">
-      <span>Schreger has been updated.</span>
-      <button onclick={() => updatedNoticeDismissed = true}>Dismiss</button>
-    </div>
   {/if}
 
   {#if exporting}
@@ -2689,21 +2759,11 @@
     </div>
   {/if}
 
-  {#if error || storageError}
-    <div class="notice" role="alert">
-      {error || storageError}
-      <button
-        class="quiet"
-        onclick={() => {
-          error = '';
-          storageError = '';
-        }}
-      >
-        Dismiss
-      </button>
-    </div>
+  {#if toastNotice}
+    {#key toastNotice.id}
+      <ToastNotice notice={toastNotice} onDismiss={dismissNotice} />
+    {/key}
   {/if}
-
 
   <div class="workspace"
     style:--tracks-width={`${preferences.tracksWidth}px`}>
@@ -2870,19 +2930,6 @@
         </div>
         {/if}
 
-        <div class="editor-help">
-          Source notes · edits apply to all placements.
-          {#if !playing && !sourceCursorLocation && !compositionNotice.startsWith(unplacedSourceNotice)}
-            {unplacedSourceNotice}
-          {:else if playing && !playingSource}
-            No section is playing for this instrument.
-          {/if}
-        </div>
-
-        {#if compositionNotice}
-          <div class="editor-help" role="status">{compositionNotice}</div>
-        {/if}
-
         {#if editorMode === 'simplified'}
           {#key gridView}
             <GridEditor
@@ -2905,6 +2952,7 @@
               onSelection={setSelection}
               onChange={changeNotes}
               onEditSelection={changeSelectedNotes}
+              {loop} loopRegions={editorLoopRegions} onLoop={setSourceLoopRegion}
               onPreview={preview}
               onContext={showNoteActions}
             />
@@ -3083,8 +3131,8 @@
           </select>
         </label>
         <label>Default velocity
-          <input type="number" min="1" max="127" value={gridVelocity} disabled={busy}
-            onchange={(event) => gridVelocity = clamp(Math.round(event.currentTarget.valueAsNumber || 100), 1, 127)} />
+          <input type="number" min="0" max="127" value={gridVelocity} disabled={busy}
+            onchange={(event) => { if (Number.isFinite(event.currentTarget.valueAsNumber)) gridVelocity = clamp(Math.round(event.currentTarget.valueAsNumber), 0, 127); }} />
         </label>
         {#if selectedLayout === 'tablature' || selectedLayout === 'strings'}
           <label>{selectedLayout === 'tablature' ? 'Fret' : 'Semitones above open string'}
@@ -3099,8 +3147,8 @@
           </select>
         </label>
         <label>Default velocity
-          <input type="number" min="1" max="127" value={scoreVelocity} disabled={busy}
-            onchange={(event) => scoreVelocity = clamp(Math.round(event.currentTarget.valueAsNumber || 100), 1, 127)} />
+          <input type="number" min="0" max="127" value={scoreVelocity} disabled={busy}
+            onchange={(event) => { if (Number.isFinite(event.currentTarget.valueAsNumber)) scoreVelocity = clamp(Math.round(event.currentTarget.valueAsNumber), 0, 127); }} />
         </label>
         {#if selected.instrument.isDrum}
           <label>Drum

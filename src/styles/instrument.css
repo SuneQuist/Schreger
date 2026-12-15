@@ -140,11 +140,6 @@
   overflow: hidden;
 }
 
-.editor-help {
-  color: var(--muted);
-  font-size: 11px;
-  padding: 3px;
-}
 
 .composition-tools {
   padding: 8px 10px;

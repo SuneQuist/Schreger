@@ -569,7 +569,7 @@
     }}>
     <div class="arrangement-content" bind:this={content} style:width={`${width}px`}>
       <TimelineRuler {project} {boundaries} meterChanges={project.meterChanges} bars={project.bars} {totalTicks} pixelWidth={width} {beatTicks}
-        {position} {loop} {loopStart} {loopEnd} allowLoop={!compact} disabled={seekDisabled || tool === 'pan'} {onSeek} {onLoop} />
+        {position} {loop} {loopStart} {loopEnd} allowLoop={true} disabled={seekDisabled || tool === 'pan'} {onSeek} {onLoop} />
 
       <div class="tempo-lane" aria-label="Tempo markers">
         <button class="tempo-marker" style:left="0%" disabled={disabled}

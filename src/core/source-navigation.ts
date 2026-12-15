@@ -103,3 +103,62 @@ export function sourceToArrangement(
     sectionId: section.id
   };
 }
+
+export interface SourceLoopRegion { start: number; end: number }
+
+// A loop belongs to Arrangement time, but the piano-roll ruler displays
+// source time. Project only the intervals of this instrument that actually
+// play inside the loop; repeated source sections can produce disjoint ranges.
+// This never shades the note grid itself.
+export function sourceLoopRegions(
+  track: Track, loopStart: number, loopEnd: number, arrangementEnd: number
+): SourceLoopRegion[] {
+  const start = Math.max(0, Math.min(loopStart, arrangementEnd));
+  const end = Math.max(start, Math.min(loopEnd, arrangementEnd));
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
+  if (track.sections === undefined) return [{ start, end }];
+
+  const ranges = track.sections.flatMap(section => {
+    const first = Math.max(start, section.start);
+    const last = Math.min(end, section.start + section.duration);
+    if (last <= first) return [];
+    const sourceStart = sectionSourceStart(section);
+    return [{ start: sourceStart + first - section.start, end: sourceStart + last - section.start }];
+  }).sort((left, right) => left.start - right.start || left.end - right.end);
+
+  const merged: SourceLoopRegion[] = [];
+  for (const range of ranges) {
+    const previous = merged.at(-1);
+    if (previous && range.start <= previous.end)
+      previous.end = Math.max(previous.end, range.end);
+    else
+      merged.push({ ...range });
+  }
+  return merged;
+}
+
+// An editor-ruler drag must be representable by one contiguous placed source
+// window. Never accidentally loop unrelated arrangement beats when a source
+// passage is unplaced or occurs across separate sections.
+export function sourceLoopToArrangement(
+  track: Track, first: number, last: number, arrangementEnd: number,
+  options: SourceSeekOptions = {}
+): { start: number; end: number; sectionId: string | null } | null {
+  if (!Number.isFinite(first) || !Number.isFinite(last) || first < 0 || last <= first)
+    return null;
+
+  if (track.sections === undefined)
+    return last <= arrangementEnd ? { start: first, end: last, sectionId: null } : null;
+
+  const candidates = track.sections.filter(section =>
+    first >= sectionSourceStart(section) && last <= sectionSourceStart(section) + section.duration &&
+    section.start + last - sectionSourceStart(section) <= arrangementEnd);
+  if (!candidates.length) return null;
+
+  const preferred = candidates.find(section => section.id === options.preferredSectionId);
+  const current = candidates.find(section => (options.nearTick ?? -1) >= section.start &&
+    (options.nearTick ?? -1) < section.start + section.duration);
+  const section = preferred ?? current ?? candidates[0];
+  const offset = section.start - sectionSourceStart(section);
+  return { start: first + offset, end: last + offset, sectionId: section.id };
+}

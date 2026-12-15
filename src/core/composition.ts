@@ -720,7 +720,7 @@ export function adjustNotes(
     return closeNoteGaps(notes, ids, instrument);
 
   function setVelocity(note: Note, value: number) {
-    const velocity = clamp(Math.round(value), 1, 127);
+    const velocity = clamp(Math.round(value), 0, 127);
 
     if (velocity !== note.velocity)
       replacements.set(note.id, { ...note, velocity });

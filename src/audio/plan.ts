@@ -82,7 +82,8 @@ export function buildPlan(project: Project): PlaybackPlan {
         index: number;
         keyEnd: Map<number, number>;
       }[] = [];
-      const notes = track.notes.map(note => {
+      // A zero-velocity note remains editable, but must never trigger the synth.
+      const notes = track.notes.filter(note => note.velocity > 0).map(note => {
         const spread = voice === 0
           ? 0
           : repetition.random

@@ -420,12 +420,6 @@
   display: inline-flex;
 }
 
-.mobile-studio .editor-help[role=status] {
-  font-size: 12px;
-  max-height: 2.8em;
-  overflow: auto;
-}
-
 /* The settings dialog has one category at a time; ordinary scrolling and
    large type are kept separate from the music viewport's touch gestures. */
 .mobile-settings {
@@ -663,4 +657,9 @@
 
 .compact-arrangement-navigation button {
   min-height: 36px;
+}
+
+/* Do not squeeze nine touch controls into one strip at narrow widths. */
+@media (max-width: 470px) {
+  .mobile-toolbar { flex-wrap: wrap; row-gap: 4px; }
 }

@@ -31,7 +31,7 @@
   let keepChords = $state(true);
   let editMode = $state<'set-velocity' | 'adjust-velocity' | 'quantize' | 'humanize'>('set-velocity');
   let editError = $state('');
-  let valid = $derived(editMode === 'set-velocity' ? Number.isFinite(velocity) && velocity >= 1 && velocity <= 127
+  let valid = $derived(editMode === 'set-velocity' ? Number.isFinite(velocity) && velocity >= 0 && velocity <= 127
     : editMode === 'adjust-velocity' ? Number.isFinite(relative) && relative >= -126 && relative <= 126
       : true);
   let splittable = $derived(notes.some(note => canSplitNote(note, Math.round(marker))));
@@ -118,7 +118,7 @@
         </select>
       </label>
       {#if editMode === 'set-velocity'}
-        <label>Velocity <input type="number" min="1" max="127" bind:value={velocity} /></label>
+        <label>Velocity (0 = silent) <input type="number" min="0" max="127" bind:value={velocity} /></label>
       {:else if editMode === 'adjust-velocity'}
         <label>Change by (MIDI units) <input type="number" min="-126" max="126" bind:value={relative} /></label>
         <small>Preserves relative dynamics except when a value reaches 1 or 127.</small>

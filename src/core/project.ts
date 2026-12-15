@@ -563,7 +563,7 @@ export function parseProject(text: string): Project {
       key: readNumber(noteData.key, 0, 127, true),
       start,
       duration: readNumber(noteData.duration, 1, end - start, true),
-      velocity: readNumber(noteData.velocity, 1, 127, true)
+      velocity: readNumber(noteData.velocity, 0, 127, true)
     };
 
     if (noteData.fingering !== undefined)

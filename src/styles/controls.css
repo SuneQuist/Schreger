@@ -281,6 +281,7 @@ button[aria-pressed="true"].engaged {
 .mobile-header .mobile-workspace-switch > button[aria-pressed="true"],
 .mobile-header .mobile-pan[aria-pressed="true"],
 .desktop-transport-control[aria-pressed="true"],
+.loop-toggle[aria-pressed="true"],
 .listening-modes > button[aria-pressed="true"],
 .ghost-toggle[aria-pressed="true"] {
   background: var(--primary) !important;

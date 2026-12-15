@@ -71,7 +71,9 @@
   font-size: 11px;
 }
 
-.notice {
+
+/* Actionable errors shown inside a modal stay in that modal's reading order. */
+.mobile-settings .notice {
   padding: 8px 14px;
   background: var(--notice-bg);
   color: var(--notice-text);
@@ -273,3 +275,9 @@ button.panel-resize:focus-visible {
 }
 
 .update-notice button { flex: none; }
+
+/* Always reachable in both workspaces and on compact touch layouts. */
+.loop-toggle { white-space: nowrap; }
+@media (max-width: 700px) {
+  .loop-toggle { min-width: 40px; min-height: 40px; font-size: 19px; }
+}

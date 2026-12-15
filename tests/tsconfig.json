@@ -76,6 +76,8 @@
     "../src/ui/workspace-views.ts",
     "../src/core/automation.ts",
     "../src/ui/numbers.ts",
+    "../src/ui/notifications.ts",
+    "../src/ui/note-gesture.ts",
     "../src/ui/context-menu.ts",
     "../src/ui/adaptive-layout.ts"
   ]

@@ -338,7 +338,7 @@ function dynamicVelocity(raw: string | null | undefined): number | undefined {
     return undefined;
 
   const percent = Number(raw);
-  return Number.isFinite(percent) && percent >= 0 ? clamp(Math.round(percent * .9), 1, 127) : undefined;
+  return Number.isFinite(percent) && percent >= 0 ? clamp(Math.round(percent * .9), 0, 127) : undefined;
 }
 
 function markedVelocity(element: Element): number | undefined {

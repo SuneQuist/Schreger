@@ -9,6 +9,7 @@
   } from '../../core/notation/pitch';
   import ScoreMeasure from './ScoreMeasure.svelte';
   import { toggleNote } from '../../core/composition';
+  import { enteredVelocity, selectionVelocity } from '../../ui/note-gesture';
   import { MIN_SCORE_ZOOM, type EditorTool } from '../../core/timeline';
   import {
     fitPaperScale, paginateScore, pageForMeasure, PAPER_WIDTH, PAPER_HEIGHT,
@@ -63,6 +64,7 @@
   let score = $derived(buildScore(track.notes, measureTicks, bars, boundaries));
   let pages = $derived(paginateScore(score.measures, clef, signature));
   let pageCount = $derived(pages.length);
+  let selectedVelocity = $derived(selectionVelocity(track.notes, selection));
   let picked = $derived(selection.length === 1
     ? track.notes.find(note => note.id === selection[0])
     : undefined);
@@ -115,6 +117,15 @@
       scroll.scrollTop = 0;
       scroll.scrollLeft = 0;
     }
+  }
+
+  function changeSelectedVelocity(raw: string) {
+    const next = enteredVelocity(raw);
+    if (disabled || next === null || !selection.length) return;
+    const ids = new Set(selection);
+    const changes = track.notes.filter(note => ids.has(note.id) && note.velocity !== next)
+      .map(note => ({ ...note, velocity: next }));
+    if (changes.length) onEditSelection(changes);
   }
 
   function updateNote(note: Note) {
@@ -238,9 +249,9 @@
   </label>
 
   <label class="score-option">
-    Velocity
-    <input type="number" min="1" max="127" value={velocity} disabled={disabled}
-      onchange={(event) => velocity = clamp(Math.round(Number(event.currentTarget.value) || 100), 1, 127)} />
+    New note velocity
+    <input type="number" min="0" max="127" value={velocity} disabled={disabled}
+      onchange={(event) => { const next = enteredVelocity(event.currentTarget.value); if (next !== null) velocity = next; }} />
   </label>
 
   {#if track.instrument.isDrum}
@@ -291,22 +302,27 @@
   <button aria-label="Next score page" onclick={() => goToPage(page + 1)} disabled={page + 1 >= pageCount}>›</button>
 </div>
 
-{#if picked && !compact}
+{#if selection.length && !compact}
   <div class="editor-tools score-selection">
-    <span>{track.instrument.isDrum ? drums.find(drum => drum.key === picked?.key)?.label : noteName(picked.key)} selected</span>
-    <button disabled={disabled} onclick={() => picked && updateNote({
-      ...picked, duration: Math.min(length, totalTicks - picked.start)
-    })}>Apply length</button>
-    <button disabled={disabled} onclick={() => picked && updateNote({ ...picked, velocity })}>Apply velocity</button>
-
-    {#if !track.instrument.isDrum}
-      <button disabled={disabled} onclick={() => picked && changePitch(picked,
-        spellingAtStep(staffStep(spellPitch(picked, signature)), accidental, signature))}>
-        Apply accidental
-      </button>
+    <span>{picked ? `${track.instrument.isDrum ? drums.find(drum => drum.key === picked.key)?.label : noteName(picked.key)} selected` : `${selection.length} notes selected`}</span>
+    <label>Selected velocity
+      <input type="number" min="0" max="127" disabled={disabled}
+        placeholder={selectedVelocity === null ? 'Mixed' : ''}
+        aria-label="Selected notes velocity" title="Edit only selected notes; 0 makes them silent"
+        value={selectedVelocity ?? ''} onchange={(event) => changeSelectedVelocity(event.currentTarget.value)} />
+    </label>
+    {#if picked}
+      <button disabled={disabled} onclick={() => picked && updateNote({
+        ...picked, duration: Math.min(length, totalTicks - picked.start)
+      })}>Apply length</button>
+      {#if !track.instrument.isDrum}
+        <button disabled={disabled} onclick={() => picked && changePitch(picked,
+          spellingAtStep(staffStep(spellPitch(picked, signature)), accidental, signature))}>
+          Apply accidental
+        </button>
+      {/if}
+      <button disabled={disabled} onclick={() => picked && deleteNote(picked.id)}>Delete note</button>
     {/if}
-
-    <button disabled={disabled} onclick={() => picked && deleteNote(picked.id)}>Delete note</button>
   </div>
 {/if}
 

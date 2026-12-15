@@ -453,8 +453,10 @@ export class AudioEngine {
   private sendEvent(bank: Bank, channel: number, event: Event, time: number) {
     if (event.control)
       this.sendControl(bank, channel, event.control.parameter, event.control.value, time);
-    else if (event.on)
-      bank.synth.noteOn(channel, event.key, event.velocity, { time });
+    else if (event.on) {
+      if (event.velocity > 0)
+        bank.synth.noteOn(channel, event.key, event.velocity, { time });
+    }
     else
       bank.synth.noteOff(channel, event.key, { time });
   }
@@ -600,6 +602,7 @@ export class AudioEngine {
     const bank = this.bankFor(track.instrument);
 
     this.stopPreview();
+    if (velocity <= 0) return;
     this.configure(bank, 0, track, 0, true);
 
     this.previewBank = bank;

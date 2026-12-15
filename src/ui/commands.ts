@@ -28,7 +28,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Ctrl', '→'], action: 'Switch to Instrument' },
       { keys: ['Ctrl', 'Z'], action: 'Undo the last edit', detail: 'Soundboard knob edits undo during playback; changes to notes, timing or automation pause playback.' },
       { keys: ['Ctrl', 'Shift', 'Z'], action: 'Redo the last undone edit', detail: 'Soundboard knob edits redo during playback; changes to notes, timing or automation pause playback.' },
-      { keys: ['Loop button'], action: 'Enable or disable looping', detail: 'Desktop only.' },
+      { keys: ['Loop button'], action: 'Enable or disable looping', detail: 'Works in Arrangement and Instrument on desktop, tablet and phone; the active range is tinted only in the bar ruler.' },
       { keys: ['View', 'Metronome'], action: 'Enable or disable the audible beat reference', detail: 'Desktop only; not part of the project or exported audio.' }
     ]
   },
@@ -38,7 +38,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     commands: [
       { keys: ['Duplicate track button'], action: 'Copy the selected instrument, notes and sound settings', detail: 'The copy is independent and can use another instrument. Available in both workspaces.' },
       { keys: ['Click ruler'], action: 'Seek to the clicked time' },
-      { keys: ['Drag ruler'], action: 'Set a loop region', detail: 'Desktop only; the region snaps to beats.' },
+      { keys: ['Drag ruler'], action: 'Set a loop region', detail: 'Works with mouse or touch; the region snaps to beats.' },
       { keys: ['Ctrl', 'Left-click'], action: 'Set the playback marker without clearing selection' },
       { keys: ['Left-click section'], action: 'Select a section' },
       { keys: ['Shift', 'Left-click section'], action: 'Toggle a section in the selection' },
@@ -98,6 +98,8 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Ctrl', 'Enter'], action: 'Seek to the keyboard cursor' },
       { keys: ['Ctrl', 'Left-click'], action: 'Seek without placing a note' },
       { keys: ['Shift', 'Left-click note'], action: 'Toggle a note in the selection' },
+      { keys: ['Shift', 'Drag note or edge'], action: 'Move or resize notes without grid snapping', detail: 'Keep Shift held while dragging. The resulting position is still rounded to one MIDI tick.' },
+      { keys: ['Velocity'], action: 'Edit only the selected notes, or set the default for new notes', detail: 'Zero is silent; mixed selections show Mixed.' },
       { keys: ['Right-click unselected note'], action: 'Delete the clicked note', detail: 'An unselected note is deleted immediately; other selected notes are preserved.' },
       { keys: ['Right-click a note in a multi-selection'], action: 'Open group note actions', detail: 'Choose Close gaps (backward) to move later simultaneous-onset groups next to the preceding group without changing note durations. Collisions with unselected notes block the move.' },
       { keys: ['Actions', 'Close gaps'], action: 'Remove gaps between selected chords', detail: 'Works with mouse or touch. The first onset stays fixed; later selected chords slide back to the preceding selected chord end.' },

@@ -236,6 +236,7 @@ export class TrackMonitor {
       return;
 
     this.stopPreview();
+    if (velocity <= 0) return;
     this.previewTrack = track;
     this.driver.configure(0, this.withSound(track, true), 0, true);
     this.driver.send(0, { lane: 0, key, velocity, on: true, time: 0 }, this.driver.now());
