@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { PPQ, clamp, makeNote, patchId, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../core/project';
+  import { PPQ, clamp, makeNote, DEFAULT_NOTE_VELOCITY, patchId, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../core/project';
   import { layoutFor, noteName, noteOnRow, rowForNote, rowsFor, visibleGhostNotes, type GhostReference } from '../core/instruments';
   import {
     moveSelectedNotes, notesInRectangle, resizeSelectedNotes, resolveNoteEdits,
@@ -10,7 +10,8 @@
   import { displaySpacing, measureSnap, gridLabelWidth, gridRegion, notesInView, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks, zoomForRange, type EditorTool, type TimelineRange } from '../core/timeline';
   import { browseTimeline, timelineViewport } from '../ui/timeline-viewport';
   import { isPitchViewport, pitchAtViewportCenter, scrollToCenterPitch } from '../ui/pitch-viewport';
-  import { dragTickDelta, enteredVelocity, selectionVelocity } from '../ui/note-gesture';
+  import SelectionVelocity from '../components/SelectionVelocity.svelte';
+  import { dragTickDelta } from '../ui/note-gesture';
   import type { WorkspaceView } from '../ui/workspace-views';
   import TimelineOverview from '../components/TimelineOverview.svelte';
   import { touchHold, type TouchPoint } from '../ui/touch-gestures';
@@ -20,7 +21,6 @@
     compact = false,
     step = $bindable(PPQ / 4),
     length = $bindable(PPQ),
-    velocity = $bindable(100),
     fret = $bindable(0),
     zoom = 100,
     tool = 'edit',
@@ -53,7 +53,6 @@
     compact?: boolean;
     step?: number;
     length?: number;
-    velocity?: number;
     fret?: number;
     zoom?: number;
     tool?: EditorTool;
@@ -179,7 +178,6 @@
   let lastCreatedNoteId: string | null = null;
   let gesture = $state.raw<NoteGesture | null>(null);
   let hovered = $state.raw<NoteHit | null>(null);
-  let editedVelocity = $derived(selectionVelocity(track.notes, selection));
   let rulerGesture = $state.raw<{ pointer: number; x: number; first: number; last: number } | null>(null);
 
   interface Point {
@@ -570,19 +568,6 @@
     return clamp(Math.round(result), 0, totalTicks);
   }
 
-  function changeVelocity(raw: string) {
-    const next = enteredVelocity(raw);
-    if (disabled || next === null) return;
-    if (!selection.length) {
-      velocity = next;
-      return;
-    }
-    const ids = new Set(selection);
-    const edited = track.notes.filter(note => ids.has(note.id) && note.velocity !== next)
-      .map(note => ({ ...note, velocity: next }));
-    if (edited.length) onEditSelection(edited);
-  }
-
   function finishTouchSeek(event: PointerEvent) {
     if (touchSeek?.pointer !== event.pointerId)
       return;
@@ -640,7 +625,7 @@
       if (note && event.button === 0) {
         event.preventDefault();
         grid.focus({ preventScroll: true });
-        onPreview(note.key, velocity);
+        onPreview(note.key, DEFAULT_NOTE_VELOCITY);
       }
 
       return;
@@ -742,7 +727,7 @@
       const duration = Math.min(length, totalTicks - start);
 
       const note = {
-        ...makeNote(mapped.key, start, duration, velocity),
+        ...makeNote(mapped.key, start, duration),
         ...mapped
       };
 
@@ -1014,7 +999,7 @@
       return;
 
     const note = {
-      ...makeNote(mapped.key, keyboardTick, duration, velocity),
+      ...makeNote(mapped.key, keyboardTick, duration),
       fingering: mapped.fingering
     };
 
@@ -1112,19 +1097,7 @@
   </label>
 
   <label class="note-default">
-    {selection.length ? `Selected velocity (${selection.length})` : 'New note velocity'}
-
-    <input
-      type="number"
-      min="0"
-      max="127"
-      placeholder={selection.length && editedVelocity === null ? 'Mixed' : ''}
-      title={selection.length ? 'Change only the selected notes; 0 makes them silent' : 'Velocity for new notes; 0 makes them silent'}
-      aria-label={selection.length ? 'Selected notes velocity' : 'New notes velocity'}
-      value={selection.length ? editedVelocity ?? '' : velocity}
-      disabled={disabled}
-      onchange={(event) => changeVelocity(event.currentTarget.value)}
-    />
+    <SelectionVelocity notes={track.notes} {selection} {disabled} {onEditSelection} />
   </label>
 
   {#if stringGrid}

@@ -9,7 +9,7 @@
   } from '../../core/notation/pitch';
   import ScoreMeasure from './ScoreMeasure.svelte';
   import { toggleNote } from '../../core/composition';
-  import { enteredVelocity, selectionVelocity } from '../../ui/note-gesture';
+  import SelectionVelocity from '../../components/SelectionVelocity.svelte';
   import { MIN_SCORE_ZOOM, type EditorTool } from '../../core/timeline';
   import {
     fitPaperScale, paginateScore, pageForMeasure, PAPER_WIDTH, PAPER_HEIGHT,
@@ -19,13 +19,12 @@
   import { timelineViewport } from '../../ui/timeline-viewport';
   import type { TimelineContext } from '../../ui/context-menu';
 
-  let { compact = false, length = $bindable(PPQ), velocity = $bindable(100),
+  let { compact = false, length = $bindable(PPQ),
     accidental = $bindable<Accidental>(''), drumKey = $bindable(36), manualClef = $bindable<Clef | 'auto'>('auto'),
     zoom = 100, tool = 'edit', onZoom, resetVersion, memory, track, projectName, totalTicks, measureTicks, boundaries, meter, meterChanges = [], signature, playhead, disabled, seekDisabled,
     selection, onSeek, onSelection, onSignature, onChange, onEditSelection, onPreview, onContext }: {
     compact?: boolean;
     length?: number;
-    velocity?: number;
     accidental?: Accidental;
     drumKey?: number;
     manualClef?: Clef | 'auto';
@@ -64,7 +63,6 @@
   let score = $derived(buildScore(track.notes, measureTicks, bars, boundaries));
   let pages = $derived(paginateScore(score.measures, clef, signature));
   let pageCount = $derived(pages.length);
-  let selectedVelocity = $derived(selectionVelocity(track.notes, selection));
   let picked = $derived(selection.length === 1
     ? track.notes.find(note => note.id === selection[0])
     : undefined);
@@ -119,15 +117,6 @@
     }
   }
 
-  function changeSelectedVelocity(raw: string) {
-    const next = enteredVelocity(raw);
-    if (disabled || next === null || !selection.length) return;
-    const ids = new Set(selection);
-    const changes = track.notes.filter(note => ids.has(note.id) && note.velocity !== next)
-      .map(note => ({ ...note, velocity: next }));
-    if (changes.length) onEditSelection(changes);
-  }
-
   function updateNote(note: Note) {
     if (disabled)
       return;
@@ -169,7 +158,7 @@
       return;
 
     const duration = Math.min(length, totalTicks - start);
-    const note = makeNote(key, start, duration, velocity);
+    const note = makeNote(key, start, duration);
 
     if (!track.instrument.isDrum)
       note.notation = { spelling };
@@ -248,10 +237,8 @@
     </select>
   </label>
 
-  <label class="score-option">
-    New note velocity
-    <input type="number" min="0" max="127" value={velocity} disabled={disabled}
-      onchange={(event) => { const next = enteredVelocity(event.currentTarget.value); if (next !== null) velocity = next; }} />
+  <label class="score-option note-default">
+    <SelectionVelocity notes={track.notes} {selection} {disabled} {onEditSelection} />
   </label>
 
   {#if track.instrument.isDrum}
@@ -305,12 +292,6 @@
 {#if selection.length && !compact}
   <div class="editor-tools score-selection">
     <span>{picked ? `${track.instrument.isDrum ? drums.find(drum => drum.key === picked.key)?.label : noteName(picked.key)} selected` : `${selection.length} notes selected`}</span>
-    <label>Selected velocity
-      <input type="number" min="0" max="127" disabled={disabled}
-        placeholder={selectedVelocity === null ? 'Mixed' : ''}
-        aria-label="Selected notes velocity" title="Edit only selected notes; 0 makes them silent"
-        value={selectedVelocity ?? ''} onchange={(event) => changeSelectedVelocity(event.currentTarget.value)} />
-    </label>
     {#if picked}
       <button disabled={disabled} onclick={() => picked && updateNote({
         ...picked, duration: Math.min(length, totalTicks - picked.start)

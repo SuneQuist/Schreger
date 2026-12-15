@@ -310,7 +310,8 @@
   margin-left: 4px;
 }
 
-/* Default velocity is visible in the desktop grid toolbar. */
+/* Keep space for the mixed-selection placeholder in either editor. */
+.score-tools .note-default input,
 .grid-tools > .note-default input {
   width: 66px;
   min-width: 66px;

@@ -409,7 +409,9 @@ export async function demoProject(
   return openImportedScore(score, assignments).project;
 }
 
-export function makeNote(key: number, start: number, duration: number, velocity = 100): Note {
+export const DEFAULT_NOTE_VELOCITY = 100;
+
+export function makeNote(key: number, start: number, duration: number, velocity = DEFAULT_NOTE_VELOCITY): Note {
   return {
     id: uid(),
     key,

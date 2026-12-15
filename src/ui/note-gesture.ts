@@ -10,6 +10,7 @@ export function dragTickDelta(start: number, current: number, snapTicks: number,
 // A multi-selection with different velocities is explicitly "Mixed", rather
 // than silently displaying the default velocity or the first selected note.
 export function selectionVelocity(notes: readonly Note[], ids: readonly string[]): number | null {
+  if (!ids.length) return 0;
   const selected = new Set(ids);
   let value: number | null = null;
 
@@ -18,7 +19,14 @@ export function selectionVelocity(notes: readonly Note[], ids: readonly string[]
     if (value !== null && value !== note.velocity) return null;
     value = note.velocity;
   }
-  return value;
+  return value ?? 0;
+}
+
+export function velocityEdits(notes: readonly Note[], ids: readonly string[], velocity: number): Note[] {
+  if (!ids.length) return [];
+  const selected = new Set(ids);
+  return notes.filter(note => selected.has(note.id) && note.velocity !== velocity)
+    .map(note => ({ ...note, velocity }));
 }
 
 export function enteredVelocity(raw: string): number | null {

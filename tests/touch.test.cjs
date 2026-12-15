@@ -108,7 +108,8 @@ test('mobile settings reuse desktop fields and the actual editor defaults', () =
   assert.ok(app.includes("{@render transportFields('arrangement')}"));
   assert.ok(app.includes("{@render durationFields('editor')}"));
   assert.ok(app.includes('bind:step={gridStep} bind:length={gridLength}'));
-  assert.ok(app.includes('bind:length={scoreLength} bind:velocity={scoreVelocity}'));
+  assert.ok(app.includes('bind:length={scoreLength}'));
+  assert.ok(app.includes('<SelectionVelocity notes={selected.notes} {selection} disabled={busy} onEditSelection={changeSelectedNotes}'));
   assert.ok(grid.includes('step = $bindable(PPQ / 4)'));
   assert.ok(score.includes('length = $bindable(PPQ)'));
 });

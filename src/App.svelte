@@ -3,6 +3,7 @@
   import { canApplySoundHistory } from './ui/sound-history';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { MAX_AUTOMATION_POINTS, soundControlParameters, baseValue, sortedPoints, type AutomationPoint } from './core/automation';
+  import SelectionVelocity from './components/SelectionVelocity.svelte';
   import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
   import { DURATIONS } from './core/notation/measure';
   import { KEY_SIGNATURES, pitchFromSpelling, spellPitch, spellingAtStep, staffStep, type Accidental, type Clef } from './core/notation/pitch';
@@ -142,10 +143,8 @@
   // Desktop controls and the mobile settings dialog edit the same defaults.
   let gridStep = $state(PPQ / 4);
   let gridLength = $state(PPQ);
-  let gridVelocity = $state(100);
   let gridFret = $state(0);
   let scoreLength = $state(PPQ);
-  let scoreVelocity = $state(100);
   let scoreAccidental = $state<Accidental>('');
   let scoreDrumKey = $state(36);
   let scoreClef = $state<Clef | 'auto'>('auto');
@@ -1476,7 +1475,8 @@
 
     const validIds = new Set(notes.map(note => note.id));
 
-    selectionIds = selectionIds.filter(id => validIds.has(id));
+    if (selectionIds.some(id => !validIds.has(id)))
+      selectionIds = selectionIds.filter(id => validIds.has(id));
   }
 
   function editSoundSection(update: (section: ArrangementSection) => ArrangementSection, allowLive = false): boolean {
@@ -2180,7 +2180,7 @@
     commandReferenceOpen = true;
   }
 
-  function applyScoreDefaults(kind: 'length' | 'velocity' | 'accidental') {
+  function applyScoreDefaults(kind: 'length' | 'accidental') {
     if (busy || !selectedNotes.length)
       return;
 
@@ -2188,9 +2188,6 @@
     const edited = selectedNotes.map(note => {
       if (kind === 'length')
         return { ...note, duration: Math.min(scoreLength, editorTicks - note.start) };
-
-      if (kind === 'velocity')
-        return { ...note, velocity: scoreVelocity };
 
       const spelling = spellingAtStep(staffStep(spellPitch(note, signature)), scoreAccidental, signature);
       const key = pitchFromSpelling(spelling);
@@ -2536,7 +2533,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.14">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.15">Schreger</div>
 
       <input
         class="project-name"
@@ -2639,7 +2636,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.14">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.15">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2933,7 +2930,7 @@
         {#if editorMode === 'simplified'}
           {#key gridView}
             <GridEditor
-              {compact} bind:step={gridStep} bind:length={gridLength} bind:velocity={gridVelocity} bind:fret={gridFret}
+              {compact} bind:step={gridStep} bind:length={gridLength} bind:fret={gridFret}
               tool={editorTool}
               zoom={gridZoom}
               onZoom={zoomEditor}
@@ -2960,7 +2957,7 @@
         {:else}
           {#key scoreView}
             <ScoreEditor
-              {compact} bind:length={scoreLength} bind:velocity={scoreVelocity} bind:manualClef={scoreClef}
+              {compact} bind:length={scoreLength} bind:manualClef={scoreClef}
               bind:accidental={scoreAccidental} bind:drumKey={scoreDrumKey}
               tool={editorTool}
               zoom={scoreZoom}
@@ -3119,6 +3116,9 @@
         </select>
       </label>
       <button disabled={busy || catalogLoading} onclick={openPerformance}>Realistic · Play and record</button>
+      <label>
+        <SelectionVelocity notes={selected.notes} {selection} disabled={busy} onEditSelection={changeSelectedNotes} />
+      </label>
       {#if editorMode === 'simplified'}
         <label>Snap
           <select bind:value={gridStep} disabled={busy}>
@@ -3129,10 +3129,6 @@
           <select bind:value={gridLength} disabled={busy}>
             <option value={PPQ * 4}>1</option><option value={PPQ * 2}>1/2</option><option value={PPQ}>1/4</option><option value={PPQ / 2}>1/8</option><option value={PPQ / 4}>1/16</option><option value={PPQ / 8}>1/32</option>
           </select>
-        </label>
-        <label>Default velocity
-          <input type="number" min="0" max="127" value={gridVelocity} disabled={busy}
-            onchange={(event) => { if (Number.isFinite(event.currentTarget.valueAsNumber)) gridVelocity = clamp(Math.round(event.currentTarget.valueAsNumber), 0, 127); }} />
         </label>
         {#if selectedLayout === 'tablature' || selectedLayout === 'strings'}
           <label>{selectedLayout === 'tablature' ? 'Fret' : 'Semitones above open string'}
@@ -3145,10 +3141,6 @@
           <select bind:value={scoreLength} disabled={busy}>
             {#each DURATIONS as duration}<option value={duration.ticks}>{duration.label}</option>{/each}
           </select>
-        </label>
-        <label>Default velocity
-          <input type="number" min="0" max="127" value={scoreVelocity} disabled={busy}
-            onchange={(event) => { if (Number.isFinite(event.currentTarget.valueAsNumber)) scoreVelocity = clamp(Math.round(event.currentTarget.valueAsNumber), 0, 127); }} />
         </label>
         {#if selected.instrument.isDrum}
           <label>Drum
@@ -3176,7 +3168,6 @@
         {#if selectedNotes.length}
           <div class="settings-buttons">
             <button disabled={busy} onclick={() => applyScoreDefaults('length')}>Apply length</button>
-            <button disabled={busy} onclick={() => applyScoreDefaults('velocity')}>Apply velocity</button>
             {#if !selected.instrument.isDrum}<button disabled={busy} onclick={() => applyScoreDefaults('accidental')}>Apply accidental</button>{/if}
           </div>
         {/if}

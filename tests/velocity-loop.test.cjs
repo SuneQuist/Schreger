@@ -9,7 +9,7 @@ const { adjustNotes, moveSelectedNotes, resizeSelectedNotes } = require(path.joi
 const { buildPlan } = require(path.join(build, 'audio/plan.js'));
 const { exportMidi } = require(path.join(build, 'export/midi.js'));
 const { sourceLoopRegions, sourceLoopToArrangement } = require(path.join(build, 'core/source-navigation.js'));
-const { dragTickDelta, enteredVelocity, selectionVelocity } = require(path.join(build, 'ui/note-gesture.js'));
+const { dragTickDelta, enteredVelocity, selectionVelocity, velocityEdits } = require(path.join(build, 'ui/note-gesture.js'));
 const read = file => readFileSync(path.join(root, file), 'utf8');
 
 test('velocity changes affect selected notes only, including zero and mixed selections', () => {
@@ -123,7 +123,39 @@ test('app exposes loop toggle in both workspaces and mobile, but shades ruler on
     'loop background must not tint the note lanes');
   assert.ok(grid.includes('shiftSelecting: shiftDrag'));
   assert.ok(grid.includes('dragTickDelta(activeGesture.pointerTick, pointerTick, step, event.shiftKey)'));
-  assert.ok(grid.includes('selectionVelocity(track.notes, selection)'));
+  const control = read('src/components/SelectionVelocity.svelte');
+  for (const editor of [grid, score, app])
+    assert.ok(editor.includes('<SelectionVelocity '));
+  assert.ok(control.includes('selectionVelocity(notes, selection)'));
+  assert.ok(control.includes('disabled={disabled || !selection.length}'));
   assert.ok(grid.includes('onEditSelection(edited)'));
-  assert.ok(score.includes('changeSelectedVelocity'));
+  assert.ok(control.includes('onEditSelection(changes)'));
+});
+
+
+test('a velocity edit followed by a single click reads the new selection, including equal starting values', () => {
+  const { resolveSelectedNoteEdits } = require(path.join(build, 'core/composition.js'));
+  const a = makeNote(60, 0, PPQ);
+  const b = makeNote(64, PPQ, PPQ);
+  const notes = [a, b];
+  const updated = resolveSelectedNoteEdits(notes, velocityEdits(notes, [a.id], 37), gm(0, 'Piano'));
+  assert.equal(selectionVelocity(updated, [b.id]), 100);
+  assert.equal(selectionVelocity(updated, [a.id]), 37);
+  assert.equal(selectionVelocity(updated, []), 0);
+  assert.equal(selectionVelocity(updated, ['deleted']), 0);
+  assert.deepEqual(velocityEdits(updated, [], 90), []);
+  assert.deepEqual(velocityEdits(updated, [a.id], 37), []);
+  assert.equal(updated[1], b);
+  assert.equal(a.velocity, 100, 'the undo snapshot is intact');
+});
+
+test('selection zero, silent notes, mixed chords and fresh notes stay independent', () => {
+  const chord = [makeNote(60, 0, PPQ, 0), makeNote(64, 0, PPQ, 55), makeNote(67, 0, PPQ, 99)];
+  const ids = chord.slice(0, 2).map(n => n.id);
+  assert.equal(selectionVelocity(chord, ids), null);
+  const delta = velocityEdits(chord, ids, 0);
+  assert.deepEqual(delta, [{ ...chord[1], velocity: 0 }]);
+  assert.equal(selectionVelocity([chord[0], ...delta], ids), 0);
+  assert.equal(selectionVelocity([], []), 0);
+  assert.equal(makeNote(72, PPQ, PPQ).velocity, 100);
 });
