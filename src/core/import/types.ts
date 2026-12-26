@@ -1,5 +1,5 @@
 import type { AutomationPoint, ImportedSound } from '../automation';
-import type { Note, TempoChange, MeterChange } from '../project';
+import type { Note, Project, TempoChange, MeterChange } from '../project';
 
 export interface ImportedPart {
   name: string;
@@ -14,6 +14,7 @@ export interface ImportedPart {
 }
 
 export interface ImportedScore {
+  embeddedProject?: Project;
   title: string;
   parts: ImportedPart[];
   warnings: string[];

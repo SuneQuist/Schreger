@@ -39,6 +39,18 @@
   box-shadow: 0 4px 12px #0002;
 }
 
+.export-options .embed-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.export-options small {
+  line-height: 1.4;
+  white-space: normal;
+}
+
 .view-options label {
   display: grid;
   gap: 5px;

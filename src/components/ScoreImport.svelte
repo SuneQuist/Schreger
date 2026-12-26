@@ -13,7 +13,7 @@
   import { readScore } from '../import/read-score';
   import { SCORE_FILE_ACCEPT, selectScoreFile } from '../import/score-file';
 
-  let { project, selected, presets, options, marker, droppedScore = null, draggingFile = false, onClose, onImport }: {
+  let { project, selected, presets, options, marker, droppedScore = null, draggingFile = false, onClose, onRestore, onImport }: {
     project: Project;
     selected: Track;
     presets: Patch[];
@@ -22,6 +22,7 @@
     droppedScore?: File[] | null;
     draggingFile?: boolean;
     onClose: () => void;
+    onRestore: (copy: Project) => Promise<boolean>;
     onImport: (placement: ScorePlacement, replaceProject: boolean) => Promise<boolean>;
   } = $props();
 
@@ -45,7 +46,10 @@
 
   let reading = $state(false);
   let applying = $state(false);
-  let mode = $state<'new' | 'insert'>('new');
+  let mode = $state<'new' | 'insert' | 'restore'>('new');
+  let embedded = $derived(score?.embeddedProject);
+  let missingBanks = $derived(embedded?.tracks.filter(track => track.instrument.bankId &&
+    !presets.some(preset => preset.bankId === track.instrument.bankId)).map(track => track.name) ?? []);
   let previewPart = $state(0);
   let previewOffset = $state(0);
   let controller: AbortController | undefined;
@@ -107,6 +111,7 @@
     filename = file.name;
     reading = true;
     error = '';
+    if (mode === 'restore') mode = 'new';
     score = null;
     assignments = [];
     previewOffset = 0;
@@ -122,6 +127,7 @@
 
       if (!disposed) {
         score = imported;
+        if (imported.embeddedProject && (mode === 'new' || !imported.parts.length)) mode = 'restore';
         assignments = initialImportChoices(imported.parts, presets, selected.instrument);
         previewPart = assignments.findIndex(row => row.enabled);
       }
@@ -185,13 +191,17 @@
   }
 
   async function apply() {
-    if (!score || reading || applying || exceedsLimit)
+    if (!score || reading || applying || (mode !== 'restore' && exceedsLimit))
       return;
 
     error = '';
     applying = true;
 
     try {
+      if (mode === 'restore') {
+        if (embedded && await onRestore(embedded)) onClose();
+        return;
+      }
       const requested: ImportAssignment[] = [];
 
       for (const [index, row] of assignments.entries()) {
@@ -251,15 +261,21 @@
   </div>
 
   <div class="score-import-body">
-    <p>Choose a score and assign an instrument to each part.</p>
+    <p>{embedded ? 'This file contains an editable Schreger project and a standard score. Choose which version to use.' : 'Choose a score and assign an instrument to each part.'}</p>
 
     <div class="score-import-modes" role="group" aria-label="Import mode">
+      {#if embedded}
+        <label class={mode === 'restore' ? 'engaged' : ''}>
+          <input type="radio" name="import-mode" value="restore" bind:group={mode} disabled={reading || applying} />
+          <span><strong>Schreger project</strong><small>Restore the saved arrangement, sounds, effects and automation at export time.</small></span>
+        </label>
+      {/if}
       <label class:engaged={mode === 'new'}>
-        <input type="radio" name="import-mode" value="new" bind:group={mode} disabled={reading || applying} />
-        <span><strong>Open as new composition</strong><small>Use the score’s tempo, meter and key. Replace the current project with a recovery checkpoint.</small></span>
+        <input type="radio" name="import-mode" value="new" bind:group={mode} disabled={reading || applying || score?.parts.length === 0} />
+        <span><strong>{embedded ? 'Open standard score' : 'Open as new composition'}</strong><small>Use the score’s tempo, meter and key. Replace the current project with a recovery checkpoint.</small></span>
       </label>
       <label class:engaged={mode === 'insert'}>
-        <input type="radio" name="import-mode" value="insert" bind:group={mode} disabled={reading || applying} />
+        <input type="radio" name="import-mode" value="insert" bind:group={mode} disabled={reading || applying || score?.parts.length === 0} />
         <span><strong>Insert into current composition</strong><small>Insert at {markerLabel}. Keep the current project’s settings and protect existing notes.</small></span>
       </label>
     </div>
@@ -299,8 +315,21 @@
       <p role="alert" class="score-import-error">{error}</p>
     {/if}
 
-    {#if score}
+    {#if score && embedded && mode === 'restore'}
       <div class="score-import-summary">
+        <strong>{embedded.name}</strong>
+        <small>{embedded.tracks.length} instruments · {embedded.bars} bars · {formatNumber(embedded.bpm)} BPM</small>
+        <small>Restoring replaces the current composition. Choose the standard score to use edits made outside Schreger after export.</small>
+        {#if missingBanks.length}
+          <div class="score-import-warnings">Missing SoundFonts for {missingBanks.join(', ')}. Add the same banks to hear those instruments.</div>
+        {/if}
+        {#if !score.parts.length}
+          <small>{score.warnings.join(' ')}</small>
+        {/if}
+      </div>
+    {:else if score}
+      <div class="score-import-summary">
+        {#if embedded}<small>Standard score only. The embedded Schreger settings will be ignored.</small>{/if}
         <strong>{score.title}</strong>
         <small>{filename} · {score.parts.length} parts · {formatNumber(score.duration / PPQ)} quarter-note beats</small>
         <small>Source: {formatNumber(sourceTempo)} BPM · {sourceMeter.join('/')} · {score.keySignature ?? 'C (default)'} key signature · {score.tempos.filter(change => change.tick > 0).length} later tempo marks · {score.meterChanges?.length ?? 0} meter changes</small>
@@ -436,9 +465,9 @@
   </div>
 
   <div class="score-import-footer">
-    <small>{mode === 'new' ? 'Files are processed locally. The previous composition is preserved through recovery and Undo.' : 'Files are processed locally. Existing notes are not overwritten.'}</small>
-    <button class="primary" disabled={reading || applying || !score || !selectedCount || exceedsLimit} onclick={() => void apply()}>
-      {applying ? 'Importing…' : mode === 'new' ? 'Open composition' : `Insert ${selectedCount || ''} ${selectedCount === 1 ? 'part' : 'parts'}`}
+    <small>{mode !== 'insert' ? 'Files are processed locally. The previous composition is preserved through recovery and Undo.' : 'Files are processed locally. Existing notes are not overwritten.'}</small>
+    <button class="primary" disabled={reading || applying || !score || (mode === 'restore' ? !embedded : !selectedCount || exceedsLimit)} onclick={() => void apply()}>
+      {applying ? 'Importing…' : mode === 'restore' ? 'Restore Schreger project' : mode === 'new' ? 'Open composition' : `Insert ${selectedCount || ''} ${selectedCount === 1 ? 'part' : 'parts'}`}
     </button>
   </div>
 </dialog>

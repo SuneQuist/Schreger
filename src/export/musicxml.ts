@@ -1,3 +1,5 @@
+import { projectField, projectPayload } from '../core/embedded-project';
+import { MAX_XML_BYTES } from '../core/import/types';
 import { baseValue, DEFAULT_VOLUME_CONTROL, exportMidiVolume, hasAutomation, sampledAutomation } from '../core/automation';
 import { PPQ, barTicks, barBoundaries, meterForBar, type Note, type Project, type Track } from '../core/project';
 import { buildScore, DURATIONS, type ScoreSegment } from '../core/notation/measure';
@@ -105,7 +107,7 @@ function segmentXml(segment: ScoreSegment, voice: number, track: Track, partId: 
   }).join('');
 }
 
-export function exportMusicXml(project: Project): string {
+export function exportMusicXml(project: Project, includeProject = false): string {
   const tempo = new TempoMap(project);
   const measureTicks = barTicks(project);
   const signature = project.keySignature ?? 'C';
@@ -186,5 +188,12 @@ export function exportMusicXml(project: Project): string {
     parts.push(`<part id="${partId}">\n${measures.join('\n')}\n</part>`);
   });
 
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0">\n<work><work-title>${escapeXml(project.name)}</work-title></work>\n<part-list>${definitions.join('\n')}</part-list>\n${parts.join('\n')}\n</score-partwise>\n`;
+  // MusicXML permits application metadata in identification/miscellaneous.
+  // Escape only XML text delimiters to avoid inflating JSON punctuation.
+  const metadata = includeProject ? `<identification><miscellaneous><miscellaneous-field name="${projectField}">${projectPayload(project)
+    .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</miscellaneous-field></miscellaneous></identification>\n` : '';
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="4.0">\n<work><work-title>${escapeXml(project.name)}</work-title></work>\n${metadata}<part-list>${definitions.join('\n')}</part-list>\n${parts.join('\n')}\n</score-partwise>\n`;
+  if (includeProject && new TextEncoder().encode(xml).length > MAX_XML_BYTES)
+    throw Error('Combined MusicXML exceeds 16 MB. Save the project separately or use MIDI.');
+  return xml;
 }

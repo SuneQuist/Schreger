@@ -1,3 +1,4 @@
+import { appendMidiProject } from '../core/embedded-project';
 import { AUTOMATION_PARAMETERS, baseValue, soundControlParameters, controlMessage, ccFromValue, exportMidiVolume, hasAutomation, DEFAULT_VOLUME_CONTROL, sampledAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS } from '../core/automation';
 import { PPQ, songTicks, ticksForBars, audibleTracks, type Note, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
@@ -190,7 +191,7 @@ function allocateMidiChannel(ports: Set<number>[], percussion: boolean) {
 
 // Keep the written score editable. MIDI does not embed SoundFonts or the
 // studio-specific repetition engine. Pitch and supported controllers are exported.
-export function exportMidi(project: Project): Uint8Array<ArrayBuffer> {
+export function exportMidi(project: Project, includeProject = false): Uint8Array<ArrayBuffer> {
   const end = songTicks(project);
   const tracks = [trackChunk(conductor(project), end)];
   const tempo = new TempoMap(project);
@@ -227,5 +228,5 @@ export function exportMidi(project: Project): Uint8Array<ArrayBuffer> {
     offset += track.length;
   }
 
-  return file;
+  return includeProject ? appendMidiProject(file, project) : file;
 }

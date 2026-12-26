@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { applyRealism, applySuggested, type PresetId } from './core/realism-presets';
   import { MAX_VOLUME, hasEffects, type MixEffects } from './core/mix';
   import { formatNumber, readDisplayedNumber, gainLabel } from './ui/numbers';
   import { canApplySoundHistory } from './ui/sound-history';
@@ -287,6 +288,7 @@
   let noteCount = $derived(project.tracks.reduce((count, track) => count + track.notes.length, 0));
   let error = $state('');
   let exporting = $state(false);
+  let includeProject = $state(false);
   let offlineUpdate = $state.raw<OfflineUpdate | undefined>(undefined);
   let applyingUpdate = $state(false);
   let updateError = $state('');
@@ -1556,6 +1558,15 @@
     engine?.setMonitorScope(selected, soundSection?.id);
   }
 
+  function changeRealism(choice: PresetId | 'off' | 'batch') {
+    if (busy) return;
+    const tracks = project.tracks.map(track => choice === 'batch'
+      ? applySuggested(track) : track.id === selected.id ? applyRealism(track, choice) : track);
+    if (!tracks.some((track, i) => track !== project.tracks[i])) return;
+    engine?.stopPreview();
+    if (commit({ ...project, tracks })) engine?.syncTrackSound(selected);
+  }
+
   function changeInstrumentEffects(mixEffects: MixEffects) {
     const id = selected.id;
     commit(updateTrack(project, id, track => ({ ...track, mixEffects })), true);
@@ -1579,25 +1590,26 @@
 
     try {
       const fx = project.mixEffects;
-      if ((hasEffects(fx) || project.masterVolume > 100 ||
+      if (!includeProject && (hasEffects(fx) || project.masterVolume > 100 ||
         project.tracks.some(track => track.feel || track.variation || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
-        !window.confirm('MIDI and MusicXML use the main preset and limited controller levels. Choose WAV to keep instrument and master effects, performance variation, boosts and preset switching. Continue?'))
+        !window.confirm('Export just the standard score? To share the editable mix, cancel and choose Include Schreger project. Choose WAV for the recorded sound.'))
         return;
       if (format === 'midi') {
-        const data = exportMidi(project);
+        const data = exportMidi(project, includeProject);
         const blob = new Blob([data], { type: 'audio/midi' });
 
         downloadFile(blob, project.name, 'mid');
       } else {
         const defaults = defaultSound();
-        if (project.tracks.flatMap(track => renderTrackSections(track)).some(({ track }) => track.sound.pitch !== 0 || soundControlParameters.some(parameter => baseValue(track.sound, parameter) !== baseValue(defaults, parameter)) || track.automation?.some(point => point.parameter !== 'volume' && point.parameter !== 'pan')) &&
+        if (!includeProject && project.tracks.flatMap(track => renderTrackSections(track)).some(({ track }) => track.sound.pitch !== 0 || soundControlParameters.some(parameter => baseValue(track.sound, parameter) !== baseValue(defaults, parameter)) || track.automation?.some(point => point.parameter !== 'volume' && point.parameter !== 'pan')) &&
           !window.confirm('MusicXML preserves volume and pan, but not pitch bends, other sound shaping or effect automation. Export anyway? Use MIDI or a Schreger project to retain these changes.'))
           return;
-        const xml = exportMusicXml(project);
+        const xml = exportMusicXml(project, includeProject);
         const blob = new Blob([xml], { type: 'application/vnd.recordare.musicxml+xml' });
 
         downloadFile(blob, project.name, 'musicxml');
       }
+      includeProject = false;
 
       error = '';
     } catch (cause) {
@@ -2388,9 +2400,18 @@
 
 {#snippet importExport()}
   <button disabled={busy || catalogLoading} onclick={openScoreImport}>Import</button>
-  <details class="export-menu" name="toolbar-menu">
+  <details class="export-menu" name="toolbar-menu" ontoggle={event => {
+    if (!event.currentTarget.open) includeProject = false;
+  }}>
     <summary>Export</summary>
     <div class="export-options">
+      <label class="embed-option">
+        <input type="checkbox" bind:checked={includeProject} disabled={transportLocked} />
+        Include Schreger project
+      </label>
+      <small>{includeProject
+        ? 'This MIDI or MusicXML file will include the full editable project, including muted tracks and unused notes. SoundFont files stay separate.'
+        : 'Optional for MIDI and MusicXML. Share editable instruments, effects and automation with other Schreger users.'}</small>
       <button disabled={transportLocked} onclick={() => exportFile('midi')}>MIDI</button>
       <button disabled={transportLocked} onclick={() => exportFile('musicxml')}>MusicXML</button>
       <button disabled={!ready || busy} onclick={exportAudio}>WAV (real time)</button>
@@ -2583,7 +2604,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.18">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.19">Schreger</div>
 
       <input
         class="project-name"
@@ -2686,7 +2707,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.18">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.19">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3095,6 +3116,13 @@
     {droppedScore}
     draggingFile={fileDragActive}
     onClose={closeScoreImport}
+    onRestore={async copy => {
+      if (!await replace(copy)) return false;
+      error = '';
+      storageError = '';
+      notify('Schreger project restored with instrument and master settings');
+      return true;
+    }}
     onImport={commitScoreImport}
   />
 {/if}
@@ -3241,7 +3269,7 @@
 {/if}
 
 {#if soundboardOpen}
-  <Soundboard {presets} onMaster={changeMaster} onEffects={changeEffects}
+  <Soundboard {presets} onPreset={changeRealism} onMaster={changeMaster} onEffects={changeEffects}
     onFeel={feel => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, feel })); }}
     onVariation={variation => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, variation })); }}
     onInstrumentEffects={changeInstrumentEffects} name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}

@@ -16,6 +16,7 @@
   },
   "files": [
     "../src/core/project.ts",
+    "../src/core/realism-presets.ts",
     "../src/core/instruments.ts",
     "../src/core/notation/pitch.ts",
     "../src/core/notation/measure.ts",

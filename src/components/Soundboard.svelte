@@ -7,6 +7,8 @@
   import { PPQ } from '../core/project';
   import { sectionSourceStart } from '../core/arrangement-render';
   import { attachTransportKeys } from '../ui/transport-keys';
+  import RealismPicker from './RealismPicker.svelte';
+  import type { PresetId } from '../core/realism-presets';
   import MasterPanel from './MasterPanel.svelte';
   import VariationPanel from './VariationPanel.svelte';
   import type { MixEffects, Feel } from '../core/mix';
@@ -16,9 +18,10 @@
   import type { AutomationPoint } from '../core/automation';
   import SoundAnalyzer from './SoundAnalyzer.svelte';
 
-  let { name, presets, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
+  let { name, presets, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
     notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized }: {
     presets: Patch[];
+    onPreset: (choice: PresetId | 'off' | 'batch') => void;
     onFeel: (feel?: Feel) => void;
     onVariation: (variation?: Variation) => void;
     onMaster: (volume: number) => void;
@@ -220,6 +223,9 @@
           </div>
           {#if panel === 'effects'}
             <div class="board-pane">
+              {#key track.id}
+                <RealismPicker {track} tracks={project.tracks} {disabled} {playing} onApply={onPreset} />
+              {/key}
               <MasterPanel {disabled} settings={track.mixEffects} feel={track.feel} {onFeel} {playing}
                 onPreview={settings => engine?.setInstrumentEffects(track.id, settings)} onChange={onInstrumentEffects} />
             </div>

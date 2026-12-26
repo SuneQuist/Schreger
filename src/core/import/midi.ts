@@ -1,3 +1,4 @@
+import { midiPayload, withEmbeddedProject } from '../embedded-project';
 import { additionalSoundDefaults, importedControls, MAX_AUTOMATION_POINTS, resetPerformanceControls, parameterForCC, pitchFromWheel, valueFromCC, PITCH_RANGE, type AutomationPoint, type ImportedSound } from '../automation';
 import { importedMeterMap, makeNote, PPQ, MIN_BPM, MAX_BPM, type Note, type TempoChange } from '../project';
 import { signatureFromFifths } from '../notation/pitch';
@@ -242,6 +243,10 @@ export function parseMidi(bytes: Uint8Array, title = 'Imported MIDI'): ImportedS
   if (bytes.length > MAX_IMPORT_BYTES)
     throw Error('MIDI file is too large.');
 
+  return withEmbeddedProject(midiPayload(bytes), () => readMidiTracks(bytes, title));
+}
+
+function readMidiTracks(bytes: Uint8Array, title: string): ImportedScore {
   const reader = new MidiReader(bytes);
 
   if (reader.tag() !== 'MThd')

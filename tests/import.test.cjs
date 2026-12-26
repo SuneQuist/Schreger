@@ -758,3 +758,121 @@ test('public import profile rejects recognition without attempting to load a rea
   const score = await readScore(new File([fixtureXml()], 'score.musicxml'), '/', signal, () => {}, false);
   assert.equal(score.parts[0].notes.length, 3);
 });
+
+const { applyRealism, activePreset, applySuggested, suggestedPreset, realismPresets, presetIds } =
+  require(path.join(build, 'core/realism-presets.js'));
+
+function sharingProject() {
+  const project = createProject();
+  project.name = 'Fjord & ø <mix> 🎻';
+  project.seed = 993;
+  project.masterVolume = 124;
+  project.mixEffects = {model:'tape',drive:21,blend:14,body:2,room:14,wow:8,hiss:3,flutter:5,crosstalk:12,mic:10};
+  const track = applyRealism(project.tracks[0], 'strings');
+  project.tracks[0] = track;
+  track.instrument = { ...gm(40, 'Violin'), bankId:'a'.repeat(64) };
+  track.mixEffects.noise = 17;
+  track.feel.pitch = 2;
+  track.sound.volume = 136;
+  track.variation = {mode:'velocity',threshold:96,fade:8,alternate:{name:'Second take',program:41,bankMSB:0,bankLSB:0}};
+  track.notes = [makeNote(60,0,PPQ,75),makeNote(64,PPQ,PPQ,104),makeNote(69,2*PPQ,PPQ,0)];
+  track.automation = [{ parameter:'pitch',value:1,tick:PPQ,curve:'step' }];
+  track.sections = [{id:'first',name:'First',start:0,duration:4*PPQ,sourceStart:0},
+    {id:'again',name:'Reprise',start:4*PPQ,duration:4*PPQ,sourceStart:0,sound:{...track.sound,volume:144}}];
+  project.patterns = [{id:'hidden',name:'Private pattern',percussion:false,duration:PPQ,notes:[makeNote(60,0,PPQ)]}];
+  return project;
+}
+
+test('every realism preset validates, survives reload and leaves notes, routing, alternate preset and automation alone', () => {
+  const project = sharingProject();
+  const original = parseProject(JSON.stringify(project));
+  for (const id of presetIds) {
+    const track = applyRealism(original.tracks[0],id);
+    const copy = parseProject(JSON.stringify({...original,tracks:[track]})).tracks[0];
+    assert.equal(activePreset(copy), realismPresets[id].name);
+    for (const key of ['notes','instrument','variation','automation','sound','sections'])
+      assert.deepEqual(copy[key],original.tracks[0][key]);
+    track.mixEffects.room = 98;
+    assert.equal(activePreset(track),'Custom');
+    assert.notEqual(realismPresets[id].mixEffects.room,98);
+    assert.equal(activePreset(applyRealism(track,'off')), 'Off');
+  }
+  assert.deepEqual(project, original);
+});
+
+test('preset suggestions use percussion, instrument names and program numbers, batch leaves existing edits untouched', () => {
+  assert.equal(suggestedPreset(gm(0,'Acoustic Grand Piano')), 'piano');
+  assert.equal(suggestedPreset(gm(0,'Studio Flute')), 'flute');
+  assert.equal(suggestedPreset(gm(0,'Piano',true)), 'drums');
+  assert.equal(suggestedPreset(gm(0,'Bassoon')), 'reed');
+  assert.equal(suggestedPreset(gm(0,'Electric Piano')), 'keys');
+  assert.equal(suggestedPreset(gm(27,'Patch 28')), 'electric');
+  assert.equal(suggestedPreset(gm(27,'Guitar')), 'electric');
+  assert.equal(suggestedPreset(gm(0,'Guitar')), 'acoustic');
+  const track = createProject().tracks[0];
+  const custom = sharingProject().tracks[0];
+  assert.strictEqual(applySuggested(custom),custom);
+  assert.equal(activePreset(applySuggested(track)), 'Acoustic piano');
+  assert.equal(track.mixEffects,undefined);
+});
+
+test('embedded MIDI appends a private chunk without changing a single standard byte and restores native settings', () => {
+  const project = sharingProject();
+  const plain = exportMidi(project);
+  const extended = exportMidi(project,true);
+  assert.deepEqual(extended.slice(0,plain.length),plain);
+  assert.equal(parseMidi(plain).embeddedProject,undefined);
+  assert.ok(!Buffer.from(plain).includes('Private pattern'));
+  assert.equal(Buffer.from(extended).subarray(plain.length,plain.length+4).toString(),'Schr');
+  const padded = new Uint8Array(extended.length+5);
+  padded.set(extended,3);
+  const score = parseMidi(padded.subarray(3,-2));
+  assert.deepEqual(score.embeddedProject,project);
+  assert.equal(score.parts.reduce((n,p) => n+p.notes.length,0),4);
+  const { buildPlan } = require(path.join(build,'audio/plan.js'));
+  assert.deepEqual(buildPlan(score.embeddedProject).events,buildPlan(project).events);
+});
+
+test('MusicXML and compressed MusicXML preserve the project and keep normal score edits independent', async () => {
+  const project = sharingProject();
+  const xml = exportMusicXml(project,true);
+  const plain = exportMusicXml(project);
+  assert.ok(!plain.includes('Private pattern'));
+  assert.equal(xml.replace(/<identification>[\s\S]*?<\/identification>\n/,''),plain);
+  assert.equal(parseMusicXml(plain).embeddedProject,undefined);
+  assert.deepEqual(parseMusicXml(xml).embeddedProject,project);
+  const changed = parseMusicXml(xml.replace('<step>C</step>','<step>D</step>'));
+  assert.equal(changed.parts[0].notes[0].key,62);
+  assert.equal(changed.embeddedProject.tracks[0].notes[0].key,60);
+  const archive = zipFixture([['META-INF/container.xml','<container><rootfiles><rootfile full-path="test.xml"/></rootfiles></container>'],['test.xml',xml]]);
+  assert.deepEqual((await parseMxl(archive)).embeddedProject,project);
+});
+
+test('invalid, future and duplicate project data is ignored without losing a usable score', () => {
+  const project = sharingProject();
+  const xml = exportMusicXml(project,true);
+  const field = xml.match(/<miscellaneous-field[\s\S]+?<\/miscellaneous-field>/)[0];
+  const midi = exportMidi(project,true);
+  const plain = exportMidi(project);
+  const duplicate = new Uint8Array(midi.length*2-plain.length);
+  duplicate.set(midi);
+  duplicate.set(midi.subarray(plain.length),midi.length);
+  const malformed = midi.slice();
+  malformed[plain.length+8] = 255;
+  for (const score of [parseMidi(midi.slice(0,-10)),parseMidi(duplicate),parseMidi(malformed),
+      parseMusicXml(xml.replace('Schreger/1','Schreger/2')),parseMusicXml(xml.replace('"wow":8','"wow":108')),
+      parseMusicXml(xml.replace(field,field+field))]) {
+    assert.equal(score.embeddedProject,undefined);
+    assert.ok(score.parts[0].notes.length);
+    assert.match(score.warnings.join(' '),/Schreger/);
+  }
+});
+
+test('a project without audible notes can still be recovered from either file', () => {
+  const project = createProject();
+  project.tracks[0].notes.push(makeNote(60,0,PPQ,0));
+  const midi = parseMidi(exportMidi(project,true));
+  assert.equal(midi.parts.length,0);
+  assert.deepEqual(midi.embeddedProject,project);
+  assert.deepEqual(parseMusicXml(exportMusicXml(project,true)).embeddedProject,project);
+});

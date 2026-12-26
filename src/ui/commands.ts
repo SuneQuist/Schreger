@@ -207,6 +207,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Volume'], action: 'Boost an instrument or section up to 200% (+6.02 dB)', detail: '100% is unity gain. The volume automation lane remains independent.' },
       { keys: ['Shaping'], action: 'Choose a second preset for repeated notes or harder attacks', detail: 'Pause to set up variation for the whole instrument. Choose matching recordings in the same SoundFont.' },
       { keys: ['Effects'], action: 'Adjust Tape, Amp and Body on this instrument', detail: 'The settings apply to all its sections before the master effects.' },
+      { keys: ['Realism preset'], action: 'Apply an instrument preset in Effects', detail: 'Pause and apply the suggested preset or choose another. Apply suggestions to unset tracks skips tracks with existing effects or performance settings.' },
       { keys: ['Natural'], action: 'Add repeatable performance variation', detail: 'Pause and open Effects. Natural sets small timing, velocity, pitch, tone and envelope changes. Off restores the written notes.' },
       { keys: ['Noise level'], action: 'Add pick, hammer, breath or bow texture', detail: 'In Effects, choose a source and turn up Noise level. Brightness and Noise tail shape the sound.' },
       { keys: ['Recording'], action: 'Add recording character to the mix', detail: 'In Master, adjust tape speed variation, hiss, microphone tone, crosstalk and room reflections.' },
@@ -289,7 +290,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
         action: 'Import MIDI, MusicXML, MXL, PDF or a score image',
         detail: 'Open as a new composition with source settings, or insert at the marker. PDF and images require optional recognition assets.'
       },
-      { keys: ['Export'], action: 'Export MIDI, MusicXML or WAV' },
+      { keys: ['Export'], action: 'Export MIDI, MusicXML or WAV', detail: 'Include Schreger project adds an editable copy to one MIDI or MusicXML export, including muted tracks and unused notes. SoundFonts stay separate. Choose Import to restore the copy or read the standard score.' },
       { keys: ['+ / − instrument buttons'], action: 'Add or remove an instrument track' },
       { keys: ['Double-click instrument'], action: 'Open its editor' },
       { keys: ['M / S buttons'], action: 'Mute or solo an instrument' },

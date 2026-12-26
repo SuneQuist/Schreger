@@ -1,3 +1,4 @@
+import { projectField, withEmbeddedProject } from '../embedded-project';
 import { importedControls, limitValue, MAX_AUTOMATION_POINTS, sortedPoints, type AutomationPoint, type ImportedSound } from '../automation';
 import { importedMeterMap, clamp, makeNote, PPQ, MIN_BPM, MAX_BPM, MAX_PROJECT_BARS, MAX_PROJECT_TICKS, type Note, type TempoChange } from '../project';
 import { pitchFromSpelling, signatureFromFifths } from '../notation/pitch';
@@ -388,6 +389,15 @@ export function parseMusicXml(xml: string, options: MusicXmlOptions = {}): Impor
   if (root.localName !== 'score-partwise')
     throw Error('Expected partwise MusicXML (score-partwise).');
 
+  const fields = children(root, 'identification')
+    .flatMap(element => children(element, 'miscellaneous'))
+    .flatMap(element => children(element, 'miscellaneous-field'))
+    .filter(field => field.getAttribute('name') === projectField);
+  const payload = fields.length > 1 ? '' : fields[0]?.textContent?.trim();
+  return withEmbeddedProject(payload, () => readMusicXmlParts(root, options));
+}
+
+function readMusicXmlParts(root: Element, options: MusicXmlOptions): ImportedScore {
   const definitions = readDefinitions(root);
   const warnings = new Set<string>();
   const parts: ImportedPart[] = [];
