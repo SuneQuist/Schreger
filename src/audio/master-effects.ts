@@ -1,4 +1,4 @@
-import { cleanMix, type MixEffects } from '../core/mix';
+import { cleanMix, hasStudioFX, type MixEffects } from '../core/mix';
 
 type Colour = Exclude<MixEffects['model'], 'clean'>;
 
@@ -21,19 +21,65 @@ export function transferCurve(model: Colour) {
 export class MasterEffects {
   readonly input: GainNode;
   private dry: GainNode;
+  private sum: GainNode;
+  private studio?: AudioWorkletNode;
+  private transport?: { start: number; seed: number; volume: number };
   private body?: GainNode;
   private paths = new Map<Colour, { pre: GainNode; wet: GainNode }>();
 
   constructor(private context: BaseAudioContext, private output: AudioNode) {
     this.input = context.createGain();
     this.dry = context.createGain();
-    this.input.connect(this.dry).connect(output);
+    this.sum = context.createGain();
+    this.input.connect(this.dry).connect(this.sum);
+    this.sum.connect(output);
+  }
+
+  start(start: number, seed: number, volume: number) {
+    this.transport = { start, seed, volume: volume / 100 };
+    this.studio?.port.postMessage({ transport: this.transport });
+  }
+
+  level(volume: number) {
+    if (this.transport) this.transport.volume = volume / 100;
+    this.studio?.port.postMessage({ volume: volume / 100 });
+  }
+
+  stop() {
+    this.transport = undefined;
+    this.studio?.port.postMessage({ stop: true });
+  }
+
+  close() {
+    this.studio?.port.postMessage({ close: true });
+    this.studio?.disconnect();
+    this.studio = undefined;
+    this.sum.disconnect();
+  }
+
+  private configureStudio(settings: MixEffects) {
+    if (!hasStudioFX(settings)) {
+      if (this.studio) {
+        this.close();
+        this.sum.connect(this.output);
+      }
+      return;
+    }
+    if (!this.studio) {
+      this.studio = new AudioWorkletNode(this.context, 'schreger-studio-bus', {
+        outputChannelCount: [2], channelCountMode: 'explicit', channelCount: 2
+      });
+      this.sum.disconnect();
+      this.sum.connect(this.studio).connect(this.output);
+      if (this.transport) this.studio.port.postMessage({ transport: this.transport });
+    }
+    this.studio.port.postMessage({ settings });
   }
 
   private branch() {
     const sink = this.context.createGain();
     sink.gain.value = 0;
-    sink.connect(this.output);
+    sink.connect(this.sum);
     return sink;
   }
 
@@ -71,6 +117,7 @@ export class MasterEffects {
   }
 
   set(settings: MixEffects = cleanMix) {
+    this.configureStudio(settings);
     const { model, drive, blend, body } = settings;
     const mix = model === 'clean' ? 0 : blend / 100;
     const now = this.context.currentTime;

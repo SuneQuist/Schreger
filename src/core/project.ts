@@ -1,4 +1,4 @@
-import { MAX_VOLUME, type MixEffects } from './mix';
+import { MAX_VOLUME, type MixEffects, type Feel, feelLimits, profiles, studioControls } from './mix';
 import { additionalSoundDefaults, readAutomation, migrateLegacyVolume, MAX_AUTOMATION_POINTS, type AutomationPoint } from './automation';
 
 export const PPQ = 960;
@@ -85,11 +85,13 @@ export interface ArrangementSection {
 export interface Variation {
   mode: 'roundRobin' | 'velocity';
   threshold: number;
+  fade?: number;
   alternate: Pick<Patch, 'name' | 'program' | 'bankMSB' | 'bankLSB'>;
 }
 
 export interface Track {
   variation?: Variation;
+  feel?: Feel;
   mixEffects?: MixEffects;
   id: string;
   name: string;
@@ -505,19 +507,31 @@ export function parseProject(text: string): Project {
     tracks: []
   };
 
-  function readEffects(raw: unknown): MixEffects {
+  function readEffects(raw: unknown, master = false): MixEffects {
     const mix = readObject(raw);
     if (mix.model !== 'clean' && mix.model !== 'tape' && mix.model !== 'amp')
       throw Error('Invalid mix effect.');
-    return {
+    const result: MixEffects = {
       model: mix.model,
       drive: readNumber(mix.drive, 0, 100),
       blend: readNumber(mix.blend, 0, 100),
       body: readNumber(mix.body, 0, 100)
     };
+    for (const key of studioControls) {
+      if (mix[key] === undefined) continue;
+      if (key !== 'room' && master !== ['hiss', 'wow', 'flutter', 'crosstalk', 'mic'].includes(key))
+        throw Error('Effect is not supported on this bus.');
+      result[key] = readNumber(mix[key], 0, 100);
+    }
+    if (mix.profile !== undefined) {
+      const profile = profiles.find(name => name === mix.profile);
+      if (!profile || master) throw Error('Invalid instrument noise profile.');
+      result.profile = profile;
+    }
+    return result;
   }
 
-  if (data.mixEffects !== undefined) project.mixEffects = readEffects(data.mixEffects);
+  if (data.mixEffects !== undefined) project.mixEffects = readEffects(data.mixEffects, true);
 
   if (data.keySignature !== undefined) {
     const signature = readString(data.keySignature);
@@ -668,6 +682,13 @@ export function parseProject(text: string): Project {
       notes: []
     };
 
+    if (trackData.feel !== undefined) {
+      const rawFeel = readObject(trackData.feel);
+      const feel = {} as Feel;
+      for (const key of Object.keys(feelLimits) as (keyof Feel)[])
+        feel[key] = readNumber(rawFeel[key], 0, feelLimits[key]);
+      track.feel = feel;
+    }
     if (trackData.mixEffects !== undefined) track.mixEffects = readEffects(trackData.mixEffects);
 
     if (trackData.variation !== undefined) {
@@ -678,6 +699,7 @@ export function parseProject(text: string): Project {
       track.variation = {
         mode: variation.mode,
         threshold: readNumber(variation.threshold, 2, 127, true),
+        ...(variation.fade !== undefined && { fade: readNumber(variation.fade, 0, 24, true) }),
         alternate: {
           name: readString(alternate.name),
           program: readNumber(alternate.program, 0, 127, true),

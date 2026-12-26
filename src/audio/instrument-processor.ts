@@ -3,9 +3,16 @@
 // of folding the whole bank into 16 visualization channels.
 import { BasicSynthesizerCore, type BasicSynthesizerMessage, type SynthCoreConfig } from 'spessasynth_lib';
 
+import { Mechanics } from './mechanics';
+import { shapeVoices, type AttackShape, type VoiceSource } from './voice-touch';
+import type { MixEffects } from '../core/mix';
+
+declare const sampleRate: number;
 declare class AudioWorkletProcessor { readonly port: MessagePort }
-declare function registerProcessor(name: string, processor: typeof StudioProcessor): void;
-type Route = { type: 'instrumentOutput'; channel: number; slot: number };
+declare function registerProcessor(name: string, processor: typeof StudioProcessor | typeof StudioBus): void;
+type Route = { type: 'instrumentOutput'; channel: number; slot: number }
+  | { type: 'mechanics'; slot: number; settings?: MixEffects }
+  | { type: 'attackShape'; id: number; shape: AttackShape };
 
 class StudioCore extends BasicSynthesizerCore {
   private slots = new Map<number, number>();
@@ -13,12 +20,63 @@ class StudioCore extends BasicSynthesizerCore {
   private targets: Float32Array[][] = [];
   private discard = [new Float32Array(128), new Float32Array(128)];
   private stopped = false;
+  private mechanics = new Map<number, Mechanics>();
+  private pending = new Map<number, AttackShape[]>();
+
+  // Only the call to getVoices is version-specific. Apply offsets to a
+  // private copy at note-on, before SpessaSynth initializes envelopes.
+  private installTouch() {
+    const synth = this.synthesizer as typeof this.synthesizer & Partial<VoiceSource>;
+    const get = synth.getVoices?.bind(synth);
+    let shape: AttackShape | undefined;
+    if (get) synth.getVoices = (channel, key, velocity) => {
+      const voices = get(channel, key, velocity);
+      return shape ? shapeVoices(voices, shape) : voices;
+    };
+    const on = synth.noteOn.bind(synth);
+    const off = synth.noteOff.bind(synth);
+    const cc = synth.controllerChange.bind(synth);
+    synth.controllerChange = (channel, controller, value) => {
+      if (controller === 120 || controller === 123) {
+        const slot = this.slots.get(channel);
+        if (slot) this.mechanics.get(slot)?.clear(channel);
+      }
+      cc(channel, controller, value);
+    };
+    synth.noteOn = (channel, key, velocity) => {
+      const id = channel * 128 + key;
+      const queue = this.pending.get(id);
+      shape = queue?.shift();
+      if (queue && !queue.length) this.pending.delete(id);
+      const slot = this.slots.get(channel);
+      if (slot) this.mechanics.get(slot)?.press(id, velocity, shape?.touch?.seed ?? 0);
+      try { on(channel, key, velocity); }
+      finally { shape = undefined; }
+    };
+    synth.noteOff = (channel, key) => {
+      const slot = this.slots.get(channel);
+      if (slot) this.mechanics.get(slot)?.lift(channel * 128 + key);
+      off(channel, key);
+    };
+  }
 
   constructor(config: SynthCoreConfig, port: MessagePort) {
     super(config, (messages, transfer) => port.postMessage(messages, transfer ?? []));
     void this.synthesizer.ready.then(() => {
+      this.installTouch();
       port.onmessage = ({ data }: MessageEvent<BasicSynthesizerMessage | Route>) => {
-        if (data.type === 'instrumentOutput') {
+        if (data.type === 'attackShape') {
+          const queue = this.pending.get(data.id);
+          if (queue) queue.push(data.shape);
+          else this.pending.set(data.id, [data.shape]);
+        } else if (data.type === 'mechanics') {
+          const noise = this.mechanics.get(data.slot);
+          if (!data.settings) this.mechanics.delete(data.slot);
+          else if (noise) noise.settings = data.settings;
+          else this.mechanics.set(data.slot, new Mechanics(sampleRate, data.settings));
+        } else if (data.type === 'instrumentOutput') {
+          const previous = this.slots.get(data.channel);
+          if (previous && previous !== data.slot) this.mechanics.get(previous)?.clear(data.channel);
           if (data.slot) this.slots.set(data.channel, data.slot);
           else this.slots.delete(data.channel);
           this.active = new Set(this.slots.values());
@@ -57,6 +115,7 @@ class StudioCore extends BasicSynthesizerCore {
           left[i] -= stem[0][i];
           right[i] -= stem[1][i];
         }
+        this.mechanics.get(slot)?.process(stem[0], stem[1]);
       }
     }
     this.finishBlock();
@@ -76,3 +135,28 @@ class StudioProcessor extends AudioWorkletProcessor {
 }
 
 registerProcessor('schreger-synth', StudioProcessor);
+
+import { StudioDSP, type StudioMessage } from './studio-dsp';
+declare const currentFrame: number;
+
+class StudioBus extends AudioWorkletProcessor {
+  private dsp = new StudioDSP(sampleRate);
+  private closed = false;
+  private silence = new Float32Array(128);
+  constructor() {
+    super();
+    this.port.onmessage = ({ data }: MessageEvent<StudioMessage>) => {
+      if (data.close) this.closed = true;
+      else this.dsp.update(data);
+    };
+  }
+  process(inputs: Float32Array[][], outputs: Float32Array[][]) {
+    if (this.closed) return false;
+    const [l, r] = outputs[0];
+    if (this.silence.length !== l.length) this.silence = new Float32Array(l.length);
+    const a = inputs[0][0] ?? this.silence;
+    this.dsp.process(a, inputs[0][1] ?? a, l, r, currentFrame);
+    return true;
+  }
+}
+registerProcessor('schreger-studio-bus', StudioBus);

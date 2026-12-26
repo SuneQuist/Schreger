@@ -19,6 +19,8 @@ const result = await build({
 const [bundle] = Array.isArray(result) ? result : [result];
 const chunk = bundle.output.find(item => item.type === 'chunk' && item.isEntry);
 if (!chunk || !chunk.code.includes('schreger-synth')) throw Error('Audio worklet build failed.');
+if (!chunk.code.includes('.getVoices(') || !chunk.code.includes('.generators.set('))
+  throw Error('Incompatible SpessaSynth voice adapter. Use spessasynth_lib 4.4.13 and spessasynth_core 4.4.16.');
 mkdirSync(dirname(destination), { recursive: true });
 writeFileSync(destination, chunk.code);
 console.log('Audio worklet prepared with instrument routing.');

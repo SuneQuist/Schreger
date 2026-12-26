@@ -23,7 +23,7 @@
     const patch = choices.find(p => patchId(p) === id);
     if (!patch) return onChange();
     const { name, bankMSB, bankLSB, program } = patch;
-    onChange({ mode: variation?.mode ?? 'roundRobin', threshold: variation?.threshold ?? 96,
+    onChange({ ...variation, mode: variation?.mode ?? 'roundRobin', threshold: variation?.threshold ?? 96,
       alternate: { name, bankMSB, bankLSB, program } });
   }
 </script>
@@ -53,6 +53,10 @@
           <input type="range" min="2" max="127" value={variation.threshold} {disabled}
             onchange={event => update({ threshold: event.currentTarget.valueAsNumber })} />
         </label>
+        <label>Crossfade · ±{variation.fade ?? 0}
+          <input type="range" min="0" max="24" value={variation.fade ?? 0} {disabled}
+            onchange={event => update({ fade: event.currentTarget.valueAsNumber })} />
+        </label>
       {/if}
     {/if}
     <label>Audition velocity · {auditionVelocity}
@@ -64,6 +68,8 @@
       Choose a second preset from the same SoundFont to alternate repeated notes or switch on harder attacks.
     {:else if variation.mode === 'roundRobin'}
       Each pitch alternates between {primary.name} and {variation.alternate.name}.
+    {:else if variation.fade}
+      The two presets blend around velocity {variation.threshold} during playback, live keyboard input and WAV export. The single-note preview uses the nearer preset.
     {:else}
       Velocities 1–{variation.threshold - 1} play {primary.name}. {variation.threshold} and up play {variation.alternate.name}.
     {/if}

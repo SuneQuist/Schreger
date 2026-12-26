@@ -63,6 +63,8 @@
     "../src/audio/scheduler.ts",
     "../src/audio/gain.ts",
     "../src/audio/master-effects.ts",
+    "../src/audio/mechanics.ts",
+    "../src/audio/studio-dsp.ts",
     "../src/audio/instrument-routes.ts",
     "../src/audio/live-sound.ts",
     "../src/ui/sound-history.ts",

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MAX_VOLUME, type MixEffects } from './core/mix';
+  import { MAX_VOLUME, hasEffects, type MixEffects } from './core/mix';
   import { formatNumber, readDisplayedNumber, gainLabel } from './ui/numbers';
   import { canApplySoundHistory } from './ui/sound-history';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
@@ -1579,10 +1579,9 @@
 
     try {
       const fx = project.mixEffects;
-      if ((fx && (fx.body > 0 || fx.model !== 'clean' && fx.blend > 0) || project.masterVolume > 100 ||
-        project.tracks.some(track => track.variation || (track.mixEffects && (track.mixEffects.body > 0 ||
-          track.mixEffects.model !== 'clean' && track.mixEffects.blend > 0)) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
-        !window.confirm('MIDI and MusicXML use the main preset and limited controller levels. Choose WAV to keep instrument and master effects, boosts and preset switching. Continue?'))
+      if ((hasEffects(fx) || project.masterVolume > 100 ||
+        project.tracks.some(track => track.feel || track.variation || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
+        !window.confirm('MIDI and MusicXML use the main preset and limited controller levels. Choose WAV to keep instrument and master effects, performance variation, boosts and preset switching. Continue?'))
         return;
       if (format === 'midi') {
         const data = exportMidi(project);
@@ -2584,7 +2583,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.17">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.18">Schreger</div>
 
       <input
         class="project-name"
@@ -2687,7 +2686,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.17">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.18">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3243,6 +3242,7 @@
 
 {#if soundboardOpen}
   <Soundboard {presets} onMaster={changeMaster} onEffects={changeEffects}
+    onFeel={feel => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, feel })); }}
     onVariation={variation => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, variation })); }}
     onInstrumentEffects={changeInstrumentEffects} name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}
     sections={soundSections} sectionId={soundSection?.id ?? null} onScope={changeSoundScope} onInherit={resetSectionSound}

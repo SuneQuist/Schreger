@@ -231,7 +231,7 @@ export class TrackMonitor {
     }
   }
 
-  preview(track: Track, key: number, velocity: number) {
+  preview(track: Track, key: number, velocity: number, touch?: Event['touch']) {
     if (this.closed || track.id !== this.trackId)
       return;
 
@@ -239,7 +239,7 @@ export class TrackMonitor {
     if (velocity <= 0) return;
     this.previewTrack = track;
     this.driver.configure(0, this.withSound(track, true), 0, true);
-    this.driver.send(0, { lane: 0, key, velocity, on: true, time: 0 }, this.driver.now());
+    this.driver.send(0, { lane: 0, key, velocity, ...(touch && { touch: { ...touch, velocity: 0 } }), on: true, time: 0 }, this.driver.now());
   }
 
   releasePreview(key: number) {

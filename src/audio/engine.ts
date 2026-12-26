@@ -17,7 +17,8 @@ import {
   buildClicks, countInClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
   catchUpMissedEvents, WindowCursor, type Click, type PlaybackWindow, type TransportOptions
 } from './transport';
-import { attackVelocity, buildPlan, voiceSettings, channelPitch, type Event, type PlaybackPlan } from './plan';
+import { performanceFor, blendAttenuation } from './feel';
+import { attackAttenuation, attackVelocity, buildPlan, voiceSettings, channelPitch, type Event, type PlaybackPlan } from './plan';
 import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type SoundSettings } from '../core/project';
 import { pcmWav } from '../export/wav';
 import type { CatalogBank } from '../core/catalog';
@@ -87,6 +88,7 @@ export class AudioEngine {
   private previewTimer: number | undefined;
   private closed = false;
   private masterVolume = 70;
+  private auditionIndex = 0;
   private effects?: MasterEffects;
   private audition = new WeakMap<NonNullable<Track['variation']>, Set<number>>();
   private recorderLoaded = false;
@@ -443,6 +445,7 @@ export class AudioEngine {
 
   setMaster(volume: number) {
     this.masterVolume = clamp(volume, 0, MAX_VOLUME);
+    this.effects?.level(this.masterVolume);
 
     for (const bank of this.banks.values())
       bank.synth.setSystemParameter('gain', masterGain(this.masterVolume));
@@ -522,8 +525,11 @@ export class AudioEngine {
       this.sendControl(bank, channel, event.control.parameter, event.control.value, time);
     else if (event.on) {
       const velocity = attackVelocity(event);
-      if (velocity > 0)
+      if (velocity > 0) {
+        if (event.touch || event.fade)
+          bank.routes?.shape(channel, event.key, { touch: event.touch, attenuation: attackAttenuation(event) });
         bank.synth.noteOn(channel, event.key, velocity, { time });
+      }
     }
     else
       bank.synth.noteOff(channel, event.key, { time });
@@ -656,18 +662,29 @@ export class AudioEngine {
       throw error;
     }
     const next = new Set<number>();
-    const held = new Map<number, number>();
+    const held = new Map<number, number[]>();
+    let index = 0;
     const voice = heldVoice(
       () => this.context.currentTime,
       (key, velocity) => {
         if (velocity <= 0) return;
-        const channel = chooseAlternate(track, key, velocity, next) ? extra[0] : 0;
-        held.set(key, channel);
-        bank.synth.noteOn(channel, key, velocity);
+        const v = track.variation;
+        const touch = track.feel && performanceFor(track.feel, ++index, track.id, key);
+        const pressed: number[] = [];
+        const chosen = chooseAlternate(track, key, velocity, next) ? extra[0] : 0;
+        for (const channel of channels) {
+          const attenuation = v?.mode === 'velocity' && v.fade
+            ? blendAttenuation(velocity, v.threshold, v.fade, channel !== 0)
+            : channel === chosen ? 0 : Infinity;
+          if (!Number.isFinite(attenuation)) continue;
+          if (touch || attenuation) bank.routes?.shape(channel, key, { touch, attenuation });
+          bank.synth.noteOn(channel, key, clamp(velocity + (touch?.velocity ?? 0), 1, 127));
+          pressed.push(channel);
+        }
+        held.set(key, pressed);
       },
       key => {
-        const channel = held.get(key);
-        if (channel !== undefined) bank.synth.noteOff(channel, key);
+        for (const channel of held.get(key) ?? []) bank.synth.noteOff(channel, key);
         held.delete(key);
       },
       () => {
@@ -714,6 +731,11 @@ export class AudioEngine {
 
     const monitor = this.monitorTarget?.player;
 
+    const touch = track.feel && performanceFor(track.feel, ++this.auditionIndex, track.id, key);
+    if (touch) {
+      bank.routes?.shape(0, key, { touch, attenuation: 0 });
+      velocity = clamp(velocity + touch.velocity, 1, 127);
+    }
     bank.synth.noteOn(0, key, velocity);
 
     this.previewTimer = window.setTimeout(() => {
@@ -727,7 +749,7 @@ export class AudioEngine {
       this.previewTimer = undefined;
     }, 350);
 
-    this.updateMonitor(target => target.player?.preview(track, key, velocity));
+    this.updateMonitor(target => target.player?.preview(track, key, velocity, touch));
   }
 
   stopPreview(keepPerformance = false, reuseRoute = false) {
@@ -824,6 +846,7 @@ export class AudioEngine {
       const firstBeat = this.context.currentTime + .09;
       const start = firstBeat + (countIn?.duration ?? 0);
 
+      this.effects?.start(start, project.seed, project.masterVolume);
       const session: Session = {
         channels,
         plan,
@@ -1125,6 +1148,7 @@ export class AudioEngine {
   }
 
   stop(keepPerformance = false) {
+    this.effects?.stop();
     this.generation++;
     this.stopPreview(keepPerformance);
     this.updateMonitor(target => { void target.player?.follow(undefined); });
@@ -1189,6 +1213,7 @@ export class AudioEngine {
     }
 
     this.banks.clear();
+    this.effects?.close();
     void this.context.close();
   }
 }

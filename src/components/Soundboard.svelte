@@ -9,16 +9,17 @@
   import { attachTransportKeys } from '../ui/transport-keys';
   import MasterPanel from './MasterPanel.svelte';
   import VariationPanel from './VariationPanel.svelte';
-  import type { MixEffects } from '../core/mix';
+  import type { MixEffects, Feel } from '../core/mix';
   import type { Patch, Variation } from '../core/project';
   import SoundPanel from './SoundPanel.svelte';
   import AutomationPanel from './AutomationPanel.svelte';
   import type { AutomationPoint } from '../core/automation';
   import SoundAnalyzer from './SoundAnalyzer.svelte';
 
-  let { name, presets, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
+  let { name, presets, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
     notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized }: {
     presets: Patch[];
+    onFeel: (feel?: Feel) => void;
     onVariation: (variation?: Variation) => void;
     onMaster: (volume: number) => void;
     onInstrumentEffects: (settings: MixEffects) => void;
@@ -219,7 +220,7 @@
           </div>
           {#if panel === 'effects'}
             <div class="board-pane">
-              <MasterPanel {disabled} settings={track.mixEffects}
+              <MasterPanel {disabled} settings={track.mixEffects} feel={track.feel} {onFeel} {playing}
                 onPreview={settings => engine?.setInstrumentEffects(track.id, settings)} onChange={onInstrumentEffects} />
             </div>
           {:else if master}

@@ -1,3 +1,5 @@
+import { random01, performanceFor, blendAttenuation, type Touch } from './feel';
+export { random01 } from './feel';
 import { MAX_VOLUME } from '../core/mix';
 import { alternateTrack, chooseAlternate } from './variation';
 import { sampledAutomation, hasAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS, type AutomationPoint } from '../core/automation';
@@ -38,6 +40,8 @@ interface Attack { value: number }
 
 export interface Event {
   attack?: Attack;
+  touch?: Touch;
+  fade?: { threshold: number; width: number; alternate: boolean };
   minVelocity?: number;
   maxVelocity?: number;
   time: number;
@@ -50,7 +54,15 @@ export interface Event {
 
 export function attackVelocity(event: Event) {
   const velocity = event.attack?.value ?? event.velocity;
-  return velocity >= (event.minVelocity ?? 1) && velocity <= (event.maxVelocity ?? 127) ? velocity : 0;
+  if (!velocity || velocity < (event.minVelocity ?? 1) || velocity > (event.maxVelocity ?? 127)) return 0;
+  if (event.fade && !Number.isFinite(attackAttenuation(event))) return 0;
+  // Keep the intended preset split, silence and hard accents intact.
+  return event.touch ? clamp(velocity + event.touch.velocity, 1, 127) : velocity;
+}
+
+export function attackAttenuation(event: Event) {
+  const f = event.fade;
+  return f ? blendAttenuation(event.attack?.value ?? event.velocity, f.threshold, f.width, f.alternate) : 0;
 }
 
 export interface PlaybackPlan {
@@ -60,27 +72,12 @@ export interface PlaybackPlan {
   end: number;
 }
 
-// Stable per-note/per-voice random number, unaffected by unrelated edits.
-export function random01(seed: number, id: string, voice: number): number {
-  let hash = (seed ^ Math.imul(voice + 1, 0x9e3779b9)) >>> 0;
-
-  for (let index = 0; index < id.length; index++)
-    hash = Math.imul(hash ^ id.charCodeAt(index), 16777619) >>> 0;
-
-  hash ^= hash >>> 16;
-  hash = Math.imul(hash, 0x7feb352d);
-  hash ^= hash >>> 15;
-  hash = Math.imul(hash, 0x846ca68b);
-  hash ^= hash >>> 16;
-
-  return (hash >>> 0) / 4294967296;
-}
-
 export function buildPlan(project: Project, editable = false): PlaybackPlan {
   const attacks = editable ? new Map<string, Map<string, Attack>>() : undefined;
   const lanes: Lane[] = [];
   const events: Event[] = [];
   const tempo = new TempoMap(project);
+  const controls = new Map<string, AutomationPoint[]>();
 
   let end = tempo.duration;
 
@@ -91,7 +88,8 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
       attacks.set(source.id, cells);
       for (const note of source.notes) cells.set(note.id, { value: note.velocity });
     }
-    const split = editable && source.variation?.mode === 'velocity' ? source.variation.threshold : 0;
+    const fade = source.variation?.mode === 'velocity' ? source.variation.fade ?? 0 : 0;
+    const split = (editable || fade) && source.variation?.mode === 'velocity' ? source.variation.threshold : 0;
     // Runs can coalesce disjoint sections. Assign takes in arrangement order,
     // before distributing events to runs, repetition voices and overlap lanes.
     const alternates = new Set<Track['notes'][number]>();
@@ -106,6 +104,10 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
       if (!track.notes.length)
         continue;
 
+      const points = sampledAutomation(track, tempo, songTicks(project));
+      controls.set(track.id, points);
+      // Keep attacks on their intended side of MIDI controller changes.
+      const boundaries = source.feel?.timing ? points.map(point => tempo.secondsAt(point.tick)) : [];
       const repetition = track.sound.repetition;
       const alternate = alternateTrack(track);
 
@@ -124,14 +126,31 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
               ? random01(project.seed, note.id, voice) * repetition.offsetMs
               : repetition.offsetMs * voice / Math.max(1, repetition.voices - 1);
 
-          const start = tempo.secondsAt(note.start) + spread / 1000;
-          const finish = tempo.secondsAt(note.start + note.duration) + spread / 1000;
+          const onset = tempo.secondsAt(note.start);
+          const endTime = tempo.secondsAt(note.start + note.duration);
+          const touch = source.feel && performanceFor(source.feel, project.seed,
+            source.id + '/' + note.id + '/' + note.start, voice);
+          // Shift both edges together. Protect tick zero and very short notes.
+          const limit = Math.min(onset, (endTime - onset) * .25);
+          const base = onset + spread / 1000;
+          let start = base + clamp((touch?.timing ?? 0) / 1000, -limit, limit);
+          if (boundaries.length && start !== base) {
+            let lo = 0, hi = boundaries.length;
+            while (lo < hi) {
+              const mid = (lo + hi) >>> 1;
+              if (boundaries[mid] <= base) lo = mid + 1;
+              else hi = mid;
+            }
+            if (lo) start = Math.max(start, boundaries[lo - 1]);
+            if (lo < boundaries.length) start = Math.min(start, Math.max(base, boundaries[lo] - 1e-6));
+          }
+          const finish = endTime + spread / 1000 + (start - base);
 
-          return { note, start, finish };
+          return { note, start, finish, touch };
         })
           .sort((left, right) => left.start - right.start || left.note.id.localeCompare(right.note.id));
 
-        for (const { note, start, finish } of notes) {
+        for (const { note, start, finish, touch } of notes) {
           // A live edit can cross a velocity split. Prepare both channels
           // so switching presets never interrupts a different held pitch.
           for (let side = 0; side < (split ? 2 : 1); side++) {
@@ -158,7 +177,8 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
               key: note.key,
               velocity: note.velocity,
               ...(editable && { attack: cells.get(note.id) }),
-              ...(split && { minVelocity: useAlternate ? split : 1, maxVelocity: useAlternate ? 127 : split - 1 }),
+              ...(touch && { touch }),
+              ...(fade ? { fade: { threshold: split, width: fade, alternate: useAlternate } } : split && { minVelocity: useAlternate ? split : 1, maxVelocity: useAlternate ? 127 : split - 1 }),
               on: true
             }, {
               time: finish,
@@ -177,13 +197,8 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
 
   // Compile one automation timeline per instrument, then replicate it over
   // its leased overlap/repetition channels. No extra synth voices are needed.
-  const controls = new Map<string, AutomationPoint[]>();
   for (const [index, lane] of lanes.entries()) {
-    let points = controls.get(lane.track.id);
-    if (!points) {
-      points = sampledAutomation(lane.track, tempo, songTicks(project));
-      controls.set(lane.track.id, points);
-    }
+    const points = controls.get(lane.track.id)!;
     if (events.length + points.length > MAX_AUTOMATION_EVENTS)
       throw Error('Playback event limit exceeded. Reduce automation density or layering.');
     for (const control of points)

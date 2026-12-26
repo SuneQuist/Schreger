@@ -1,5 +1,6 @@
 import { MasterEffects } from './master-effects';
-import type { MixEffects } from '../core/mix';
+import type { AttackShape } from './voice-touch';
+import { hasEffects, type MixEffects } from '../core/mix';
 
 // One stereo return per project instrument, plus live and overdub sources.
 // The complete mix stays on output zero and remains untouched when bypassed.
@@ -25,6 +26,15 @@ export class InstrumentRoutes {
     else this.set(trackId, settings);
   }
 
+  // Same MessagePort as the immediately following scheduled noteOn.
+  shape(channel: number, key: number, shape: AttackShape) {
+    this.node.port.postMessage({ type: 'attackShape', id: channel * 128 + key, shape });
+  }
+
+  private mechanics(slot: number, settings?: MixEffects) {
+    this.node.port.postMessage({ type: 'mechanics', slot, settings: settings?.noise ? settings : undefined });
+  }
+
   private route(channel: number, slot: number) {
     this.node.port.postMessage({ type: 'instrumentOutput', channel, slot });
   }
@@ -33,9 +43,10 @@ export class InstrumentRoutes {
     const existing = this.inserts.get(trackId);
     if (existing) {
       existing.effects.set(settings);
+      this.mechanics(existing.slot, settings);
       return;
     }
-    if (!settings || (!settings.body && (settings.model === 'clean' || !settings.blend))) return;
+    if (!hasEffects(settings)) return;
     const channels = [...this.owners].filter(([, id]) => id === trackId);
     if (!channels.length) return;
     const inUse = new Set([...this.inserts.values()].map(item => item.slot));
@@ -45,6 +56,7 @@ export class InstrumentRoutes {
     const returnNode = this.node.context.createGain();
     const effects = new MasterEffects(this.node.context, returnNode);
     effects.set(settings);
+    this.mechanics(slot, settings);
     returnNode.connect(this.destination);
     this.node.connect(effects.input, slot);
     this.inserts.set(trackId, { slot, effects, returnNode });
@@ -60,7 +72,9 @@ export class InstrumentRoutes {
     this.route(channel, 0);
     for (const owner of this.owners.values()) if (owner === id) return;
     this.node.disconnect(insert.effects.input, insert.slot);
+    insert.effects.close();
     insert.returnNode.disconnect();
+    this.mechanics(insert.slot);
     this.inserts.delete(id);
   }
 
