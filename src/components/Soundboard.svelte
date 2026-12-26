@@ -16,11 +16,12 @@
   import type { AutomationPoint } from '../core/automation';
   import SoundAnalyzer from './SoundAnalyzer.svelte';
 
-  let { name, presets, onVariation, onMaster, onEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
+  let { name, presets, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
     notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized }: {
     presets: Patch[];
     onVariation: (variation?: Variation) => void;
     onMaster: (volume: number) => void;
+    onInstrumentEffects: (settings: MixEffects) => void;
     onEffects: (settings: MixEffects) => void;
     sections: ArrangementSection[];
     sectionId: string | null;
@@ -63,7 +64,7 @@
   let monitorStatus = $state('');
   let auditionVelocity = $state(100);
   let backdropPress = false;
-  let panel = $state<'sound' | 'shaping' | 'automation' | 'master'>('sound');
+  let panel = $state<'sound' | 'shaping' | 'automation' | 'effects' | 'master'>('sound');
   let master = $derived(panel === 'master');
   // Memoize the primitive ID: the parent track object changes for every saved
   // knob gesture, but the analyzer should keep its existing synthesizer.
@@ -124,6 +125,7 @@
       engine?.setEffects(project.mixEffects);
       engine?.setMaster(project.masterVolume);
     }
+    if (panel === 'effects') engine?.setInstrumentEffects(track.id, track.mixEffects);
     panel = next;
     boardScroll.scrollTop = 0;
   }
@@ -170,7 +172,9 @@
         <button class="board-close" bind:this={closeButton} aria-label="Close Soundboard" title="Close (Esc)" onclick={() => dialog.close()}>×</button>
       </header>
 
-      {#if !master}
+      {#if panel === 'effects'}
+        <div class="board-scope"><small>Only this instrument · before master processing</small></div>
+      {:else if !master}
       <div class="board-scope">
         <label>Apply to
           <select aria-label="Soundboard scope" value={sectionId ?? ''} {disabled}
@@ -195,6 +199,7 @@
         <button class:primary={panel === 'sound'} aria-pressed={panel === 'sound'} onclick={() => selectPanel('sound')}>Sound</button>
         <button class:primary={panel === 'shaping'} aria-pressed={panel === 'shaping'} onclick={() => selectPanel('shaping')}>Shaping</button>
         <button class:primary={panel === 'automation'} aria-pressed={panel === 'automation'} onclick={() => selectPanel('automation')}>Automation{track.automation?.length ? ` · ${track.automation.length}` : ''}</button>
+        <button class={panel === 'effects' ? 'primary' : ''} aria-pressed={panel === 'effects'} onclick={() => selectPanel('effects')}>Effects</button>
         <button class={master ? 'primary' : ''} aria-pressed={master} onclick={() => selectPanel('master')}>Master</button>
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrolling region is keyboard accessible.) -->
@@ -212,7 +217,12 @@
           <div class="board-pane" class:inactive={panel !== 'automation'} inert={panel !== 'automation'}>
             <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} />
           </div>
-          {#if master}
+          {#if panel === 'effects'}
+            <div class="board-pane">
+              <MasterPanel {disabled} settings={track.mixEffects}
+                onPreview={settings => engine?.setInstrumentEffects(track.id, settings)} onChange={onInstrumentEffects} />
+            </div>
+          {:else if master}
             <div class="board-pane">
               <MasterPanel {disabled} volume={project.masterVolume} settings={project.mixEffects} {onMaster}
                 onPreviewMaster={value => engine?.setMaster(value)}
@@ -220,7 +230,7 @@
             </div>
           {/if}
         </div>
-        {#if !master}<small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>{/if}
+        {#if !master && panel !== 'effects'}<small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>{/if}
         <SoundAnalyzer {monitor} {master} status={monitorStatus} />
       </div>
 
@@ -351,8 +361,10 @@
   @media (pointer: coarse) {
     .soundboard { max-height: calc(100dvh - 12px - 2 * max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px))); }
   }
-  @media (max-width: 460px) {
-    .board-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 510px) {
+    .board-tabs { flex-wrap: wrap; }
+    .board-tabs button { flex: 1 1 28%; }
+    .board-tabs button:nth-child(3) { flex-basis: 36%; }
   }
   @media (max-width: 360px) {
     .board-header { gap: 4px; }

@@ -24,6 +24,18 @@ const assert = require('node:assert/strict');
     assert.equal(await slider('Volume').inputValue(), '80');
     await button('Redo').click();
     assert.equal(await slider('Volume').inputValue(), '200');
+    await button('Effects').click();
+    await button('Tape').click();
+    await slider('Body').press('End');
+    await button('Undo').click();
+    assert.equal(await slider('Body').inputValue(), '0');
+    await button('Redo').click();
+    assert.equal(await slider('Body').inputValue(), '100');
+    await button('Master').click();
+    assert.equal(await button('Clean').getAttribute('aria-pressed'), 'true');
+    assert.equal(await slider('Body').inputValue(), '0');
+    await button('Effects').click();
+    assert.equal(await button('Tape').getAttribute('aria-pressed'), 'true');
     await button('Shaping').click();
     const alternate = board.getByRole('combobox', { name: 'Alternate preset', exact: true });
     await alternate.locator('option').nth(1).waitFor({ state: 'attached' });
@@ -47,7 +59,7 @@ const assert = require('node:assert/strict');
     await board.locator('.analyzer-readouts').getByText(/dBFS/).first().waitFor();
     console.log('Live output', await board.locator('.analyzer-readouts').innerText());
     await page.setViewportSize({ width: 375, height: 812 });
-    for (const name of ['Master', 'Shaping', 'Sound', 'Automation']) {
+    for (const name of ['Effects', 'Master', 'Shaping', 'Sound', 'Automation']) {
       await button(name).click();
       assert.equal(await board.locator('.board-scroll').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, name);
     }
@@ -96,7 +108,7 @@ const assert = require('node:assert/strict');
 
     const capture = await page.evaluate(async () => {
       const { AudioEngine } = await import('/src/audio/engine.ts');
-      const { createProject, makeNote, PPQ } = await import('/src/core/project.ts');
+      const { createProject, makeNote, makeTrack, PPQ } = await import('/src/core/project.ts');
       const engine = await AudioEngine.create();
       try {
         const project = createProject();
@@ -104,6 +116,43 @@ const assert = require('node:assert/strict');
         project.bpm = 240;
         project.mixEffects = { model: 'amp', blend: 50, drive: 35, body: 10 };
         const track = project.tracks[0];
+        track.mixEffects = { model: 'tape', blend: 60, drive: 30, body: 15 };
+        // Exercise two stems 16 channels apart, which would collide on
+        // the stock visualization outputs. Only the last track is audible.
+        const group = Array.from({ length: 17 }, (_, i) => {
+          const t = makeTrack(track.instrument);
+          t.sound.volume = i === 16 ? 90 : 0;
+          t.notes = [makeNote(60, 0, PPQ * 3, 110)];
+          return t;
+        });
+        group[0].mixEffects = track.mixEffects;
+        if (!await engine.play({ ...project, tracks: group }, () => {}, {
+          loop: true, metronome: false, editVelocities: true
+        })) throw Error('Playback failed');
+        engine.setInstrumentEffects(group[16].id, project.mixEffects);
+        const routes = engine.banks.get('generaluser').routes;
+        const meters = [0, 16].map(i => {
+          const meter = engine.context.createAnalyser();
+          routes.node.connect(meter, routes.inserts.get(group[i].id).slot);
+          return meter;
+        });
+        const levels = [0, 0];
+        for (let k = 0; k < 12; k++) {
+          await new Promise(resolve => setTimeout(resolve, 50));
+          meters.forEach((meter, i) => {
+            const data = new Float32Array(meter.fftSize);
+            meter.getFloatTimeDomainData(data);
+            levels[i] = Math.max(levels[i], ...data.map(Math.abs));
+          });
+        }
+        meters.forEach(meter => routes.node.disconnect(meter));
+        // Verify that the running transport receives the edit.
+        engine.setVelocities(group[16].id, new Map([[group[16].notes[0].id, 0]]));
+        const cell = engine.session.plan.attacks.get(group[16].id).get(group[16].notes[0].id);
+        if (cell.value !== 0) throw Error('Live velocity update was lost');
+        engine.stop();
+        if (levels[0] > .000001 || !(levels[1] > .001)) throw Error('Stem isolation ' + levels);
+
         track.sound.volume = 130;
         track.variation = { mode: 'roundRobin', threshold: 96, alternate: {
           name: 'Bright Grand Piano', program: 1, bankMSB: 0, bankLSB: 0
@@ -119,7 +168,7 @@ const assert = require('node:assert/strict');
         const bytes = await blob.arrayBuffer();
         const samples = new Int16Array(bytes, 44);
         const rate = new DataView(bytes).getUint32(24, true);
-        return { frames: samples.length / 2, rate, audible: samples.some(v => Math.abs(v) > 10) };
+        return { levels, frames: samples.length / 2, rate, audible: samples.some(v => Math.abs(v) > 10) };
       } finally {
         engine.dispose();
       }

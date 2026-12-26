@@ -10,6 +10,7 @@
   import { displaySpacing, measureSnap, gridLabelWidth, gridRegion, notesInView, MIN_EDITOR_ZOOM, revealRangeScroll, visibleGridTicks, zoomForRange, type EditorTool, type TimelineRange } from '../core/timeline';
   import { browseTimeline, timelineViewport } from '../ui/timeline-viewport';
   import { isPitchViewport, pitchAtViewportCenter, scrollToCenterPitch } from '../ui/pitch-viewport';
+  import VelocityLane from '../components/VelocityLane.svelte';
   import SelectionVelocity from '../components/SelectionVelocity.svelte';
   import { dragTickDelta } from '../ui/note-gesture';
   import type { WorkspaceView } from '../ui/workspace-views';
@@ -39,6 +40,9 @@
     playhead,
     disabled,
     seekDisabled,
+    velocityLocked,
+    onVelocityPreview,
+    onVelocityCommit,
     selection,
     onSeek,
     onSelection,
@@ -71,6 +75,9 @@
     playhead: number | null;
     disabled: boolean;
     seekDisabled: boolean;
+    velocityLocked: boolean;
+    onVelocityPreview: (id: string, values: Map<string, number>) => void;
+    onVelocityCommit: (id: string, values: Map<string, number>) => void;
     selection: string[];
     onSeek: (tick: number) => void;
     onSelection: (ids: string[]) => void;
@@ -115,6 +122,7 @@
 
   let scroll!: HTMLDivElement;
   let grid!: SVGSVGElement;
+  let velocityDraft = $state.raw(new Map<string, number>());
   let scrollLeft = $state(0);
   let viewportWidth = $state(0);
   let following = $state(untrack(() => memory?.following ?? true));
@@ -260,6 +268,10 @@
   let selectedIds = $derived(new Set(
     boxGesture && selectionBox ? boxSelection(boxGesture) : selection
   ));
+
+  let fieldNotes = $derived(velocityDraft.size
+    ? track.notes.filter(n => selectedIds.has(n.id)).map(n => ({ ...n, velocity: velocityDraft.get(n.id) ?? n.velocity }))
+    : track.notes);
   let stringGrid = $derived(rows[0]?.string !== undefined);
 
   let visibleBars = $derived.by(() => {
@@ -1097,7 +1109,8 @@
   </label>
 
   <label class="note-default">
-    <SelectionVelocity notes={track.notes} {selection} {disabled} {onEditSelection} />
+    <SelectionVelocity notes={fieldNotes} {selection} disabled={velocityLocked}
+      onEditSelection={changes => onVelocityCommit(track.id, new Map(changes.map(n => [n.id, n.velocity])))} />
   </label>
 
   {#if stringGrid}
@@ -1320,7 +1333,7 @@
             height={rowHeight - 6}
             rx="3"
             fill={selectedIds.has(note.id) ? 'var(--note-selected)' : 'var(--note-fill)'}
-            opacity={.5 + note.velocity / 254}
+            opacity={.5 + (velocityDraft.get(note.id) ?? note.velocity) / 254}
             stroke={selectedIds.has(note.id) ? 'var(--note-outline)' : 'none'}
           ></rect>
 
@@ -1410,6 +1423,11 @@
 {#if keyboardFocused}
   <span class="sr-only" aria-live="polite">{rows[keyboardRow]?.label ?? 'Note'}, tick {Math.round(keyboardTick)}</span>
 {/if}
+
+<VelocityLane trackId={track.id} notes={track.notes} visible={visibleNotes} {selection}
+  scale={pixelsPerTick} {scrollLeft} width={viewportWidth} labelWidth={LABEL_WIDTH} bars={barLines}
+  {playhead} disabled={velocityLocked} {compact} bind:draft={velocityDraft} {onSelection}
+  onPreview={onVelocityPreview} onCommit={onVelocityCommit} onAudition={onPreview} />
 
 <TimelineOverview {boundaries} lanes={overviewLanes} total={totalTicks} measure={measureTicks} start={visibleStart} span={visibleTicks} precision={1 / pixelsPerTick}
   {following} onBrowse={browse} onJump={jump} onFit={fit} onFollow={() => following = !following} />

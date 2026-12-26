@@ -63,6 +63,7 @@
     "../src/audio/scheduler.ts",
     "../src/audio/gain.ts",
     "../src/audio/master-effects.ts",
+    "../src/audio/instrument-routes.ts",
     "../src/audio/live-sound.ts",
     "../src/ui/sound-history.ts",
     "../src/core/harmony.ts",
@@ -79,6 +80,7 @@
     "../src/ui/numbers.ts",
     "../src/ui/notifications.ts",
     "../src/ui/note-gesture.ts",
+    "../src/ui/velocity-lane.ts",
     "../src/ui/context-menu.ts",
     "../src/ui/adaptive-layout.ts"
   ]

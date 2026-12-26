@@ -15,7 +15,7 @@ export function transferCurve(model: Colour) {
   return curve;
 }
 
-// One stereo bus after summing the banks and before the existing compressor.
+// Stereo bus used by the master and by each active instrument insert.
 // Allocate optional branches only when used. Crossfade without reconnecting
 // worklets, resetting the transport or re-creating curves on every drag.
 export class MasterEffects {

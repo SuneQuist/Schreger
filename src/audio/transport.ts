@@ -13,6 +13,7 @@ export interface TransportOptions {
   // Only Realistic mode uses these options; ordinary playback and exports
   // always close the audition channel and begin without a count-in.
   keepPerformance?: boolean;
+  editVelocities?: boolean;
   countIn?: boolean;
   signal?: AbortSignal;
 }

@@ -1,4 +1,5 @@
 import { MAX_VOLUME, type MixEffects } from '../core/mix';
+import { INSTRUMENT_OUTPUTS, InstrumentRoutes } from './instrument-routes';
 import { MasterEffects } from './master-effects';
 import { alternateTrack, chooseAlternate } from './variation';
 import { AUTOMATION_PARAMETERS, PITCH_RANGE, baseValue, soundControlParameters, hasAutomation, ccFromValue, wheelFromPitch, type AutomationParameter } from '../core/automation';
@@ -16,7 +17,7 @@ import {
   buildClicks, countInClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
   catchUpMissedEvents, WindowCursor, type Click, type PlaybackWindow, type TransportOptions
 } from './transport';
-import { buildPlan, voiceSettings, channelPitch, type Event, type PlaybackPlan } from './plan';
+import { attackVelocity, buildPlan, voiceSettings, channelPitch, type Event, type PlaybackPlan } from './plan';
 import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type SoundSettings } from '../core/project';
 import { pcmWav } from '../export/wav';
 import type { CatalogBank } from '../core/catalog';
@@ -27,6 +28,7 @@ export type Preset = Patch;
 export type LoadedBank = CatalogBank;
 
 interface Bank extends LoadedBank {
+  routes?: InstrumentRoutes;
   synth: WorkletSynthesizer;
   pool: ChannelPool;
   data: Blob;
@@ -39,6 +41,8 @@ interface MonitorTarget {
   sound: SoundSettings;
   sectionId?: string;
   synth?: WorkletSynthesizer;
+  routes?: InstrumentRoutes;
+  mixEffects?: MixEffects;
   player?: TrackMonitor;
   fail(error: unknown): void;
   close(): void;
@@ -147,11 +151,28 @@ export class AudioEngine {
     }
   }
 
+  private createSynth(destination: AudioNode, outputs = INSTRUMENT_OUTPUTS) {
+    let routes: InstrumentRoutes | undefined;
+    const synth = new WorkletSynthesizer(this.context, {
+      convolverMode: false,
+      audioNodeCreators: {
+        worklet: (context, _name, options) => {
+          const node = new AudioWorkletNode(context, 'schreger-synth', {
+            ...options, numberOfOutputs: outputs, outputChannelCount: Array(outputs).fill(2)
+          });
+          routes = new InstrumentRoutes(node, destination);
+          return node;
+        }
+      }
+    });
+    return { synth, routes };
+  }
+
   private async loadBank(id: string, name: string, data: Blob, validated?: ArrayBuffer): Promise<void> {
     // Read the immutable Blob before constructing a worklet, so there is no
     // unattached readiness promise while the file read is still pending.
     const buffer = validated ?? await data.arrayBuffer();
-    const synth = new WorkletSynthesizer(this.context);
+    const { synth, routes } = this.createSynth(this.effects?.input ?? this.limiter);
     const size = data.size;
 
     try {
@@ -198,7 +219,7 @@ export class AudioEngine {
         name,
         size,
         presets,
-        synth,
+        synth, routes,
         data,
         pool: new ChannelPool(synth)
       });
@@ -243,6 +264,7 @@ export class AudioEngine {
 
     const bank = this.banks.get(id);
 
+    bank?.routes?.close();
     bank?.synth.destroy();
     this.banks.delete(id);
   }
@@ -278,6 +300,7 @@ export class AudioEngine {
 
     const target: MonitorTarget = {
       trackId: track.id,
+      mixEffects: track.mixEffects,
       sound: track.sound,
       sectionId,
       fail: error => {
@@ -305,6 +328,7 @@ export class AudioEngine {
         }
 
         try {
+          target.routes?.close();
           target.synth?.destroy();
         } catch (error) {
           console.warn('Could not destroy the closing instrument monitor.', error);
@@ -325,7 +349,8 @@ export class AudioEngine {
       if (closed || this.closed)
         return;
 
-      const synth = new WorkletSynthesizer(this.context);
+      const { synth, routes } = this.createSynth(source, 2);
+      target.routes = routes;
       target.synth = synth;
 
       // Closing while preparation is pending rejects both operations. Attach
@@ -336,7 +361,7 @@ export class AudioEngine {
       if (closed || this.closed)
         return;
 
-      const bank: Bank = { ...original, synth, pool: new ChannelPool(synth) };
+      const bank: Bank = { ...original, synth, routes, pool: new ChannelPool(synth) };
 
       synth.connect(source);
       synth.setSystemParameter('gain', masterGain(this.masterVolume));
@@ -344,8 +369,14 @@ export class AudioEngine {
       const player = new TrackMonitor(track.id, {
         now: () => this.context.currentTime,
         acquire: count => bank.pool.acquire(count),
-        release: (channels, fence) => bank.pool.release(channels, fence),
-        configure: (channel, selected, voice, preview) => this.configure(bank, channel, selected, voice, preview),
+        release: (channels, fence) => {
+          for (const channel of channels) routes?.release(channel);
+          bank.pool.release(channels, fence);
+        },
+        configure: (channel, selected, voice, preview) => {
+          routes?.assign(channel, track.id, target.mixEffects);
+          this.configure(bank, channel, selected, voice, preview);
+        },
         applySound: (channel, selected, voice, preview) => this.applySound(bank, channel, selected, voice, preview),
         send: (channel, event, time) => {
           this.sendEvent(bank, channel, event, time);
@@ -384,6 +415,10 @@ export class AudioEngine {
       bank.synth.controllerChange(channel, 120, 0, { time: fence });
   }
 
+  get liveVelocities(): boolean {
+    return Boolean(this.session?.plan.attacks);
+  }
+
   get elapsed(): number {
     if (!this.session)
       return 0;
@@ -391,6 +426,15 @@ export class AudioEngine {
     const elapsed = Math.max(0, this.context.currentTime - this.session.start);
 
     return positionAtElapsed(this.session.window, elapsed);
+  }
+
+  setInstrumentEffects(id: string, settings?: MixEffects) {
+    for (const bank of this.banks.values()) bank.routes?.set(id, settings);
+    this.updateMonitor(target => {
+      if (target.trackId !== id) return;
+      target.mixEffects = settings;
+      target.routes?.set(id, settings);
+    });
   }
 
   setEffects(settings?: MixEffects) {
@@ -464,12 +508,22 @@ export class AudioEngine {
       bank.synth.controllerChange(channel, AUTOMATION_PARAMETERS[parameter].cc, ccFromValue(parameter, value), options);
   }
 
+  setVelocities(trackId: string, values: ReadonlyMap<string, number>) {
+    const cells = this.session?.plan.attacks?.get(trackId);
+    if (!cells || this.recording) return;
+    for (const [id, value] of values) {
+      const cell = cells.get(id);
+      if (cell) cell.value = clamp(Math.round(value), 0, 127);
+    }
+  }
+
   private sendEvent(bank: Bank, channel: number, event: Event, time: number) {
     if (event.control)
       this.sendControl(bank, channel, event.control.parameter, event.control.value, time);
     else if (event.on) {
-      if (event.velocity > 0)
-        bank.synth.noteOn(channel, event.key, event.velocity, { time });
+      const velocity = attackVelocity(event);
+      if (velocity > 0)
+        bank.synth.noteOn(channel, event.key, velocity, { time });
     }
     else
       bank.synth.noteOff(channel, event.key, { time });
@@ -500,6 +554,7 @@ export class AudioEngine {
   // Commit/cancel a gesture or restore a sound-only history snapshot without
   // touching the note cursor, leased channels or the transport's audio clock.
   syncTrackSound(track: Track): void {
+    this.setInstrumentEffects(track.id, track.mixEffects);
     const session = this.session;
     session?.liveSound.sync(track);
     this.updateMonitor(target => {
@@ -587,6 +642,7 @@ export class AudioEngine {
     const channels = [0, ...extra];
     try {
       for (const channel of channels) {
+        bank.routes?.assign(channel, track.id, track.mixEffects);
         this.configure(bank, channel, channel ? alternate : track, 0, true);
         // Drums need direct tuning converted to a wheel for live bends.
         if (track.instrument.isDrum) {
@@ -595,6 +651,7 @@ export class AudioEngine {
         }
       }
     } catch (error) {
+      for (const channel of channels) bank.routes?.release(channel);
       if (extra.length) bank.pool.release(extra, this.context.currentTime);
       throw error;
     }
@@ -614,7 +671,10 @@ export class AudioEngine {
         held.delete(key);
       },
       () => {
-        for (const channel of channels) bank.synth.controllerChange(channel, 120, 0);
+        for (const channel of channels) {
+          bank.synth.controllerChange(channel, 120, 0);
+          bank.routes?.release(channel);
+        }
         if (extra.length) bank.pool.release(extra, this.context.currentTime + .025);
         if (this.performanceVoice === voice) this.performanceVoice = undefined;
       },
@@ -632,14 +692,21 @@ export class AudioEngine {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       return;
 
-    this.stopPreview();
-    if (velocity <= 0) return;
+    if (velocity <= 0) {
+      this.stopPreview();
+      return;
+    }
     if (track.variation) {
       const next = this.audition.get(track.variation) ?? new Set<number>();
       this.audition.set(track.variation, next);
       if (chooseAlternate(track, key, velocity, next)) track = alternateTrack(track);
     }
     const bank = this.bankFor(track.instrument);
+    // Frequent velocity auditions can reuse the same filters and waveshapers.
+    const reuse = this.previewBank === bank && this.previewTrack?.id === track.id;
+    this.stopPreview(false, reuse);
+    if (reuse) bank.routes?.set(track.id, track.mixEffects);
+    else bank.routes?.assign(0, track.id, track.mixEffects);
     this.configure(bank, 0, track, 0, true);
 
     this.previewBank = bank;
@@ -663,7 +730,7 @@ export class AudioEngine {
     this.updateMonitor(target => target.player?.preview(track, key, velocity));
   }
 
-  stopPreview(keepPerformance = false) {
+  stopPreview(keepPerformance = false, reuseRoute = false) {
     if (!keepPerformance) {
       this.performanceVoice?.close();
       this.performanceVoice = undefined;
@@ -676,6 +743,7 @@ export class AudioEngine {
     }
 
     this.previewBank?.synth.controllerChange(0, 120, 0);
+    if (!reuseRoute) this.previewBank?.routes?.release(0);
     this.previewBank = undefined;
     this.previewTrack = undefined;
     this.updateMonitor(target => target.player?.stopPreview());
@@ -704,7 +772,15 @@ export class AudioEngine {
       if (generation !== this.generation || this.closed)
         return false;
 
-      const plan = buildPlan(project);
+      let plan: PlaybackPlan;
+      try {
+        plan = buildPlan(project, Boolean(options.editVelocities));
+      } catch (error) {
+        // Never block a previously playable dense project just because live
+        // split layers would exceed the channel or event budget.
+        if (!options.editVelocities) throw error;
+        plan = buildPlan(project);
+      }
       const liveSound = new LiveSoundState(project, plan);
       const region = playbackWindow(project, options, plan.end);
       const clicks = options.metronome ? buildClicks(project) : [];
@@ -739,6 +815,7 @@ export class AudioEngine {
       plan.lanes.forEach((lane, index) => {
         const { bank, channel } = channels[index];
         const track = liveSound.trackAt(lane, region.start);
+        bank.routes?.assign(channel, lane.sourceTrackId ?? track.id, track.mixEffects);
         this.configure(bank, channel, track, lane.voice);
         appliedSound.push(track.sound);
       });
@@ -781,8 +858,10 @@ export class AudioEngine {
     } catch (error) {
       if (this.session)
         this.stop(Boolean(options.keepPerformance));
-      else
+      else {
+        for (const { bank, channel } of channels) bank.routes?.release(channel);
         releaseBankChannels(channels, this.context.currentTime);
+      }
 
       throw error;
     } finally {
@@ -1071,8 +1150,10 @@ export class AudioEngine {
     // lease, then kill any late arrivals after its final scheduled message.
     const fence = Math.max(now, session.lastSent) + .025;
 
-    for (const { bank, channel } of session.channels)
+    for (const { bank, channel } of session.channels) {
       this.silenceChannel(bank, channel, fence);
+      bank.routes?.release(channel);
+    }
 
     releaseBankChannels(session.channels, fence + .025);
   }
@@ -1102,8 +1183,10 @@ export class AudioEngine {
     this.closed = true;
     this.monitorTarget?.close();
 
-    for (const bank of this.banks.values())
+    for (const bank of this.banks.values()) {
+      bank.routes?.close();
       bank.synth.destroy();
+    }
 
     this.banks.clear();
     void this.context.close();

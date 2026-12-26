@@ -30,8 +30,8 @@ export function canApplySoundHistory(previous: Project, next: Project): boolean 
 
   return previousTracks.every((previousTrack, index) => {
     const nextTrack = nextTracks[index];
-    const { sound: previousSound, sections: _previousSections, ...previousTrackStructure } = previousTrack;
-    const { sound: nextSound, sections: _nextSections, ...nextTrackStructure } = nextTrack;
+    const { sound: previousSound, mixEffects: _beforeEffects, sections: _previousSections, ...previousTrackStructure } = previousTrack;
+    const { sound: nextSound, mixEffects: _afterEffects, sections: _nextSections, ...nextTrackStructure } = nextTrack;
     if (!equalValue(previousTrackStructure, nextTrackStructure) ||
       !equalValue(previousSound.repetition, nextSound.repetition)) return false;
 

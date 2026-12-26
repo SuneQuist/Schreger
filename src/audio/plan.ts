@@ -32,7 +32,14 @@ export interface Lane {
   lane: number;
 }
 
+// Source references survive time-window copies, repeated placements and
+// monitor isolation. Only the transport owns these mutable velocity cells.
+interface Attack { value: number }
+
 export interface Event {
+  attack?: Attack;
+  minVelocity?: number;
+  maxVelocity?: number;
   time: number;
   lane: number;
   key: number;
@@ -41,7 +48,13 @@ export interface Event {
   control?: AutomationPoint;
 }
 
+export function attackVelocity(event: Event) {
+  const velocity = event.attack?.value ?? event.velocity;
+  return velocity >= (event.minVelocity ?? 1) && velocity <= (event.maxVelocity ?? 127) ? velocity : 0;
+}
+
 export interface PlaybackPlan {
+  attacks?: Map<string, Map<string, Attack>>;
   lanes: Lane[];
   events: Event[];
   end: number;
@@ -63,7 +76,8 @@ export function random01(seed: number, id: string, voice: number): number {
   return (hash >>> 0) / 4294967296;
 }
 
-export function buildPlan(project: Project): PlaybackPlan {
+export function buildPlan(project: Project, editable = false): PlaybackPlan {
+  const attacks = editable ? new Map<string, Map<string, Attack>>() : undefined;
   const lanes: Lane[] = [];
   const events: Event[] = [];
   const tempo = new TempoMap(project);
@@ -72,10 +86,16 @@ export function buildPlan(project: Project): PlaybackPlan {
 
   for (const source of audibleTracks(project)) {
     const runs = renderTrackSections(source);
+    const cells = new Map<string, Attack>();
+    if (attacks) {
+      attacks.set(source.id, cells);
+      for (const note of source.notes) cells.set(note.id, { value: note.velocity });
+    }
+    const split = editable && source.variation?.mode === 'velocity' ? source.variation.threshold : 0;
     // Runs can coalesce disjoint sections. Assign takes in arrangement order,
     // before distributing events to runs, repetition voices and overlap lanes.
     const alternates = new Set<Track['notes'][number]>();
-    if (source.variation) {
+    if (source.variation && !split) {
       const next = new Set<number>();
       const ordered = runs.flatMap(run => run.track.notes).sort((a, b) => a.start - b.start);
       for (const note of ordered)
@@ -97,7 +117,7 @@ export function buildPlan(project: Project): PlaybackPlan {
           keyEnd: Map<number, number>;
         }[] = [];
         // A zero-velocity note remains editable, but must never trigger the synth.
-        const notes = track.notes.filter(note => note.velocity > 0).map(note => {
+        const notes = track.notes.filter(note => editable || note.velocity > 0).map(note => {
           const spread = voice === 0
             ? 0
             : repetition.random
@@ -112,37 +132,43 @@ export function buildPlan(project: Project): PlaybackPlan {
           .sort((left, right) => left.start - right.start || left.note.id.localeCompare(right.note.id));
 
         for (const { note, start, finish } of notes) {
-          const useAlternate = alternates.has(note);
-          let lane = available.find(candidate => candidate.alternate === useAlternate && (candidate.keyEnd.get(note.key) ?? -1) <= start + 1e-9);
+          // A live edit can cross a velocity split. Prepare both channels
+          // so switching presets never interrupts a different held pitch.
+          for (let side = 0; side < (split ? 2 : 1); side++) {
+            const useAlternate = split ? side === 1 : alternates.has(note);
+            let lane = available.find(candidate => candidate.alternate === useAlternate && (candidate.keyEnd.get(note.key) ?? -1) <= start + 1e-9);
 
-          if (!lane) {
-            if (lanes.length >= 256)
-              throw Error('Too many configured playback channels (limit 256). Reduce distinct section settings, layering or overlapping notes.');
+            if (!lane) {
+              if (lanes.length >= 256)
+                throw Error('Too many configured playback channels (limit 256). Reduce distinct section settings, layering or overlapping notes.');
 
-            lane = { index: lanes.length, alternate: useAlternate, keyEnd: new Map() };
+              lane = { index: lanes.length, alternate: useAlternate, keyEnd: new Map() };
 
-            lanes.push({ track: useAlternate ? alternate : track, sourceTrackId: source.id, sectionIds: run.sectionIds,
-              soundOverride: run.soundOverride, voice, lane: available.length });
-            available.push(lane);
+              lanes.push({ track: useAlternate ? alternate : track, sourceTrackId: source.id, sectionIds: run.sectionIds,
+                soundOverride: run.soundOverride, voice, lane: available.length });
+              available.push(lane);
+            }
+
+            lane.keyEnd.set(note.key, finish);
+            if (events.length + 2 > MAX_AUTOMATION_EVENTS)
+              throw Error('Playback event limit exceeded. Reduce repeated source placements or layering.');
+            events.push({
+              time: start,
+              lane: lane.index,
+              key: note.key,
+              velocity: note.velocity,
+              ...(editable && { attack: cells.get(note.id) }),
+              ...(split && { minVelocity: useAlternate ? split : 1, maxVelocity: useAlternate ? 127 : split - 1 }),
+              on: true
+            }, {
+              time: finish,
+              lane: lane.index,
+              key: note.key,
+              velocity: 0,
+              on: false
+            });
+
           }
-
-          lane.keyEnd.set(note.key, finish);
-          if (events.length + 2 > MAX_AUTOMATION_EVENTS)
-            throw Error('Playback event limit exceeded. Reduce repeated source placements or layering.');
-          events.push({
-            time: start,
-            lane: lane.index,
-            key: note.key,
-            velocity: note.velocity,
-            on: true
-          }, {
-            time: finish,
-            lane: lane.index,
-            key: note.key,
-            velocity: 0,
-            on: false
-          });
-
           end = Math.max(end, finish);
         }
       }
@@ -178,7 +204,7 @@ export function buildPlan(project: Project): PlaybackPlan {
   if (events.length > 640000)
     throw Error('Playback event limit exceeded.');
 
-  return { lanes, events, end };
+  return { lanes, events, end, ...(attacks && { attacks }) };
 }
 
 export function eventOrder(event: Event): number {

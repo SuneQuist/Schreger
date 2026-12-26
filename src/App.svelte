@@ -1307,6 +1307,7 @@
         captureSourceCursor();
         finish();
       }, {
+        editVelocities: true,
         loop,
         metronome: !compact && metronome,
         startTick: positionTick,
@@ -1458,6 +1459,18 @@
     }
   }
 
+  function commitVelocities(id: string, values: ReadonlyMap<string, number>) {
+    if (transportLocked || id !== selected.id) return;
+    const notes = selected.notes.map(note => {
+      const velocity = values.get(note.id);
+      return velocity === undefined || velocity === note.velocity ? note : { ...note, velocity };
+    });
+    if (notes.some((note, i) => note !== selected.notes[i]))
+      commit(updateTrack(project, id, track => ({ ...track, notes })), true);
+    // Restore the committed values if a gesture was rejected.
+    if (playing) engine?.setVelocities(id, new Map(selected.notes.map(note => [note.id, note.velocity])));
+  }
+
   function changeNotes(proposed: Note[]) {
     if (busy)
       return;
@@ -1543,6 +1556,12 @@
     engine?.setMonitorScope(selected, soundSection?.id);
   }
 
+  function changeInstrumentEffects(mixEffects: MixEffects) {
+    const id = selected.id;
+    commit(updateTrack(project, id, track => ({ ...track, mixEffects })), true);
+    engine?.setInstrumentEffects(id, selected.mixEffects);
+  }
+
   function changeEffects(settings: MixEffects) {
     if (!commit({ ...project, mixEffects: settings }, true))
       engine?.setEffects(project.mixEffects);
@@ -1561,8 +1580,9 @@
     try {
       const fx = project.mixEffects;
       if ((fx && (fx.body > 0 || fx.model !== 'clean' && fx.blend > 0) || project.masterVolume > 100 ||
-        project.tracks.some(track => track.variation || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
-        !window.confirm('MIDI and MusicXML use the main preset and limited controller levels. Choose WAV to keep the master sound, boosts and preset switching. Continue?'))
+        project.tracks.some(track => track.variation || (track.mixEffects && (track.mixEffects.body > 0 ||
+          track.mixEffects.model !== 'clean' && track.mixEffects.blend > 0)) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
+        !window.confirm('MIDI and MusicXML use the main preset and limited controller levels. Choose WAV to keep instrument and master effects, boosts and preset switching. Continue?'))
         return;
       if (format === 'midi') {
         const data = exportMidi(project);
@@ -2564,7 +2584,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.16">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.17">Schreger</div>
 
       <input
         class="project-name"
@@ -2667,7 +2687,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.16">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.17">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2980,6 +3000,9 @@
               onSelection={setSelection}
               onChange={changeNotes}
               onEditSelection={changeSelectedNotes}
+              velocityLocked={transportLocked || (playing && !engine?.liveVelocities)}
+              onVelocityPreview={(id, values) => engine?.setVelocities(id, values)}
+              onVelocityCommit={commitVelocities}
               {loop} loopRegions={editorLoopRegions} onLoop={setSourceLoopRegion}
               onPreview={preview}
               onContext={showNoteActions}
@@ -3221,7 +3244,7 @@
 {#if soundboardOpen}
   <Soundboard {presets} onMaster={changeMaster} onEffects={changeEffects}
     onVariation={variation => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, variation })); }}
-    name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}
+    onInstrumentEffects={changeInstrumentEffects} name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}
     sections={soundSections} sectionId={soundSection?.id ?? null} onScope={changeSoundScope} onInherit={resetSectionSound}
     sectionCustomized={Boolean(soundSection?.sound || soundSection?.automation)}
     onAutomation={changeAutomation} onUndo={() => soundboardHistory('undo')} onRedo={() => soundboardHistory('redo')} canUndo={past.length > 0} canRedo={future.length > 0}

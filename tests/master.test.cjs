@@ -103,3 +103,76 @@ test('colour curves preserve silence, saturate smoothly and differ in symmetry',
     assert.equal(curve[1024] === -curve[3072], model === 'tape');
   }
 });
+
+test('instrument inserts are optional, editable in sound history and independent of duplicates and master', () => {
+  const { project, track } = example();
+  const { duplicateTrack } = require(path.join(build, 'core/project.js'));
+  const original = parseProject(JSON.stringify(project));
+  assert.equal(original.tracks[0].mixEffects, undefined);
+  track.mixEffects = { model: 'amp', drive: 60, blend: 80, body: 45 };
+  assert.ok(canApplySoundHistory(original, project));
+  const copy = duplicateTrack(track);
+  copy.mixEffects.body = 0;
+  project.tracks.push(copy);
+  const saved = parseProject(JSON.stringify(project));
+  assert.deepEqual(saved.tracks.map(t => t.mixEffects.body), [45, 0]);
+  assert.deepEqual(saved.mixEffects, original.mixEffects);
+  for (const [field, invalid] of [['drive', 101], ['model', 'broken'], ['body', -1], ['blend', 200]]) {
+    const bad = structuredClone(saved);
+    bad.tracks[0].mixEffects[field] = invalid;
+    assert.throws(() => parseProject(JSON.stringify(bad)));
+  }
+});
+
+test('one live velocity edit reaches repeated windows, crosses the split and can silence either layer', () => {
+  const { project, track } = example();
+  const { attackVelocity } = require(path.join(build, 'audio/plan.js'));
+  const { windowEvents } = require(path.join(build, 'audio/transport.js'));
+  track.variation.mode = 'velocity';
+  const note = makeNote(60, 0, PPQ / 2, 0);
+  track.notes = [note];
+  track.sections = [0, 1].map(i => ({
+    id: 'rep' + i, name: 'Pass', start: i * PPQ, duration: PPQ, sourceStart: 0
+  }));
+  const plan = buildPlan(project, true);
+  const events = windowEvents(plan.events, 0, plan.end);
+  const active = () => events.filter(e => e.on && attackVelocity(e))
+    .map(e => [plan.lanes[e.lane].track.instrument.program, attackVelocity(e)]);
+  const cell = plan.attacks.get(track.id).get(note.id);
+  assert.deepEqual(active(), []);
+  cell.value = 95;
+  assert.deepEqual(active(), [[0, 95], [0, 95]]);
+  cell.value = 96;
+  assert.deepEqual(active(), [[1, 96], [1, 96]]);
+  cell.value = 0;
+  assert.deepEqual(active(), []);
+  assert.equal(note.velocity, 0);
+  assert.equal(buildPlan(project).events.filter(e => e.on).length, 0);
+});
+
+test('velocity handles separate chord pitches, track zoom and scroll, and stay inside their onset group', () => {
+  const { velocityBars } = require(path.join(build, 'ui/velocity-lane.js'));
+  const notes = [makeNote(65, 20, 10, 100), makeNote(62, 20, 10, 100), makeNote(67, 25, 10, 90)];
+  const bars = velocityBars(notes, 2, 40, 100);
+  assert.deepEqual(bars.map(b => b.note.key), [62, 65, 67]);
+  assert.ok(bars[0].x < bars[1].x && bars[1].x < 10 && bars[2].x > 10);
+  assert.deepEqual(velocityBars(notes, 2, 50, 100).map(b => b.note.key), [67]);
+});
+
+test('relative drag retains differences and clamps without mutating the gesture baseline', () => {
+  const { shiftedVelocities } = require(path.join(build, 'ui/velocity-lane.js'));
+  const notes = [0, 50, 120].map((v, i) => makeNote(60+i, 0, PPQ, v));
+  assert.deepEqual([...shiftedVelocities(notes, 12).values()], [12, 62, 127]);
+  assert.deepEqual([...shiftedVelocities(notes, -30).values()], [0, 20, 90]);
+  assert.deepEqual([...shiftedVelocities(notes, 0).values()], [0, 50, 120]);
+});
+
+test('a fast draw stroke interpolates in both directions and respects a partial selection', () => {
+  const { drawVelocities } = require(path.join(build, 'ui/velocity-lane.js'));
+  const bars = [10, 50, 90].map(x => ({ x, note: { id: String(x) } }));
+  const values = new Map();
+  drawVelocities(bars, values, 90, 7, 10, 134, 141, new Set());
+  assert.deepEqual([...values.values()], [0, 64, 127]);
+  drawVelocities(bars, values, 10, 7, 90, 134, 141, new Set(['90']));
+  assert.deepEqual([...values.values()], [0, 64, 0]);
+});

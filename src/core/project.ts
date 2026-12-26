@@ -90,6 +90,7 @@ export interface Variation {
 
 export interface Track {
   variation?: Variation;
+  mixEffects?: MixEffects;
   id: string;
   name: string;
   instrument: Patch;
@@ -504,17 +505,19 @@ export function parseProject(text: string): Project {
     tracks: []
   };
 
-  if (data.mixEffects !== undefined) {
-    const mix = readObject(data.mixEffects);
+  function readEffects(raw: unknown): MixEffects {
+    const mix = readObject(raw);
     if (mix.model !== 'clean' && mix.model !== 'tape' && mix.model !== 'amp')
-      throw Error('Invalid master effect.');
-    project.mixEffects = {
+      throw Error('Invalid mix effect.');
+    return {
       model: mix.model,
       drive: readNumber(mix.drive, 0, 100),
       blend: readNumber(mix.blend, 0, 100),
       body: readNumber(mix.body, 0, 100)
     };
   }
+
+  if (data.mixEffects !== undefined) project.mixEffects = readEffects(data.mixEffects);
 
   if (data.keySignature !== undefined) {
     const signature = readString(data.keySignature);
@@ -664,6 +667,8 @@ export function parseProject(text: string): Project {
       sound: readSound(trackData.sound),
       notes: []
     };
+
+    if (trackData.mixEffects !== undefined) track.mixEffects = readEffects(trackData.mixEffects);
 
     if (trackData.variation !== undefined) {
       const variation = readObject(trackData.variation);
