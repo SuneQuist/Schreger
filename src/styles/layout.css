@@ -281,3 +281,12 @@ button.panel-resize:focus-visible {
 @media (max-width: 700px) {
   .loop-toggle { min-width: 40px; min-height: 40px; font-size: 19px; }
 }
+
+.master-level {
+  width: 9ch;
+  flex: none;
+  line-height: 1.25;
+  white-space: nowrap;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}

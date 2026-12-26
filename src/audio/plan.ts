@@ -1,3 +1,5 @@
+import { MAX_VOLUME } from '../core/mix';
+import { alternateTrack, chooseAlternate } from './variation';
 import { sampledAutomation, hasAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS, type AutomationPoint } from '../core/automation';
 import { audibleTracks, songTicks, clamp, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
@@ -69,70 +71,82 @@ export function buildPlan(project: Project): PlaybackPlan {
   let end = tempo.duration;
 
   for (const source of audibleTracks(project)) {
-    for (const run of renderTrackSections(source)) {
-    const track = run.track;
-    if (!track.notes.length)
-      continue;
+    const runs = renderTrackSections(source);
+    // Runs can coalesce disjoint sections. Assign takes in arrangement order,
+    // before distributing events to runs, repetition voices and overlap lanes.
+    const alternates = new Set<Track['notes'][number]>();
+    if (source.variation) {
+      const next = new Set<number>();
+      const ordered = runs.flatMap(run => run.track.notes).sort((a, b) => a.start - b.start);
+      for (const note of ordered)
+        if (chooseAlternate(source, note.key, note.velocity, next)) alternates.add(note);
+    }
+    for (const run of runs) {
+      const track = run.track;
+      if (!track.notes.length)
+        continue;
 
-    const repetition = track.sound.repetition;
+      const repetition = track.sound.repetition;
+      const alternate = alternateTrack(track);
 
-    for (let voice = 0; voice < repetition.voices; voice++) {
-      // A lane can host different pitches, but not overlapping instances of the same pitch.
-      const available: {
-        index: number;
-        keyEnd: Map<number, number>;
-      }[] = [];
-      // A zero-velocity note remains editable, but must never trigger the synth.
-      const notes = track.notes.filter(note => note.velocity > 0).map(note => {
-        const spread = voice === 0
-          ? 0
-          : repetition.random
-            ? random01(project.seed, note.id, voice) * repetition.offsetMs
-            : repetition.offsetMs * voice / Math.max(1, repetition.voices - 1);
+      for (let voice = 0; voice < repetition.voices; voice++) {
+        // A lane can host different pitches, but not overlapping instances of the same pitch.
+        const available: {
+          index: number;
+          alternate: boolean;
+          keyEnd: Map<number, number>;
+        }[] = [];
+        // A zero-velocity note remains editable, but must never trigger the synth.
+        const notes = track.notes.filter(note => note.velocity > 0).map(note => {
+          const spread = voice === 0
+            ? 0
+            : repetition.random
+              ? random01(project.seed, note.id, voice) * repetition.offsetMs
+              : repetition.offsetMs * voice / Math.max(1, repetition.voices - 1);
 
-        const start = tempo.secondsAt(note.start) + spread / 1000;
-        const finish = tempo.secondsAt(note.start + note.duration) + spread / 1000;
+          const start = tempo.secondsAt(note.start) + spread / 1000;
+          const finish = tempo.secondsAt(note.start + note.duration) + spread / 1000;
 
-        return { note, start, finish };
-      })
-        .sort((left, right) => left.start - right.start || left.note.id.localeCompare(right.note.id));
+          return { note, start, finish };
+        })
+          .sort((left, right) => left.start - right.start || left.note.id.localeCompare(right.note.id));
 
-      for (const { note, start, finish } of notes) {
-        let lane = available.find(candidate => (candidate.keyEnd.get(note.key) ?? -1) <= start + 1e-9);
+        for (const { note, start, finish } of notes) {
+          const useAlternate = alternates.has(note);
+          let lane = available.find(candidate => candidate.alternate === useAlternate && (candidate.keyEnd.get(note.key) ?? -1) <= start + 1e-9);
 
-        if (!lane) {
-          if (lanes.length >= 256)
-            throw Error('Too many configured playback channels (limit 256). Reduce distinct section settings, layering or overlapping notes.');
+          if (!lane) {
+            if (lanes.length >= 256)
+              throw Error('Too many configured playback channels (limit 256). Reduce distinct section settings, layering or overlapping notes.');
 
-          lane = { index: lanes.length, keyEnd: new Map() };
+            lane = { index: lanes.length, alternate: useAlternate, keyEnd: new Map() };
 
-          lanes.push({ track, sourceTrackId: source.id, sectionIds: run.sectionIds,
-            soundOverride: run.soundOverride, voice, lane: available.length });
-          available.push(lane);
+            lanes.push({ track: useAlternate ? alternate : track, sourceTrackId: source.id, sectionIds: run.sectionIds,
+              soundOverride: run.soundOverride, voice, lane: available.length });
+            available.push(lane);
+          }
+
+          lane.keyEnd.set(note.key, finish);
+          if (events.length + 2 > MAX_AUTOMATION_EVENTS)
+            throw Error('Playback event limit exceeded. Reduce repeated source placements or layering.');
+          events.push({
+            time: start,
+            lane: lane.index,
+            key: note.key,
+            velocity: note.velocity,
+            on: true
+          }, {
+            time: finish,
+            lane: lane.index,
+            key: note.key,
+            velocity: 0,
+            on: false
+          });
+
+          end = Math.max(end, finish);
         }
-
-        lane.keyEnd.set(note.key, finish);
-        if (events.length + 2 > MAX_AUTOMATION_EVENTS)
-          throw Error('Playback event limit exceeded. Reduce repeated source placements or layering.');
-        events.push({
-          time: start,
-          lane: lane.index,
-          key: note.key,
-          velocity: note.velocity,
-          on: true
-        }, {
-          time: finish,
-          lane: lane.index,
-          key: note.key,
-          velocity: 0,
-          on: false
-        });
-
-        end = Math.max(end, finish);
       }
     }
-  }
-
   }
 
   // Compile one automation timeline per instrument, then replicate it over
@@ -178,7 +192,7 @@ export function voiceSettings(track: Track, voice: number) {
   const spread = voiceCount > 1 ? voice / (voiceCount - 1) * 2 - 1 : 0;
 
   return {
-    volume: clamp(sound.volume / Math.sqrt(voiceCount), 0, 100),
+    volume: clamp(sound.volume / Math.sqrt(voiceCount), 0, MAX_VOLUME),
     pan: clamp(sound.pan + spread * 12, -100, 100),
     pitch: clamp(sound.pitch + (track.instrument.isDrum ? 0 : spread * .055), -12, 12)
   };

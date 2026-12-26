@@ -511,7 +511,7 @@ test('native section source windows and local controls are validated independent
     const invalid = { ...base, sections: [{ ...base.sections[0], ...changes }] };
     assert.throws(() => parseProject(JSON.stringify(replaceTrack(project, invalid))));
   }
-  const badSound = { ...base, sections: [{ ...base.sections[0], sound: { ...base.sound, volume: 101 } }] };
+  const badSound = { ...base, sections: [{ ...base.sections[0], sound: { ...base.sound, volume: 201 } }] };
   assert.throws(() => parseProject(JSON.stringify(replaceTrack(project, badSound))));
   const badAutomation = { ...base, sections: [{ ...base.sections[0], automation: [{ parameter: 'pitch', tick: MAX_PROJECT_TICKS, value: 0, curve: 'step' }] }] };
   assert.throws(() => parseProject(JSON.stringify(replaceTrack(project, badAutomation))));

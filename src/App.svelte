@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { formatNumber, readDisplayedNumber } from './ui/numbers';
+  import { MAX_VOLUME, type MixEffects } from './core/mix';
+  import { formatNumber, readDisplayedNumber, gainLabel } from './ui/numbers';
   import { canApplySoundHistory } from './ui/sound-history';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { MAX_AUTOMATION_POINTS, soundControlParameters, baseValue, sortedPoints, type AutomationPoint } from './core/automation';
@@ -267,6 +268,15 @@
   let presets = $derived(banks.flatMap(bank => bank.presets));
   let instrumentOptions = $derived(catalogOptions(banks));
   let engine = $state.raw<AudioEngine | undefined>(undefined);
+
+  let masterPreview = $state<number | undefined>();
+  let masterDisplay = $derived(masterPreview ?? project.masterVolume);
+  let masterLevel = $derived(project.masterVolume);
+  let mixSettings = $derived(project.mixEffects);
+
+  // History, project replacement, autosave restoration and engine startup.
+  $effect(() => engine?.setMaster(masterLevel));
+  $effect(() => engine?.setEffects(mixSettings));
 
   let ready = $state(false);
   let loading = $state(false);
@@ -1533,9 +1543,15 @@
     engine?.setMonitorScope(selected, soundSection?.id);
   }
 
+  function changeEffects(settings: MixEffects) {
+    if (!commit({ ...project, mixEffects: settings }, true))
+      engine?.setEffects(project.mixEffects);
+  }
+
   function changeMaster(volume: number) {
-    if (commit({ ...project, masterVolume: volume }, true))
-      engine?.setMaster(volume);
+    masterPreview = undefined;
+    if (volume !== project.masterVolume && !commit({ ...project, masterVolume: volume }, true))
+      engine?.setMaster(project.masterVolume);
   }
 
   function exportFile(format: 'midi' | 'musicxml') {
@@ -1543,6 +1559,11 @@
       return;
 
     try {
+      const fx = project.mixEffects;
+      if ((fx && (fx.body > 0 || fx.model !== 'clean' && fx.blend > 0) || project.masterVolume > 100 ||
+        project.tracks.some(track => track.variation || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
+        !window.confirm('MIDI and MusicXML use the main preset and limited controller levels. Choose WAV to keep the master sound, boosts and preset switching. Continue?'))
+        return;
       if (format === 'midi') {
         const data = exportMidi(project);
         const blob = new Blob([data], { type: 'audio/midi' });
@@ -1716,6 +1737,7 @@
     changeTrack(selected.id, track => ({
       ...track,
       instrument: copyPatch(preset),
+      variation: undefined,
       name: track.name === track.instrument.name ? preset.name : track.name,
       notes: track.notes.map(note => ({ ...note, fingering: undefined }))
     }));
@@ -2082,19 +2104,21 @@
 
   function closeSoundboard() {
     // Restore the committed settings if a knob gesture was interrupted.
+    engine?.setEffects(project.mixEffects);
+    engine?.setMaster(project.masterVolume);
     engine?.syncTrackSound(selected);
     engine?.stopPreview();
     soundboardOpen = false;
   }
 
-  function auditionSound() {
+  function auditionSound(velocity: number) {
     const key = selectedNotes[0]?.key ?? selected.notes[0]?.key ??
       (selected.instrument.isDrum ? 38 : 60);
 
     if (!engine || !ready || busy) return;
     try {
       engine.setMaster(project.masterVolume);
-      engine.preview(soundboardTrack, key, 100);
+      engine.preview(soundboardTrack, key, velocity);
     } catch (cause) {
       error = message(cause);
     }
@@ -2494,12 +2518,19 @@
       aria-label="Master volume"
       type="range"
       min="0"
-      max="100"
-      value={project.masterVolume}
+      max={MAX_VOLUME}
+      aria-valuetext={formatNumber(masterDisplay) + '%, ' + gainLabel(masterDisplay)}
+      value={masterDisplay}
       disabled={transportLocked}
-      oninput={(event) => engine?.setMaster(Number(event.currentTarget.value))}
+      oninput={(event) => {
+        masterPreview = event.currentTarget.valueAsNumber;
+        engine?.setMaster(masterPreview);
+      }}
+      onblur={() => { masterPreview = undefined; engine?.setMaster(project.masterVolume); }}
+      onpointercancel={() => { masterPreview = undefined; engine?.setMaster(project.masterVolume); }}
       onchange={(event) => changeMaster(Number(event.currentTarget.value))}
     />
+    <span class="master-level" title="Gain relative to 100% before processing">{formatNumber(masterDisplay)}%<br />{gainLabel(masterDisplay)}</span>
   </label>
 
 {/snippet}
@@ -2533,7 +2564,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.15">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.16">Schreger</div>
 
       <input
         class="project-name"
@@ -2636,7 +2667,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.15">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.16">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3188,7 +3219,9 @@
 {/if}
 
 {#if soundboardOpen}
-  <Soundboard name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}
+  <Soundboard {presets} onMaster={changeMaster} onEffects={changeEffects}
+    onVariation={variation => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, variation })); }}
+    name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}
     sections={soundSections} sectionId={soundSection?.id ?? null} onScope={changeSoundScope} onInherit={resetSectionSound}
     sectionCustomized={Boolean(soundSection?.sound || soundSection?.automation)}
     onAutomation={changeAutomation} onUndo={() => soundboardHistory('undo')} onRedo={() => soundboardHistory('redo')} canUndo={past.length > 0} canRedo={future.length > 0}

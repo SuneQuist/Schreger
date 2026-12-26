@@ -1,0 +1,91 @@
+import { cleanMix, type MixEffects } from '../core/mix';
+
+type Colour = Exclude<MixEffects['model'], 'clean'>;
+
+// Smooth symmetrical saturation for tape, biased transfer for the amp.
+// Subtract the bias at rest so silent input always produces exact zero.
+export function transferCurve(model: Colour) {
+  const curve = new Float32Array(4097);
+  const bias = model === 'amp' ? .35 : 0;
+  const zero = Math.tanh(bias);
+  for (let i = 0; i < curve.length; i++) {
+    const x = i / 2048 - 1;
+    curve[i] = (Math.tanh(3 * x + bias) - zero) / (1 - zero * zero);
+  }
+  return curve;
+}
+
+// One stereo bus after summing the banks and before the existing compressor.
+// Allocate optional branches only when used. Crossfade without reconnecting
+// worklets, resetting the transport or re-creating curves on every drag.
+export class MasterEffects {
+  readonly input: GainNode;
+  private dry: GainNode;
+  private body?: GainNode;
+  private paths = new Map<Colour, { pre: GainNode; wet: GainNode }>();
+
+  constructor(private context: BaseAudioContext, private output: AudioNode) {
+    this.input = context.createGain();
+    this.dry = context.createGain();
+    this.input.connect(this.dry).connect(output);
+  }
+
+  private branch() {
+    const sink = this.context.createGain();
+    sink.gain.value = 0;
+    sink.connect(this.output);
+    return sink;
+  }
+
+  private colour(model: Colour) {
+    const pre = this.context.createGain();
+    const shape = this.context.createWaveShaper();
+    shape.curve = transferCurve(model);
+    shape.oversample = '2x';
+    const high = this.context.createBiquadFilter();
+    high.type = 'highshelf';
+    high.frequency.value = model === 'tape' ? 6500 : 3600;
+    high.gain.value = model === 'tape' ? -3 : -7;
+    const dc = this.context.createBiquadFilter();
+    dc.type = 'highpass';
+    dc.frequency.value = model === 'tape' ? 18 : 48;
+    const wet = this.branch();
+    this.input.connect(pre).connect(shape).connect(dc).connect(high).connect(wet);
+    this.paths.set(model, { pre, wet });
+  }
+
+  private resonator() {
+    const body = this.branch();
+    // Parallel damped modes approximate a small hollow wooden body.
+    // These are illustrative tunings, not measurements of a named instrument.
+    for (const [hz, q, weight] of [[104, 13, .52], [207, 19, .45], [313, 15, .32], [462, 22, .21]]) {
+      const mode = this.context.createBiquadFilter();
+      mode.type = 'bandpass';
+      mode.frequency.value = hz;
+      mode.Q.value = q;
+      const level = this.context.createGain();
+      level.gain.value = weight;
+      this.input.connect(mode).connect(level).connect(body);
+    }
+    this.body = body;
+  }
+
+  set(settings: MixEffects = cleanMix) {
+    const { model, drive, blend, body } = settings;
+    const mix = model === 'clean' ? 0 : blend / 100;
+    const now = this.context.currentTime;
+    const smooth = (node: GainNode, value: number) => {
+      node.gain.setTargetAtTime(value, now, .008);
+    };
+    if (model !== 'clean' && mix && !this.paths.has(model)) this.colour(model);
+    if (body && !this.body) this.resonator();
+    smooth(this.dry, 1 - mix);
+    if (this.body) smooth(this.body, body / 100);
+    // Compensate drive at small amplitudes instead of adding a loudness jump.
+    for (const [name, path] of this.paths) {
+      const gain = Math.pow(10, drive / 100 * (name === 'tape' ? .9 : 1.2));
+      smooth(path.pre, gain / 3);
+      smooth(path.wet, name === model ? mix / gain : 0);
+    }
+  }
+}

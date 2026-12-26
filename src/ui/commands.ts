@@ -202,6 +202,9 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
     commands: [
       { keys: ['Space'], action: 'Play or pause the composition inside the Soundboard' },
       { keys: ['Ctrl', 'Space'], action: 'Stop and rewind' },
+      { keys: ['Volume'], action: 'Boost an instrument or section up to 200% (+6.02 dB)', detail: '100% is unity gain. The volume automation lane remains independent.' },
+      { keys: ['Shaping'], action: 'Choose a second preset for repeated notes or harder attacks', detail: 'Pause to set up variation for the whole instrument. Choose matching recordings in the same SoundFont.' },
+      { keys: ['Master'], action: 'Monitor the whole mix and adjust its gain, saturation and body resonance', detail: 'WAV includes the processed mix. MIDI and MusicXML keep the main preset and limited controller values.' },
       { keys: ['Drag knob'], action: 'Adjust a sound parameter vertically', detail: 'Hear changes during playback for the chosen instrument or section. Automated parameters still follow their lanes; Volume scales its lane.' },
       { keys: ['Shift', 'Drag knob'], action: 'Make a finer sound adjustment' },
       { keys: ['Arrow keys'], action: 'Adjust a focused knob by one step' },

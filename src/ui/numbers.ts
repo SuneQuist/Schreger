@@ -35,3 +35,10 @@ export function readDisplayedNumber(input: HTMLInputElement, original: number): 
   input.value = formatNumber(value);
   return value;
 }
+
+// Relative fader gain, independent of sample level and peak compression.
+export function gainLabel(volume: number): string {
+  if (volume <= 0) return '−∞ dB';
+  const db = formatNumber(20 * Math.log10(volume / 100));
+  return `${Number(db) > 0 ? '+' : ''}${db} dB`;
+}

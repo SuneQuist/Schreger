@@ -62,6 +62,7 @@
     "../src/ui/pitch-viewport.ts",
     "../src/audio/scheduler.ts",
     "../src/audio/gain.ts",
+    "../src/audio/master-effects.ts",
     "../src/audio/live-sound.ts",
     "../src/ui/sound-history.ts",
     "../src/core/harmony.ts",

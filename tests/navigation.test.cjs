@@ -148,7 +148,8 @@ test('master amplification uses the preferred 2.8 multiplier for every volume le
   assert.equal(masterGain(100), 2.8);
   assert.equal(masterGain(0), 0);
   assert.equal(masterGain(-10), 0);
-  assert.equal(masterGain(150), 2.8);
+  assert.ok(Math.abs(masterGain(150) - 4.2) < 1e-10);
+  assert.equal(masterGain(250), 5.6);
   assert.ok(Math.abs(masterGain(70) - 1.96) < 1e-10);
 });
 

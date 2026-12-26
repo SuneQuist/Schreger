@@ -1,3 +1,4 @@
+import { MAX_VOLUME } from './mix';
 import type { SoundSettings, Track } from './project';
 import type { TempoMap } from './tempo';
 
@@ -275,8 +276,8 @@ export function ccFromValue(parameter: AutomationParameter, value: number): numb
 // on import. MIDI's 7-bit precision and custom bank modulators can still
 // make a rendered MIDI mix differ slightly from the original audio.
 export function exportMidiVolume(sound: SoundSettings, value = DEFAULT_VOLUME_CONTROL): number {
-  const gain = Math.max(0, Math.min(100, sound.volume)) / 100;
-  return Math.round(ccFromValue('volume', value) * Math.sqrt(gain)) * 100 / 127;
+  const gain = Math.max(0, Math.min(MAX_VOLUME, sound.volume)) / 100;
+  return Math.min(127, Math.round(ccFromValue('volume', value) * Math.sqrt(gain))) * 100 / 127;
 }
 
 // A channel-pressure event has no controller number and only one data byte.

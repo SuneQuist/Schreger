@@ -1,3 +1,4 @@
+import { MAX_VOLUME, type MixEffects } from './mix';
 import { additionalSoundDefaults, readAutomation, migrateLegacyVolume, MAX_AUTOMATION_POINTS, type AutomationPoint } from './automation';
 
 export const PPQ = 960;
@@ -80,7 +81,15 @@ export interface ArrangementSection {
   automation?: AutomationPoint[];
 }
 
+// The alternate always uses the primary instrument's bank and drum mode.
+export interface Variation {
+  mode: 'roundRobin' | 'velocity';
+  threshold: number;
+  alternate: Pick<Patch, 'name' | 'program' | 'bankMSB' | 'bankLSB'>;
+}
+
 export interface Track {
+  variation?: Variation;
   id: string;
   name: string;
   instrument: Patch;
@@ -130,6 +139,7 @@ export interface Project {
   bars: number;
   seed: number;
   masterVolume: number;
+  mixEffects?: MixEffects;
   tracks: Track[];
   patterns?: Pattern[];
 }
@@ -490,9 +500,21 @@ export function parseProject(text: string): Project {
     timeSignature: [readNumber(meter[0], 1, 12, true), denominator],
     bars: readNumber(data.bars, 1, MAX_PROJECT_BARS, true),
     seed: readNumber(data.seed, 0, 4294967295, true),
-    masterVolume: readNumber(data.masterVolume, 0, 100),
+    masterVolume: readNumber(data.masterVolume, 0, MAX_VOLUME),
     tracks: []
   };
+
+  if (data.mixEffects !== undefined) {
+    const mix = readObject(data.mixEffects);
+    if (mix.model !== 'clean' && mix.model !== 'tape' && mix.model !== 'amp')
+      throw Error('Invalid master effect.');
+    project.mixEffects = {
+      model: mix.model,
+      drive: readNumber(mix.drive, 0, 100),
+      blend: readNumber(mix.blend, 0, 100),
+      body: readNumber(mix.body, 0, 100)
+    };
+  }
 
   if (data.keySignature !== undefined) {
     const signature = readString(data.keySignature);
@@ -594,7 +616,7 @@ export function parseProject(text: string): Project {
     const sound = readObject(raw);
     const repetition = readObject(sound.repetition);
     const result: SoundSettings = {
-      volume: readNumber(sound.volume, 0, 100),
+      volume: readNumber(sound.volume, 0, data.version === 1 ? 100 : MAX_VOLUME),
       pan: readNumber(sound.pan, -100, 100),
       reverb: readNumber(sound.reverb, 0, 100),
       echo: readNumber(sound.echo, 0, 100),
@@ -642,6 +664,23 @@ export function parseProject(text: string): Project {
       sound: readSound(trackData.sound),
       notes: []
     };
+
+    if (trackData.variation !== undefined) {
+      const variation = readObject(trackData.variation);
+      const alternate = readObject(variation.alternate);
+      if (variation.mode !== 'roundRobin' && variation.mode !== 'velocity')
+        throw Error('Invalid instrument variation.');
+      track.variation = {
+        mode: variation.mode,
+        threshold: readNumber(variation.threshold, 2, 127, true),
+        alternate: {
+          name: readString(alternate.name),
+          program: readNumber(alternate.program, 0, 127, true),
+          bankMSB: readNumber(alternate.bankMSB, 0, 127, true),
+          bankLSB: readNumber(alternate.bankLSB, 0, 127, true)
+        }
+      };
+    }
 
     if (trackData.automation !== undefined) {
       track.automation = readAutomation(trackData.automation, trackEnd);

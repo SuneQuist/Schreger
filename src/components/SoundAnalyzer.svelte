@@ -5,7 +5,7 @@
     frequencyAt, frequencyPosition, rmsDecibels, spectrumColumn, strongestPeak
   } from '../audio/monitor';
 
-  let { monitor, status = '' }: { monitor?: OutputMonitor; status?: string } = $props();
+  let { monitor, master = false, status = '' }: { master?: boolean; monitor?: OutputMonitor; status?: string } = $props();
   let mode = $state<'spectrum' | 'waveform'>('spectrum');
   let canvas = $state<HTMLCanvasElement>();
   let peak = $state<number | null>(null);
@@ -202,14 +202,14 @@
       <button aria-pressed={mode === 'spectrum'} onclick={() => mode = 'spectrum'}>Spectrum</button>
       <button aria-pressed={mode === 'waveform'} onclick={() => mode = 'waveform'}>Waveform</button>
     </div>
-    <span class="analyzer-source">Selected instrument · {mode === 'spectrum' ? 'Hz / dBFS' : 'ms / amplitude'}</span>
+    <span class="analyzer-source">{master ? 'Master output ·' : 'Selected instrument ·'} {mode === 'spectrum' ? 'Hz / dBFS' : 'ms / amplitude'}</span>
   </div>
   <canvas bind:this={canvas} aria-hidden="true"></canvas>
   <div class="analyzer-readouts">
     <span>Strongest component <output>{peak === null ? '—' : `${peak.toFixed(1)} Hz`}</output></span>
     <span>RMS <output>{level === null ? '—' : `${level.toFixed(1)} dBFS`}</output></span>
   </div>
-  <small class="analyzer-status" role="status">{status || (monitor ? 'Isolated instrument render, including its effects, before the master compressor.' : 'Enable audio to see the live signal.')}</small>
+  <small class="analyzer-status" role="status">{status || (monitor ? master ? 'Master output after effects and compression. RMS shows the measured signal level.' : 'Selected instrument before master effects and compression.' : 'Enable audio to see the live signal.')}</small>
 </section>
 
 <style>

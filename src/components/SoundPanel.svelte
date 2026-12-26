@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatNumber } from '../ui/numbers';
+  import { MAX_VOLUME } from '../core/mix';
   import { defaultSound, type SoundSettings } from '../core/project';
   import { AUTOMATION_PARAMETERS, baseValue, type AutomationParameter } from '../core/automation';
   import SoundKnob from './SoundKnob.svelte';
@@ -53,7 +54,7 @@
       <div class="module-knobs">
         {#each group.controls as key (key)}
           {@const control = AUTOMATION_PARAMETERS[key]}
-          <SoundKnob label={control.label} value={key === 'volume' ? settings.volume : baseValue(settings, key)} min={key === 'pitch' ? -12 : control.min} max={key === 'pitch' ? 12 : control.max}
+          <SoundKnob label={control.label} value={key === 'volume' ? settings.volume : baseValue(settings, key)} min={key === 'pitch' ? -12 : control.min} max={key === 'pitch' ? 12 : key === 'volume' ? MAX_VOLUME : control.max} decibels={key === 'volume'}
             defaultValue={defaults[key]}
             automated={automated.includes(key)} relativeAutomation={key === 'volume'} step={key === 'pitch' ? .1 : control.step} unit={control.unit} bipolar={key === 'pan'} {disabled}
             onPreview={(value) => onPreview?.({ ...settings, [key]: value })}

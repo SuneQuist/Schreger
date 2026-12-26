@@ -112,7 +112,7 @@ test('fader gain stays zero through every repetition count and halves the amplit
     near(trackGain(50, voices), trackGain(100, voices) / 2);
   }
   assert.equal(trackGain(-100), 0);
-  assert.equal(trackGain(300), 1);
+  assert.equal(trackGain(300), 2);
 });
 
 // Exercise the real AudioEngine routing with a synthesizer spy. No audio or
@@ -333,6 +333,7 @@ test('installed SpessaSynth audio is silent at zero, halves amplitude at fifty, 
 
   track.automation = [point(0, 100), point(PPQ / 2, 35), point(PPQ, 90)];
   const full = await render({ ...track, sound: { ...track.sound, volume: 100 } });
+  const boosted = await render({ ...track, sound: { ...track.sound, volume: 200 } });
   const half = await render({ ...track, sound: { ...track.sound, volume: 50 } });
   const silent = await render({ ...track, sound: { ...track.sound, volume: 0 } });
   let peak = 0;
@@ -341,6 +342,7 @@ test('installed SpessaSynth audio is silent at zero, halves amplitude at fifty, 
     for (let frame = 0; frame < frameCount; frame++) {
       peak = Math.max(peak, Math.abs(full[channel][frame]));
       halfError = Math.max(halfError, Math.abs(half[channel][frame] - full[channel][frame] * .5));
+      near(boosted[channel][frame], 2 * full[channel][frame], 1e-6);
       assert.equal(silent[channel][frame], 0);
     }
   }

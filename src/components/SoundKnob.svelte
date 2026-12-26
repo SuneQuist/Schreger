@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { formatNumber } from '../ui/numbers';
+  import { formatNumber, gainLabel } from '../ui/numbers';
   import { draggedKnob, knobFraction, knobValue } from '../ui/knob';
 
-  let { label, value, defaultValue, min, max, step = 1, unit = '', bipolar = false, automated = false, relativeAutomation = false,
+  let { label, value, defaultValue, min, max, step = 1, unit = '', bipolar = false, automated = false, relativeAutomation = false, decibels = false,
     disabled = false, onPreview, onChange }: {
     label: string;
     value: number;
@@ -14,6 +14,7 @@
     bipolar?: boolean;
     automated?: boolean;
     relativeAutomation?: boolean;
+    decibels?: boolean;
     disabled?: boolean;
     onPreview?: (value: number) => void;
     onChange: (value: number) => void;
@@ -136,7 +137,7 @@
         transform={`rotate(${angle} 50 50)`} />
     </svg>
     <!-- Native slider semantics, with hardware-style vertical dragging. -->
-    <input class="knob-input" type="range" aria-label={label} aria-valuetext={formatted} title={automationHelp}
+    <input class="knob-input" type="range" aria-label={label} aria-valuetext={decibels ? formatted + ', ' + gainLabel(display) : formatted} title={automationHelp}
       {min} {max} {step} value={display} {disabled} data-dragging={Boolean(drag)}
       onpointerdown={down} onpointermove={move} onpointerup={(event) => finish(event)}
       onpointercancel={(event) => finish(event, true)} onlostpointercapture={(event) => finish(event, true)}
@@ -144,7 +145,9 @@
   </span>
   <button class="knob-value" type="button" {disabled} aria-label={resetLabel}
     title={`${resetLabel}. Double-click, or press Enter when focused.`}
-    ondblclick={reset} onclick={(event) => { if (event.detail === 0) reset(); }}>{formatted}</button>
+    ondblclick={reset} onclick={(event) => { if (event.detail === 0) reset(); }}>{formatted}
+    {#if decibels}<span class={display > 100 ? 'boost' : ''}>{gainLabel(display)}</span>{/if}
+  </button>
 </div>
 
 <style>
@@ -192,6 +195,8 @@
     user-select: none;
     touch-action: manipulation;
   }
+  .knob-value span { display: block; white-space: nowrap; font-size: 11px; margin-top: 3px; }
+  .boost { color: #edbd82; }
   .knob-value:hover:not(:disabled) { color: #fff; background: #ffffff0d; }
   .knob-value:focus-visible { outline: 2px solid #ccc; outline-offset: 2px; }
   .knob-value:disabled { cursor: default; opacity: .48; }

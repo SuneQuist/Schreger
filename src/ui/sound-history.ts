@@ -20,8 +20,8 @@ function equalValue(left: unknown, right: unknown): boolean {
 
 /** Sound-only history can keep the current transport and held notes running. */
 export function canApplySoundHistory(previous: Project, next: Project): boolean {
-  const { tracks: previousTracks, masterVolume: _previousMaster, ...previousStructure } = previous;
-  const { tracks: nextTracks, masterVolume: _nextMaster, ...nextStructure } = next;
+  const { tracks: previousTracks, masterVolume: _previousMaster, mixEffects: _previousMix, ...previousStructure } = previous;
+  const { tracks: nextTracks, masterVolume: _nextMaster, mixEffects: _nextMix, ...nextStructure } = next;
   if (!equalValue(previousStructure, nextStructure) || previousTracks.length !== nextTracks.length) return false;
 
   const measure = barTicks(previous);

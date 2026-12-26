@@ -155,7 +155,9 @@ test('Soundboard is an on-demand modal with backdrop close and a passive analyze
   assert.ok(engine.includes('monitorOutput(this.context, source)'));
   assert.ok(engine.includes('silent.gain.value = 0'));
   assert.ok(engine.includes('tap.analyser.connect(silent)'));
-  assert.ok(!engine.includes('monitorOutput(this.context, this.limiter)'));
+  const isolated = engine.slice(engine.indexOf('  openMonitor(track:'), engine.indexOf('  private updateMonitor'));
+  assert.ok(!isolated.includes('this.limiter'));
+  assert.match(engine, /openMasterMonitor\(\): OutputMonitor \{\s*return monitorOutput\(this.context, this.limiter\)/);
   // Source-only release bundles omit public/. The repository's mandatory
   // check-source script verifies this real fallback asset in full checkouts.
   const fallbackWood = path.join(root, 'public/textures/soundboard-wood.svg');

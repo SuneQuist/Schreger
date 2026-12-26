@@ -1,3 +1,6 @@
+import { MAX_VOLUME, type MixEffects } from '../core/mix';
+import { MasterEffects } from './master-effects';
+import { alternateTrack, chooseAlternate } from './variation';
 import { AUTOMATION_PARAMETERS, PITCH_RANGE, baseValue, soundControlParameters, hasAutomation, ccFromValue, wheelFromPitch, type AutomationParameter } from '../core/automation';
 import { abortable } from './abort';
 import { WorkletSynthesizer } from 'spessasynth_lib';
@@ -80,6 +83,8 @@ export class AudioEngine {
   private previewTimer: number | undefined;
   private closed = false;
   private masterVolume = 70;
+  private effects?: MasterEffects;
+  private audition = new WeakMap<NonNullable<Track['variation']>, Set<number>>();
   private recorderLoaded = false;
   private recorderLoading?: Promise<void>;
   private recording = false;
@@ -128,6 +133,7 @@ export class AudioEngine {
       limiter.release.value = .15;
 
       limiter.connect(context.destination);
+      engine.effects = new MasterEffects(context, limiter);
 
       const data = await response.blob();
 
@@ -184,7 +190,7 @@ export class AudioEngine {
         bankId: id === 'generaluser' ? undefined : id
       }));
 
-      synth.connect(this.limiter);
+      synth.connect(this.effects?.input ?? this.limiter);
       synth.setSystemParameter('gain', masterGain(this.masterVolume));
 
       this.banks.set(id, {
@@ -248,6 +254,10 @@ export class AudioEngine {
       throw Error(`Instrument unavailable: ${patch.name}. Import its original SoundFont first.`);
 
     return bank;
+  }
+
+  openMasterMonitor(): OutputMonitor {
+    return monitorOutput(this.context, this.limiter);
   }
 
   openMonitor(track: Track, report: (status: string) => void, sectionId?: string): OutputMonitor {
@@ -383,8 +393,12 @@ export class AudioEngine {
     return positionAtElapsed(this.session.window, elapsed);
   }
 
+  setEffects(settings?: MixEffects) {
+    this.effects?.set(settings);
+  }
+
   setMaster(volume: number) {
-    this.masterVolume = clamp(volume, 0, 100);
+    this.masterVolume = clamp(volume, 0, MAX_VOLUME);
 
     for (const bank of this.banks.values())
       bank.synth.setSystemParameter('gain', masterGain(this.masterVolume));
@@ -563,30 +577,49 @@ export class AudioEngine {
 
     this.stopPreview();
     const bank = this.bankFor(track.instrument);
-    this.configure(bank, 0, track, 0, true);
-
-    // A live MIDI bend is added to the Soundboard's base pitch by the
-    // performance editor. Use the same absolute wheel units as automation.
-    // Pitched instruments were already set to their base wheel value by
-    // configure(). Drums need this conversion only for live MIDI bends.
-    if (track.instrument.isDrum) {
-      bank.synth.midiChannels[0].setSystemParameter('fineTune', 0);
-      this.sendControl(bank, 0, 'pitch', track.sound.pitch);
+    const alternate = alternateTrack(track);
+    if (track.variation) this.bankFor(alternate.instrument);
+    const extra = track.variation ? await bank.pool.acquire(1) : [];
+    if (this.closed || generation !== this.generation || this.preparing || this.session || this.importing || this.recording) {
+      if (extra.length) bank.pool.release(extra, this.context.currentTime);
+      throw Error('Instrument preparation was interrupted.');
     }
+    const channels = [0, ...extra];
+    try {
+      for (const channel of channels) {
+        this.configure(bank, channel, channel ? alternate : track, 0, true);
+        // Drums need direct tuning converted to a wheel for live bends.
+        if (track.instrument.isDrum) {
+          bank.synth.midiChannels[channel].setSystemParameter('fineTune', 0);
+          this.sendControl(bank, channel, 'pitch', track.sound.pitch);
+        }
+      }
+    } catch (error) {
+      if (extra.length) bank.pool.release(extra, this.context.currentTime);
+      throw error;
+    }
+    const next = new Set<number>();
+    const held = new Map<number, number>();
     const voice = heldVoice(
       () => this.context.currentTime,
-      (key, velocity) => bank.synth.noteOn(0, key, velocity),
-      key => bank.synth.noteOff(0, key),
+      (key, velocity) => {
+        if (velocity <= 0) return;
+        const channel = chooseAlternate(track, key, velocity, next) ? extra[0] : 0;
+        held.set(key, channel);
+        bank.synth.noteOn(channel, key, velocity);
+      },
+      key => {
+        const channel = held.get(key);
+        if (channel !== undefined) bank.synth.noteOff(channel, key);
+        held.delete(key);
+      },
       () => {
-        bank.synth.controllerChange(0, 120, 0);
-
-        if (this.performanceVoice === voice)
-          this.performanceVoice = undefined;
+        for (const channel of channels) bank.synth.controllerChange(channel, 120, 0);
+        if (extra.length) bank.pool.release(extra, this.context.currentTime + .025);
+        if (this.performanceVoice === voice) this.performanceVoice = undefined;
       },
       (parameter, value) => {
-        // Live controllers and recorded automation share the same independent
-        // fader gain; a live CC must never unmute a zero-volume instrument.
-        this.sendControl(bank, 0, parameter, value);
+        for (const channel of channels) this.sendControl(bank, channel, parameter, value);
       }
     );
 
@@ -599,10 +632,14 @@ export class AudioEngine {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       return;
 
-    const bank = this.bankFor(track.instrument);
-
     this.stopPreview();
     if (velocity <= 0) return;
+    if (track.variation) {
+      const next = this.audition.get(track.variation) ?? new Set<number>();
+      this.audition.set(track.variation, next);
+      if (chooseAlternate(track, key, velocity, next)) track = alternateTrack(track);
+    }
+    const bank = this.bankFor(track.instrument);
     this.configure(bank, 0, track, 0, true);
 
     this.previewBank = bank;
@@ -696,6 +733,7 @@ export class AudioEngine {
       options.signal?.throwIfAborted();
 
       this.setMaster(project.masterVolume);
+      this.setEffects(project.mixEffects);
 
       const appliedSound: SoundSettings[] = [];
       plan.lanes.forEach((lane, index) => {
