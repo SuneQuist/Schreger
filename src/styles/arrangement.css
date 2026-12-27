@@ -530,3 +530,51 @@ button.tempo-marker {
 }
 .track.reorder-before::before { top: -3px; }
 .track.reorder-after::after { bottom: -3px; }
+
+button.movable-tempo {
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  white-space: nowrap;
+}
+button.movable-tempo:is(:focus-visible, :hover, [data-moving=true]) { z-index: 3; }
+button.movable-tempo[data-moving=true] {
+  cursor: grabbing;
+  outline: 1px solid currentColor;
+  pointer-events: auto;
+}
+button.tempo-feedback {
+  position: sticky;
+  left: 6px;
+  z-index: 4;
+  padding: 3px 6px;
+  font-size: 11px;
+  background: var(--control);
+  color: var(--text);
+}
+.section-lane.vocal-lane { height: 34px; overflow: hidden; }
+button.vocal-clip {
+  position: absolute;
+  top: 2px;
+  height: 28px;
+  overflow: hidden;
+  padding: 2px 6px;
+  color: #fff;
+  background: #82454c;
+  text-align: left;
+}
+
+.audio-list-title {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:6px 3px 1px;
+  color:var(--secondary-text);
+  font-size:12px;
+}
+[data-audio-id] button[aria-pressed=true],
+.audio-row .strip button[aria-pressed=true] {
+  background:var(--mode-bg);
+  color:var(--mode-text);
+  border-color:var(--active-line);
+}

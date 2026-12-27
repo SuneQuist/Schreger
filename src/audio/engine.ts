@@ -1,5 +1,8 @@
+import { MEDIA } from '../core/project';
+import { audibleAudio } from '../core/audio-clips';
 import { MAX_VOLUME, type MixEffects } from '../core/mix';
 import { INSTRUMENT_OUTPUTS, InstrumentRoutes } from './instrument-routes';
+import { VoicePlayer, type VoiceTake, voiceSlice, voiceTime } from './voice';
 import { MasterEffects } from './master-effects';
 import { alternateTrack, chooseAlternate } from './variation';
 import { AUTOMATION_PARAMETERS, PITCH_RANGE, baseValue, soundControlParameters, hasAutomation, ccFromValue, wheelFromPitch, type AutomationParameter } from '../core/automation';
@@ -56,6 +59,7 @@ const LOOKAHEAD_SECONDS = .22;
 const SCHEDULER_INTERVAL_MS = 30;
 
 interface Session {
+  audio: VoicePlayer[];
   channels: ChannelLease[];
   plan: PlaybackPlan;
   liveSound: LiveSoundState;
@@ -421,6 +425,8 @@ export class AudioEngine {
     return Boolean(this.session?.plan.attacks);
   }
 
+  get voiceContext(): AudioContext { return this.context; }
+
   get elapsed(): number {
     if (!this.session)
       return 0;
@@ -446,6 +452,7 @@ export class AudioEngine {
   setMaster(volume: number) {
     this.masterVolume = clamp(volume, 0, MAX_VOLUME);
     this.effects?.level(this.masterVolume);
+    this.session?.audio.forEach(player => player.level(this.masterVolume));
 
     for (const bank of this.banks.values())
       bank.synth.setSystemParameter('gain', masterGain(this.masterVolume));
@@ -811,7 +818,8 @@ export class AudioEngine {
       const loopEvents = region.loop ? windowEvents(plan.events, region.loopStart, region.end) : [];
       const loopClicks = region.loop ? windowClicks(clicks, region.loopStart, region.end) : [];
 
-      if (!plan.events.length && !clicks.length && !options.allowSilence)
+      const audio = audibleAudio(project);
+      if (!plan.events.length && !clicks.length && !options.allowSilence && !options.voiceTake?.enabled && !audio.length)
         throw Error('Add notes to an audible track first.');
 
       const laneBanks = plan.lanes.map(lane => this.bankFor(lane.track.instrument));
@@ -848,6 +856,7 @@ export class AudioEngine {
 
       this.effects?.start(start, project.seed, project.masterVolume);
       const session: Session = {
+        audio: [],
         channels,
         plan,
         liveSound,
@@ -864,6 +873,16 @@ export class AudioEngine {
       };
 
       this.session = session;
+      const output = this.effects?.input ?? this.limiter;
+      if (options.voiceTake?.enabled)
+        session.audio.push(new VoicePlayer(this.context, output, options.voiceTake, project, region, start));
+      for (const track of audio) {
+        const media = track[MEDIA];
+        if (!media) throw Error(`Missing audio for ${track.name}. Open the saved .schreger file.`);
+        session.audio.push(new VoicePlayer(this.context, output, {
+          buffer: media.buffer, volume: track.volume, offsetMs: 0, tick: 0, enabled: true
+        }, project, region, start, track.clips));
+      }
       this.updateMonitor(target => { void target.player?.follow(session); });
       if (countIn) {
         for (const click of countIn.clicks)
@@ -905,6 +924,7 @@ export class AudioEngine {
       this.scheduleSoundBoundary(session);
     }
     const horizon = now + LOOKAHEAD_SECONDS;
+    for (const player of session.audio) player.pump(now, horizon);
     let next = session.cursor.peek();
 
     // An export must not silently shift notes when browser timers are throttled.
@@ -1005,7 +1025,7 @@ export class AudioEngine {
 
   // Capture the actual mixed PCM output, not a second approximate MIDI performance.
   // Export runs in real time, includes a release tail, and excludes the metronome.
-  async recordWav(project: Project, signal: AbortSignal, onProgress: (progress: number) => void): Promise<Blob> {
+  async recordWav(project: Project, signal: AbortSignal, onProgress: (progress: number) => void, voiceTake?: VoiceTake): Promise<Blob> {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before exporting audio.');
 
@@ -1014,8 +1034,9 @@ export class AudioEngine {
     const tailSeconds = 2;
     const duration = plan.end + tailSeconds;
 
-    if (!plan.events.length)
-      throw Error('Add notes to an audible track first.');
+    if (!plan.events.length && !audibleAudio(project).length && !(voiceTake?.enabled && voiceTake.volume &&
+      voiceSlice(voiceTime(project, voiceTake), voiceTake.buffer.duration, 0, plan.end)))
+      throw Error('Add notes, an audible audio track or a voice take first.');
 
     if (duration > 600)
       throw Error('WAV export currently supports up to ten minutes of audio.');
@@ -1097,6 +1118,7 @@ export class AudioEngine {
       const started = await this.play(project, () => {}, {
         loop: false,
         metronome: false,
+        voiceTake,
         tailSeconds: tailSeconds + .25,
         signal
       }, (start, length) => {
@@ -1166,6 +1188,7 @@ export class AudioEngine {
     if (!session)
       return;
 
+    for (const player of session.audio) player.stop();
     clearInterval(session.timer);
     clearTimeout(session.soundTimer);
 

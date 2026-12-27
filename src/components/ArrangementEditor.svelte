@@ -2,7 +2,7 @@
   import { formatNumber, readDisplayedNumber } from '../ui/numbers';
   import { tick, untrack } from 'svelte';
   import { formatDuration } from '../core/duration';
-  import { TempoMap } from '../core/tempo';
+  import { TempoMap, tempoDestination } from '../core/tempo';
   import { PPQ, MIN_BPM, MAX_BPM, barTicks, barBoundaries, measureAt, clamp, songTicks, type ArrangementSection, type Project, type Track } from '../core/project';
   import {
     SECTION_SNAP, TRACK_DRAG_TYPE, MAX_ARRANGEMENT_PREVIEW_NOTES, MAX_SECTION_PREVIEW_NOTES, addSection, editSection, sectionEntries, removeSections,
@@ -15,6 +15,9 @@
   import { touchHold } from '../ui/touch-gestures';
   import { sectionSourceStart } from '../core/arrangement-render';
   import SectionPlacementDialog from './SectionPlacementDialog.svelte';
+  import AudioLane from './AudioLane.svelte';
+  import { clipEnd, splitAudio, type AudioSelection } from '../core/audio-clips';
+  import type { AudioTrack } from '../core/project';
   import TimelineRuler from './TimelineRuler.svelte';
   import TimelinePosition from './TimelinePosition.svelte';
   import ZoomControls from './ZoomControls.svelte';
@@ -23,7 +26,7 @@
 
   let { project, compact = false, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, memory, position, loop, loopStart, loopEnd,
     disabled, seekDisabled, colors, onZoom, onSeek, onLoop, onSelectTrack, onOpenTrack,
-    onChangeTrack, onChangeTracks, onSelectSection, onSoundboard, draggedTrackId, onDropComplete, onTempo, onError }: {
+    onChangeTrack, onChangeTracks, onSelectSection, onSoundboard, draggedTrackId, onDropComplete, onTempo, onMoveTempo, onVoice, vocalRegion, audioSelection = $bindable(null), onAudio, onError }: {
     project: Project;
     compact?: boolean;
     sectionMenuOpen?: boolean;
@@ -50,6 +53,11 @@
     onChangeTracks: (tracks: Track[]) => boolean;
     draggedTrackId: string;
     onDropComplete: () => void;
+    vocalRegion?: { start: number; end: number };
+    onVoice: () => void;
+    audioSelection?: AudioSelection | null;
+    onAudio: (id: string, value: AudioTrack | null) => boolean;
+    onMoveTempo: (origin: number, destination: number) => void;
     onTempo: (tick: number, bpm: number | null) => void;
     onError: (message: string) => void;
   } = $props();
@@ -72,7 +80,10 @@
   }
 
   async function fit() {
-    const sections = lanes.flatMap(lane => lane.sections);
+    const sections: {start:number;duration:number}[] = lanes.flatMap(lane => lane.sections);
+    for (const track of project.audioTracks ?? [])
+      for (const clip of track.clips) sections.push({ start:clip.tick, duration:clipEnd(map,clip)-clip.tick });
+    if (vocalRegion) sections.push({ start:vocalRegion.start, duration:vocalRegion.end-vocalRegion.start });
     const range = sections.length ? {
       start: Math.min(...sections.map(section => section.start)),
       end: Math.max(...sections.map(section => section.start + section.duration))
@@ -98,7 +109,8 @@
 
   let measureTicks = $derived(barTicks(project));
   let totalTicks = $derived(songTicks(project));
-  let duration = $derived(formatDuration(new TempoMap(project).secondsAt(totalTicks)));
+  let map = $derived(new TempoMap(project));
+  let duration = $derived(formatDuration(map.secondsAt(totalTicks)));
   let boundaries = $derived(barBoundaries(project, project.bars));
   let beatTicks = $derived(PPQ * 4 / measureAt(project, Math.min(position, totalTicks - 1)).meter[1]);
   let width = $derived(arrangementWidth(project.bars, viewportWidth, zoom));
@@ -165,6 +177,7 @@
   }
 
   function selectSection(track: Track, section: ArrangementSection, additive = false) {
+    audioSelection = null;
     onSelectTrack(track.id);
 
     const item = { trackId: track.id, sectionId: section.id };
@@ -298,6 +311,7 @@
       return;
     }
 
+    audioSelection = null;
     onSelectTrack(track.id);
 
     if (!event.shiftKey && tool !== 'select')
@@ -377,11 +391,28 @@
     );
 
     if (shortcut === 'clear') {
+      ignoreTempoClick = !!tempoDrag;
+      tempoDrag = null;
+      tempoFeedback = '';
+      audioSelection = null;
       selection = [];
 
       return;
     }
 
+    if (shortcut && audioSelection) {
+      const track = project.audioTracks?.find(t => t.id === audioSelection?.trackId);
+      const clip = track?.clips.find(c => c.id === audioSelection?.clipId);
+      if (!track || !clip) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      try {
+        const next = shortcut === 'split' ? splitAudio(project,track,clip,position)
+          : { ...track, clips:track.clips.filter(c => c.id !== clip.id) };
+        if (next !== track) onAudio(track.id,next);
+      } catch (error) { onError(String(error)); }
+      return;
+    }
     if (!shortcut || !selectedEntries.length)
       return;
 
@@ -470,6 +501,64 @@
     }
   }
 
+  type TempoDrag = { pointer: number; x: number; origin: number; target: number; moved: boolean };
+  let tempoDrag = $state<TempoDrag | null>(null);
+  let ignoreTempoClick = false;
+  let tempoFeedback = $state('');
+
+  function tempoPreview(origin: number) {
+    return tempoDrag?.origin === origin && tempoDrag.moved ? tempoDrag.target : origin;
+  }
+
+  function startTempo(e: PointerEvent, origin: number) {
+    if (disabled || tool === 'pan' || e.button !== 0 || tempoDrag) return;
+    ignoreTempoClick = false;
+    tempoFeedback = '';
+    tempoDrag = { pointer: e.pointerId, x: e.clientX, origin, target: origin, moved: false };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+
+  function previewTempo(e: PointerEvent) {
+    const drag = tempoDrag;
+    if (!drag || drag.pointer !== e.pointerId) return;
+    const dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) < 4) return;
+    drag.moved = true;
+    const delta = dx * totalTicks / Math.max(1, content.getBoundingClientRect().width);
+    drag.target = tempoDestination(drag.origin, delta, e.shiftKey ? 1 : SECTION_SNAP, totalTicks);
+  }
+
+  function placeTempo(origin: number, target: number, focus = false) {
+    if (disabled || tool === 'pan' || origin === target) return;
+    if (project.tempoChanges?.some(change => change.tick === target)) {
+      tempoFeedback = 'A tempo change already occupies that beat.';
+      return;
+    }
+    tempoFeedback = '';
+    onMoveTempo(origin, target);
+    if (selectedTempo === origin) selectedTempo = target;
+    if (focus) void tick().then(() =>
+      content.querySelector<HTMLButtonElement>(`[data-tempo="${target}"]`)?.focus());
+  }
+
+  function endTempo(e: PointerEvent) {
+    if (tempoDrag?.pointer !== e.pointerId) return;
+    previewTempo(e);
+    const { origin, target, moved } = tempoDrag;
+    tempoDrag = null;
+    ignoreTempoClick = moved;
+    if (moved) placeTempo(origin, target);
+  }
+
+  function tempoKey(e: KeyboardEvent, origin: number) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const step = e.shiftKey ? 1 : SECTION_SNAP;
+    const direction = e.key === 'ArrowLeft' ? -1 : 1;
+    placeTempo(origin, tempoDestination(origin, direction * step, step, totalTicks), true);
+  }
+
   function chooseTempo(tick: number, bpm: number) {
     sectionMenuOpen = true;
     selectedTempo = tick;
@@ -496,7 +585,7 @@
 
 <div class="panel-heading arrangement-heading" class:mobile-actions-open={sectionMenuOpen}>
   <h2>Arrangement</h2>
-  <small class="arrangement-statistics">{project.tracks.length} tracks · {project.tracks.reduce((count, track) => count + track.notes.length, 0).toLocaleString()} notes · {project.bars} bars · {duration}</small>
+  <small class="arrangement-statistics">{project.tracks.length + (project.audioTracks?.length ?? 0)} tracks · {project.tracks.reduce((count, track) => count + track.notes.length, 0).toLocaleString()} notes · {project.bars} bars · {duration}</small>
   <details class="section-action-menu" name="toolbar-menu" bind:open={sectionMenuOpen}>
     <summary>{selectedEntries.length ? `Actions (${selectedEntries.length})` : 'Actions'}</summary>
     <div class="section-action-options">
@@ -572,15 +661,45 @@
         {position} {loop} {loopStart} {loopEnd} allowLoop={true} disabled={seekDisabled || tool === 'pan'} {onSeek} {onLoop} />
 
       <div class="tempo-lane" aria-label="Tempo markers">
+        {#if tempoFeedback}
+          <button class="tempo-feedback" onclick={() => tempoFeedback = ''}>{tempoFeedback} ×</button>
+        {/if}
         <button class="tempo-marker" style:left="0%" disabled={disabled}
           onclick={() => tool !== 'pan' && chooseTempo(0, project.bpm)}>{formatNumber(project.bpm)} BPM</button>
         {#each project.tempoChanges ?? [] as change (change.tick)}
-          <button class="tempo-marker" style:left={`${percent(change.tick)}%`} disabled={disabled}
-            title={`Edit tempo at tick ${change.tick}`}
-            onclick={() => tool !== 'pan' && chooseTempo(change.tick, change.bpm)}>{formatNumber(change.bpm)} BPM</button>
+          <button class="tempo-marker movable-tempo" data-tempo={change.tick}
+            style:left={`${percent(tempoPreview(change.tick))}%`} disabled={disabled} data-moving={tempoPreview(change.tick) !== change.tick}
+            title="Click to edit · Drag or use arrow keys to move · Shift for fine positioning"
+            aria-label={`${formatNumber(change.bpm)} BPM at beat ${formatNumber(tempoPreview(change.tick) / PPQ + 1)}`}
+            onpointerdown={e => startTempo(e, change.tick)} onpointermove={previewTempo} onpointerup={endTempo}
+            onpointercancel={e => { if (tempoDrag?.pointer === e.pointerId) tempoDrag = null; }}
+            onlostpointercapture={e => { if (tempoDrag?.pointer === e.pointerId) tempoDrag = null; }}
+            onkeydown={e => tempoKey(e, change.tick)}
+            onclick={e => {
+              if (tool !== 'pan' && (!ignoreTempoClick || !e.detail)) chooseTempo(change.tick, change.bpm);
+              ignoreTempoClick = false;
+            }}>{formatNumber(change.bpm)} BPM{tempoPreview(change.tick) !== change.tick ? ' · ' + formatNumber(tempoPreview(change.tick) / PPQ + 1) : ''}</button>
         {/each}
       </div>
 
+      {#each project.audioTracks ?? [] as audio (audio.id)}
+        <AudioLane {project} track={audio} {map} {position} {scale} {totalTicks} {viewportWidth}
+          {disabled} {seekDisabled} {tool} {onSeek} {onError} onChange={onAudio}
+          selected={audioSelection?.trackId === audio.id ? audioSelection.clipId : undefined}
+          onSelect={clip => {
+            selection = [];
+            onSelectSection(null);
+            audioSelection = { trackId: audio.id, clipId: clip.id };
+          }} />
+      {/each}
+      {#if vocalRegion && vocalRegion.end > vocalRegion.start}
+        <div class="arrangement-track-name">Voice · This session</div>
+        <div class="section-lane vocal-lane">
+          <button class="vocal-clip" onclick={onVoice} {disabled} title="Open voice take"
+            style:left={`${percent(vocalRegion.start)}%`} style:width={`${percent(vocalRegion.end - vocalRegion.start)}%`}>Voice</button>
+          <span class="playhead" style:left={`min(${percent(position)}%, calc(100% - 2px))`}></span>
+        </div>
+      {/if}
       {#each lanes as lane, index (lane.track.id)}
         <div class="arrangement-track-name">{lane.track.name}</div>
         <div class="section-lane" class:active={lane.track.id === selectedId}

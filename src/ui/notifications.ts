@@ -42,3 +42,19 @@ export function scheduleNoticeDismiss(notice: Notice, onDismiss: (id: number) =>
   const timer = clock.setTimeout(() => onDismiss(notice.id), notice.durationMs);
   return () => clock.clearTimeout(timer);
 }
+
+// A repeated failed action should not keep restarting a notification timer.
+// Always let a new storage problem through, even after explicit dismissal.
+export function quietNotices() {
+  let previous = '';
+  let last = -Infinity;
+  return (text: string, tone: NoticeTone, now: number) => {
+    if (tone === 'hint') return false;
+    if (tone === 'storage') return true;
+    const key = tone + text.trim();
+    if (key === previous && now - last < 12000) return false;
+    previous = key;
+    last = now;
+    return true;
+  };
+}

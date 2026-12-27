@@ -10,7 +10,8 @@ const midiTag = 0x53636872; // Schr
 export const projectField = 'schreger-project';
 
 export function projectPayload(project: Project): string {
-  const clean = parseProject(JSON.stringify(project));
+  // MIDI / MusicXML never expose recordings, sample names or local cache IDs.
+  const clean = parseProject(JSON.stringify({ ...project, audioTracks: undefined }));
   const text = prefix + JSON.stringify(clean);
   if (utf8.encode(text).length > maxBytes)
     throw Error('This project is too large to embed. Save it separately and export the standard score.');
@@ -64,6 +65,7 @@ export function withEmbeddedProject(payload: string | undefined, readStandard: (
   try {
     if (!payload.startsWith(prefix) || utf8.encode(payload).length > maxBytes) throw Error();
     project = parseProject(payload.slice(prefix.length));
+    if (project.audioTracks?.length) throw Error('External audio references are not accepted.');
   } catch {
     const score = readStandard();
     score.warnings.push('The attached Schreger project was invalid or unsupported. Only the standard score is available.');

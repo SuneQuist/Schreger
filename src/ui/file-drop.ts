@@ -1,7 +1,7 @@
 interface FileDropOptions {
   canDrop: () => boolean;
   onActive: (active: boolean) => void;
-  onFiles: (files: File[]) => void;
+  onFiles: (files: File[], event: DragEvent) => void;
 }
 
 export function isFileDrag(transfer: Pick<DataTransfer, 'types' | 'files'> | null): boolean {
@@ -80,7 +80,7 @@ export function attachFileDrop(target: EventTarget, options: FileDropOptions): (
 
     // Let the application explain why a drop was refused rather than silently
     // losing the user's file when playback or another operation is active.
-    options.onFiles(files);
+    options.onFiles(files, drag);
   }
 
   const capture = { capture: true };

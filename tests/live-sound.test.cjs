@@ -52,6 +52,7 @@ function engineHarness(f = fixture(), synthOverride) {
   const bank = { synth };
   const region = { start: 0, end: 3, loopStart: 0, loop: false };
   const session = {
+    audio: [],
     channels: f.plan.lanes.map((_, channel) => ({ bank, channel })), plan: f.plan,
     liveSound: f.sound, appliedSound: f.plan.lanes.map(lane => lane.track.sound),
     start: 0, window: region, cursor: new WindowCursor(windowEvents(f.plan.events, 0, 3), [], region),

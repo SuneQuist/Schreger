@@ -17,6 +17,7 @@ export function listeningProject(project: Project, mode: ListeningMode, selected
 
   return {
     ...project,
+    ...(project.audioTracks ? { audioTracks: [] } : {}),
     tracks: project.tracks.map(track => ({
       ...track,
       muted: track.id !== selectedId && !(mode === 'ghosts' && ghosts.has(track.id)),
@@ -81,7 +82,9 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
 
   let end = tempo.duration;
 
+  const audioSolo = project.audioTracks?.some(track => track.solo && !track.muted);
   for (const source of audibleTracks(project)) {
+    if (audioSolo && !source.solo) continue;
     const runs = renderTrackSections(source);
     const cells = new Map<string, Attack>();
     if (attacks) {

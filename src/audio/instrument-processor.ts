@@ -1,3 +1,4 @@
+import './voice-input';
 // Built as a standalone AudioWorklet by prepare-audio. Keep the public
 // SpessaSynth message protocol, but group dry channels by instrument instead
 // of folding the whole bank into 16 visualization channels.

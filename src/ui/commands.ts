@@ -23,6 +23,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
         detail: 'Enable audio first. Works even with a note, section or toolbar button selected. Text entry and modal dialogs retain their own keys; Enter activates a focused button.'
       },
       { keys: ['Ctrl', 'Space'], action: 'Stop and return to the beginning' },
+      { keys: ['Voice'], action: 'Record a microphone take', detail: 'Choose Add to arrangement to save a take with the project. On mobile, open Settings → Soundboard.' },
       { keys: ['Panic'], action: 'Silence all audio channels without rewinding', detail: 'Cancels an active WAV export. Find it in View, or Settings → Application → View on mobile.' },
       { keys: ['Ctrl', '←'], action: 'Switch to Arrangement' },
       { keys: ['Ctrl', '→'], action: 'Switch to Instrument' },
@@ -63,6 +64,9 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       },
       { keys: ['Esc'], action: 'Clear section selection' },
       { keys: ['+ Section button'], action: 'Create a section at the marker' },
+      { keys: ['Drag tempo marker'], action: 'Move a BPM change', detail: 'Drag or use the arrow keys to move in sixteenths. Hold Shift for individual ticks. The opening tempo stays at the start.' },
+      { keys: ['+ Audio'], action: 'Add WAV or MP3 files at the current marker', detail: 'Drop audio onto the timeline to position it. Save includes all original audio in a .schreger file.' },
+      { keys: ['Drag waveform'], action: 'Move a clip or trim either edge', detail: 'Hold Shift for free movement. Click the waveform and press C to split. Right-click for precise trims.' },
       { keys: ['Click tempo marker'], action: 'Edit an existing tempo change' },
       { keys: ['Tempo at marker button'], action: 'Add or edit tempo at the playback marker' }
     ]
@@ -115,7 +119,7 @@ export const COMMAND_GROUPS: readonly CommandGroup[] = [
       { keys: ['Left-click empty grid'], action: 'Clear selection or place a note', detail: 'A blank click after selecting existing notes clears the selection; drawing consecutive new notes still takes one click each.' },
       { keys: ['Left-click note'], action: 'Select or preview a note' },
       { keys: ['Click pitch or row label'], action: 'Preview its sound' },
-      { keys: ['Click grid ruler'], action: 'Set the playback marker' },
+      { keys: ['Click grid ruler'], action: 'Set the playback marker', detail: 'All and Ghosts follow arrangement time, including gaps. Track uses the selected instrument’s placed source.' },
       { keys: ['Shift', 'Left-drag'], action: 'Add notes inside a selection rectangle' },
       { keys: ['Drag note centre'], action: 'Move a note or selected group', detail: 'Move horizontally or vertically; group intervals stay intact in a pitch grid.' },
       { keys: ['Drag left edge'], action: 'Change the start while preserving the end' },

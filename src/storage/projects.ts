@@ -1,3 +1,4 @@
+import { audioProjectBlob } from './audio-project';
 import { parseProject, type Project } from '../core/project';
 
 const KEY = 'music-studio-v1-project';
@@ -13,7 +14,8 @@ export function saveLocal(project: Project) {
 }
 
 export function downloadProject(project: Project) {
-  const blob = new Blob(
+  const audio = Boolean(project.audioTracks?.length);
+  const blob = audio ? audioProjectBlob(project) : new Blob(
     [JSON.stringify(project, null, 2)],
     { type: 'application/json' }
   );
@@ -26,7 +28,7 @@ export function downloadProject(project: Project) {
     project.name
       .replace(/[^\p{L}\p{N} _-]/gu, '_')
       .slice(0, 80) || 'project'
-  }.music.json`;
+  }.${audio ? 'schreger' : 'music.json'}`;
 
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);

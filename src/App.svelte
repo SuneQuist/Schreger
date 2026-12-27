@@ -10,6 +10,10 @@
   import { DURATIONS } from './core/notation/measure';
   import { KEY_SIGNATURES, pitchFromSpelling, spellPitch, spellingAtStep, staffStep, type Accidental, type Clef } from './core/notation/pitch';
   import { watchOfflineUpdates, activateOfflineUpdate, type OfflineUpdate } from './storage/offline';
+  import VoiceRecorder from './components/VoiceRecorder.svelte';
+  import { checkMedia, importAudioFiles, openProjectFile, restoreAudio, storeAudio } from './storage/audio-project';
+  import { audioEnd, clipCount, makeAudioTrack, updateAudio, type AudioSelection } from './core/audio-clips';
+  import { voiceTime, voiceWav, type VoiceTake } from './audio/voice';
   import { AudioEngine } from './audio/engine';
   import { listeningProject, type ListeningMode } from './audio/plan';
   import demoXml from '../examples/import-demo.musicxml?raw';
@@ -37,7 +41,7 @@
     MIN_BPM,
     MAX_BPM,
     MAX_TRACK_SECTIONS,
-    parseProject,
+    MAX_AUDIO_CLIPS, type AudioTrack,
     patchId,
     PPQ,
     songTicks,
@@ -67,7 +71,7 @@
   import {
     MIN_EDITOR_ZOOM, MIN_SCORE_ZOOM, workspaceShortcut, type EditorTool
   } from './core/timeline';
-  import { TempoMap, setTempoAt } from './core/tempo';
+  import { TempoMap, setTempoAt, moveTempo } from './core/tempo';
   import { exportMidi } from './export/midi';
   import { exportMusicXml } from './export/musicxml';
   import { downloadFile } from './export/download';
@@ -113,7 +117,7 @@
   import { selectScoreFile } from './import/score-file';
   import type { ScorePlacement } from './core/import/placement';
   import ToastNotice from './components/ToastNotice.svelte';
-  import { makeNotice, type Notice, type NoticeTone } from './ui/notifications';
+  import { makeNotice, quietNotices, type Notice, type NoticeTone } from './ui/notifications';
 
   // The project owns source notes and non-destructive arrangement placements.
   const initialProject = createProject();
@@ -186,11 +190,9 @@
   let workingTicks = $derived(editorMode === 'simplified' ? gridTicks : editorTicks);
   let tempo = $derived(new TempoMap(project));
   let playingSource = $derived(arrangementToSource(selected, positionTick, totalTicks));
-  let sourceCursorLocation = $derived(sourceToArrangement(selected, sourceCursorTick, totalTicks, {
-    preferredSectionId: preferredSourceSectionId, nearTick: positionTick, includeEnd: true
-  }));
-  let editorPlayhead = $derived(playing ? playingSource?.sourceTick ?? null :
-    sourceCursorTick <= workingTicks ? sourceCursorTick : null);
+  let trackTime = $derived(listeningMode === 'track');
+  let editorPlayhead = $derived(!trackTime && positionTick <= workingTicks ? positionTick :
+    playing ? playingSource?.sourceTick ?? null : sourceCursorTick <= workingTicks ? sourceCursorTick : null);
   let draggedTrackId = $state('');
   let reorderSourceId = $state('');
   let reorderTarget = $state.raw<{ id: string; edge: 'before' | 'after' } | null>(null);
@@ -213,7 +215,7 @@
   let scoreBoundaries = $derived(barBoundaries(project, editorBars));
   let loopEnd = $derived(clamp(requestedLoopEnd ?? totalTicks, 1, totalTicks));
   let loopStart = $derived(clamp(requestedLoopStart, 0, Math.max(0, loopEnd - 1)));
-  let editorLoopRegions = $derived(sourceLoopRegions(selected, loopStart, loopEnd, totalTicks));
+  let editorLoopRegions = $derived(trackTime ? sourceLoopRegions(selected, loopStart, loopEnd, totalTicks) : [{ start: loopStart, end: loopEnd }]);
 
   let selectionIds = $state.raw<string[]>([]);
   let selectionTrack = $state('');
@@ -289,6 +291,104 @@
   let error = $state('');
   let exporting = $state(false);
   let includeProject = $state(false);
+  let audioInput: HTMLInputElement;
+  let audioSelection = $state.raw<AudioSelection | null>(null);
+  let audioBusy = $state(false);
+  const uncached = new Set<string>();
+  let recorderOpen = $state(false);
+  let voiceTake = $state.raw<VoiceTake | undefined>();
+  let vocalRegion = $derived.by(() => {
+    if (!voiceTake?.enabled) return;
+    const time = voiceTime(project, voiceTake);
+    return { start: clamp(tempo.tickAt(time), 0, totalTicks),
+      end: clamp(tempo.tickAt(time + voiceTake.buffer.duration), 0, totalTicks) };
+  });
+
+  function saveFile() {
+    try { downloadProject(project); }
+    catch (cause) { error = 'Save failed · ' + message(cause); }
+  }
+
+  function requireCached(snapshot: Project) {
+    if (snapshot.audioTracks?.some(t => uncached.has(t.id)))
+      throw Error('Audio storage is unavailable or full. Use Save for a portable .schreger file.');
+  }
+
+  async function cacheTracks(tracks: AudioTrack[]) {
+    try { await storeAudio(tracks); }
+    catch { for (const t of tracks) uncached.add(t.id); }
+  }
+
+  function focusAudio(track: AudioTrack) {
+    closeMobileSettings();
+    if (workspaceView !== 'arrangement') switchWorkspace('arrangement');
+    const first = track.clips[0];
+    audioSelection = { trackId: track.id, clipId: first.id };
+    if (!playing) seek(first.tick);
+    void tick().then(() => {
+      const row = Array.from(document.querySelectorAll<HTMLElement>('[data-audio-row]'))
+        .find(node => node.dataset.audioRow === track.id);
+      row?.querySelector('.audio-clip')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
+  function editAudioTrack(id: string, next: AudioTrack | null) {
+    if (busy) return false;
+    const updated = updateAudio(project, id, next);
+    if (!commit(updated)) return false;
+    if (audioSelection?.trackId === id && !next?.clips.some(c => c.id === audioSelection?.clipId))
+      audioSelection = next?.clips.length ? { trackId:id, clipId:next.clips[0].id } : null;
+    return true;
+  }
+
+  async function appendAudio(getTracks: () => Promise<AudioTrack[]>) {
+    if (busy) throw Error('Pause playback before adding audio.');
+    const previous = project;
+    audioBusy = true;
+    let tracks: AudioTrack[];
+    try {
+      tracks = await getTracks();
+      const all = [...previous.audioTracks ?? [], ...tracks];
+      checkMedia(all);
+      if (clipCount(previous) + tracks.length > MAX_AUDIO_CLIPS) throw Error('Audio clip limit reached.');
+      fitArrangement({ ...previous, audioTracks: all });
+      await cacheTracks(tracks);
+    } finally { audioBusy = false; }
+    if (destroyed || previous !== project || !tracks.length) throw Error('The active project changed. Please add the recording again.');
+    if (!commit({ ...previous, audioTracks: [...previous.audioTracks ?? [], ...tracks] }))
+      throw Error(error || 'Cannot add audio.');
+    changeListeningMode('all');
+    focusAudio(tracks[0]);
+  }
+
+  async function addVoice(take: VoiceTake) {
+    const start = voiceTime(project, take);
+    const media = { buffer: take.buffer, blob: voiceWav(take.buffer) };
+    const track = makeAudioTrack(media, 'Voice ' + (1 + (project.audioTracks?.length ?? 0)), tempo.tickAt(start), take.volume);
+    if (start < 0) {
+      const clip = track.clips[0];
+      if (clip.length + start < .01) throw Error('Adjust timing so the take begins inside the arrangement.');
+      clip.offset = -start;
+      clip.length += start;
+    }
+    await appendAudio(async () => [track]);
+    voiceTake = undefined;
+    recorderOpen = false;
+  }
+
+  async function importAudio(files: File[], at = positionTick) {
+    if (!files.length || busy) return;
+    closeMobileSettings();
+    const marker = at >= totalTicks ? 0 : Math.round(at);
+    try { await appendAudio(() => importAudioFiles(project, files, marker)); }
+    catch (cause) { error = 'Audio import failed · ' + message(cause); }
+  }
+
+  function openVoice() {
+    if (busy) return;
+    closeMobileSettings();
+    recorderOpen = true;
+  }
   let offlineUpdate = $state.raw<OfflineUpdate | undefined>(undefined);
   let applyingUpdate = $state(false);
   let updateError = $state('');
@@ -296,7 +396,7 @@
   let exportProgress = $state(0);
   let exportCancelling = $state(false);
   let exportAbort: AbortController | undefined;
-  let transportLocked = $derived(starting || libraryBusy || loading || exporting || applyingUpdate);
+  let transportLocked = $derived(audioBusy || starting || libraryBusy || loading || exporting || applyingUpdate);
   let busy = $derived(playing || transportLocked);
 
   let elapsed = $derived(tempo.secondsAt(positionTick));
@@ -305,7 +405,10 @@
   let destroyed = false;
   let fileInput: HTMLInputElement;
 
+  const showNotice = quietNotices();
   function notify(text: string, tone: NoticeTone = 'hint') {
+    if (!showNotice(text, tone, performance.now())) return;
+    if (tone === 'warning' && untrack(() => toastNotice?.tone) === 'error') return;
     // Never bury a failed autosave or missing library behind ordinary tips.
     if (untrack(() => toastNotice?.tone) === 'storage' && (tone === 'hint' || tone === 'warning'))
       return;
@@ -400,6 +503,8 @@
     }
 
     clampNavigation();
+    if (audioSelection && !project.audioTracks?.some(t => t.id === audioSelection?.trackId && t.clips.some(c => c.id === audioSelection?.clipId)))
+      audioSelection = null;
     setSelection([]);
   }
 
@@ -453,6 +558,8 @@
     views = new WorkspaceViews();
     ghostIds = new Set();
     listeningMode = 'all';
+    audioSelection = null;
+    if (voiceTake?.enabled) voiceTake = { ...voiceTake, enabled: false };
     selectTrack(next.tracks[0].id);
     setSelection([]);
 
@@ -475,6 +582,7 @@
   }
 
   function selectTrack(id: string) {
+    if (!transportLocked) audioSelection = null;
     if (transportLocked || (id === selectedId && selectionTrack === id))
       return;
 
@@ -521,6 +629,8 @@
       return;
 
     listeningMode = mode;
+    sourceSeekPending = false;
+    captureSourceCursor();
     restartListening();
   }
 
@@ -534,7 +644,7 @@
     pause();
 
     if (positionTick < totalTicks)
-      void play(true);
+      void play();
   }
 
   function openTrack(id: string, fromSection = false) {
@@ -558,7 +668,7 @@
 
     openTrack(id, true);
     preferredSourceSectionId = sectionId;
-    const placed = seekSource(sourceTick);
+    const placed = seekSource(sourceTick, true);
 
     if (resume && placed)
       void play();
@@ -579,14 +689,15 @@
     if (location) {
       sourceCursorTick = location.sourceTick;
       preferredSourceSectionId = location.sectionId;
+    } else if (!trackTime) {
+      sourceCursorTick = clamp(positionTick, 0, workingTicks);
+      preferredSourceSectionId = null;
     }
   }
 
   function switchWorkspace(view: 'arrangement' | 'editor') {
-    if (view === 'editor' && workspaceView !== view) {
+    if (view === 'editor' && workspaceView !== view)
       captureSourceCursor();
-      notify(`Source notes · edits apply to all placements.${!sourceCursorLocation ? ` ${unplacedSourceNotice}` : ''}`);
-    }
 
     if (view === 'arrangement')
       sourceSeekPending = false;
@@ -758,7 +869,7 @@
       if (result.changed && !changeTrack(selected.id, track => ({ ...track, notes: result.notes })))
         return false;
 
-      notify(`${result.changed} notes adjusted${result.blocked ? ` · ${result.blocked} timing changes blocked to protect other notes` : ''}`);
+      if (result.blocked) notify(`${result.blocked} timing changes blocked to protect other notes`, 'warning');
       error = '';
 
       return true;
@@ -807,7 +918,7 @@
     const summary = placementSummary(placement);
 
     if (!placement.inserted.length) {
-      notify(summary);
+      notify(summary, 'warning');
 
       return;
     }
@@ -820,7 +931,7 @@
     if (changed) {
       setSelection(placement.inserted.map(note => note.id));
 
-      notify(summary);
+      if (placement.trimmedCopies || placement.skippedCopies) notify(summary, 'warning');
       error = '';
     }
   }
@@ -844,7 +955,7 @@
         setSelection(result.placements.get(selected.id)?.inserted.map(note => note.id) ?? []);
       }
 
-      notify(`${inserted} notes inserted across ${count} instruments${trimmed ? ` · ${trimmed} shortened` : ''}${skipped ? ` · ${skipped} blocked or too short` : ''}`);
+      if (trimmed || skipped) notify(`${inserted} notes inserted across ${count} instruments${trimmed ? ` · ${trimmed} shortened` : ''}${skipped ? ` · ${skipped} blocked or too short` : ''}`, 'warning');
       error = '';
 
       return true;
@@ -1081,6 +1192,7 @@
 
   async function checkpoint(snapshot: Project, force = false): Promise<boolean> {
     try {
+      requireCached(snapshot);
       const inserted = await writeBackup(createBackup(snapshot), force);
 
       if (inserted)
@@ -1105,7 +1217,7 @@
     const previous = project;
 
     try {
-      const restored = restoreBackup(backup);
+      const restored = await restoreAudio(restoreBackup(backup));
       const preserved = !loaded || await checkpoint(previous, true);
 
       if (!preserved || busy || project !== previous)
@@ -1127,22 +1239,23 @@
 
     void initializeCatalog();
 
-    try {
-      const saved = loadLocal();
+    void loadAutosave();
 
-      if (saved) {
-        project = saved;
-        selectedId = saved.tracks[0].id;
-        captureSourceCursor();
-      }
-
-      loaded = true;
-
-      if (saved)
-        void checkpoint(saved);
-    } catch (cause) {
-      autosaveStatus = 'failed';
-      storageError = `Autosave could not be restored: ${message(cause)}. Use Open to recover a file; autosave resumes after an edit.`;
+    async function loadAutosave() {
+      try {
+        const saved = loadLocal();
+        if (saved) {
+          if (saved.audioTracks?.length) audioBusy = true;
+          project = saved.audioTracks?.length ? await restoreAudio(saved) : saved;
+          selectedId = project.tracks[0].id;
+          captureSourceCursor();
+        }
+        loaded = true;
+        if (saved) void checkpoint(project);
+      } catch (cause) {
+        autosaveStatus = 'failed';
+        storageError = `Autosave could not be restored: ${message(cause)}. Use Open to recover a file; autosave resumes after an edit.`;
+      } finally { audioBusy = false; }
     }
 
     const timer = window.setInterval(() => {
@@ -1174,6 +1287,7 @@
       return;
 
     try {
+      requireCached(snapshot);
       saveLocal(snapshot);
       autosaveStatus = 'saved';
       // Reading notification state must not make autosave depend on toasts.
@@ -1278,17 +1392,15 @@
   }
 
   async function playFromWorkspace() {
-    // An explicit click on unplaced source music must not silently resume
-    // some other passage. The arrangement and Soundboard keep their own
-    // ordinary song transport, including gaps and empty selected tracks.
-    if (workspaceView === 'editor' && !soundboardOpen && sourceSeekPending &&
+    // Only the Track ruler asks for a particular source placement.
+    if (trackTime && workspaceView === 'editor' && !soundboardOpen && sourceSeekPending &&
       !seekSource(sourceCursorTick))
       return;
 
     await play();
   }
 
-  async function play(allowSilence = false) {
+  async function play() {
     if (!engine || !ready || busy)
       return;
 
@@ -1309,13 +1421,14 @@
         captureSourceCursor();
         finish();
       }, {
+        voiceTake: listeningMode === 'all' ? voiceTake : undefined,
         editVelocities: true,
         loop,
         metronome: !compact && metronome,
         startTick: positionTick,
         loopStart,
         loopEnd,
-        allowSilence: allowSilence || listeningMode !== 'all'
+        allowSilence: true
       });
 
       if (started && !destroyed) {
@@ -1387,9 +1500,14 @@
       void play();
   }
 
-  function seekSource(tick: number): boolean {
+  function seekSource(tick: number, explicitSection = false): boolean {
     if (transportLocked)
       return false;
+
+    if (!trackTime && !explicitSection) {
+      seek(tick);
+      return true;
+    }
 
     const resume = playing;
     if (resume)
@@ -1402,7 +1520,7 @@
     sourceSeekPending = true;
 
     if (!location) {
-      notify(`${unplacedSourceNotice} Place this passage to play it, or use the Arrangement transport.`, 'warning');
+      if (trackTime) notify(`${unplacedSourceNotice} Use All to play from here.`, 'warning');
       return false;
     }
 
@@ -1438,6 +1556,10 @@
 
   function setSourceLoopRegion(start: number, end: number) {
     if (transportLocked) return;
+    if (!trackTime) {
+      if (start < totalTicks) setLoopRegion(start, Math.min(end, totalTicks));
+      return;
+    }
     const location = sourceLoopToArrangement(selected, start, end, totalTicks, {
       preferredSectionId: preferredSourceSectionId, nearTick: positionTick
     });
@@ -1633,7 +1755,7 @@
     try {
       const blob = await engine.recordWav(snapshot, controller.signal, progress => {
         exportProgress = progress;
-      });
+      }, voiceTake);
 
       if (!destroyed && !controller.signal.aborted)
         downloadFile(blob, snapshot.name, 'wav');
@@ -1816,6 +1938,11 @@
           (track.automation ?? []).some(point => point.tick >= arrangementEnd)
     );
 
+    if (audioEnd(project) > arrangementEnd) {
+      error = 'Trim or move the audio clips beyond the new arrangement end first.';
+      return;
+    }
+
     if (wouldTruncate) {
       error = 'The shorter arrangement would cut off notes, sections or automation. Move or shorten them first.';
 
@@ -1892,22 +2019,29 @@
     if (!file || busy)
       return;
 
+    await openProject(file);
+  }
+
+  async function openProject(file: File) {
+    if (busy) return;
+    const previous = project;
     try {
-      if (file.size > 20000000)
-        throw Error('Project file is too large');
-
-      const importedProject = parseProject(await file.text());
-
-      if (busy)
-        return;
-
+      audioBusy = true;
+      const importedProject = await openProjectFile(file);
+      if (importedProject.audioTracks?.length) await cacheTracks(importedProject.audioTracks);
+      audioBusy = false;
+      if (busy || previous !== project || destroyed) return;
       if (await replace(importedProject)) {
+        if (importedProject.audioTracks?.length) {
+          closeMobileSettings();
+          switchWorkspace('arrangement');
+        }
         error = '';
         storageError = '';
       }
     } catch (cause) {
       error = `Could not open project: ${message(cause)}`;
-    }
+    } finally { audioBusy = false; }
   }
 
   async function loadDemo() {
@@ -1948,7 +2082,7 @@
     const visibleTrack = placement.project.tracks.find(track => track.id === placement.trackIds[0]);
 
     setSelection(visibleTrack?.notes.filter(note => inserted.has(note.id)).map(note => note.id) ?? []);
-    notify(`Imported ${placement.insertedIds.length} notes · ${placement.trimmed} trimmed · ${placement.skipped} skipped`);
+    if (placement.trimmed || placement.skipped) notify(`Imported ${placement.insertedIds.length} notes · ${placement.trimmed} trimmed · ${placement.skipped} skipped`, 'warning');
     error = '';
 
     return true;
@@ -1967,7 +2101,7 @@
     droppedScore = null;
   }
 
-  function receiveDroppedScore(files: File[]) {
+  function receiveDroppedScore(files: File[], event: DragEvent) {
     if (commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen || aboutOpen || document.querySelector('dialog[open]') && !scoreImportOpen) {
       error = 'Close the current dialog before importing a score.';
       return;
@@ -1978,6 +2112,16 @@
       return;
     }
 
+    if (!scoreImportOpen && files.length && files.every(f => /\.(wav|mp3)$/i.test(f.name))) {
+      const lane = event.target instanceof Element ? event.target.closest('.arrangement-content') : null;
+      const rect = lane?.getBoundingClientRect();
+      void importAudio(files, rect ? clamp((event.clientX - rect.left) / rect.width * totalTicks, 0, totalTicks - 1) : positionTick);
+      return;
+    }
+    if (!scoreImportOpen && files.length === 1 && /\.schreger$/i.test(files[0].name)) {
+      void openProject(files[0]);
+      return;
+    }
     if (!scoreImportOpen && files.length === 1 && isSoundFontFilename(files[0].name)) {
       void importBank(files[0]);
       return;
@@ -2114,8 +2258,8 @@
       return false;
     setSelection(placement.inserted.map(note => note.id));
     editorMode = 'simplified';
-    seekSource(marker);
-    notify(placementSummary(placement));
+    seekSource(marker, true);
+    if (placement.trimmedCopies || placement.skippedCopies) notify(placementSummary(placement), 'warning');
 
     return true;
   }
@@ -2312,7 +2456,7 @@
   $effect(() => {
     if (offlineUpdate?.updated && !updatedNoticeDismissed) {
       updatedNoticeDismissed = true;
-      notify('Schreger has been updated.');
+      notify('Schreger has been updated.', 'warning');
     }
   });
 
@@ -2327,6 +2471,7 @@
     try {
       // Do not lose the composition if browser storage is full or unavailable.
       // Save synchronously before asking the waiting worker to activate.
+      requireCached(project);
       saveLocal(project);
       autosaveStatus = 'saved';
     } catch (cause) {
@@ -2384,7 +2529,7 @@
   <button onclick={() => fileInput.click()} disabled={busy}>
     Open
   </button>
-  <button onclick={() => downloadProject(project)}>Save</button>
+  <button disabled={audioBusy} onclick={saveFile} title={project.audioTracks?.length ? 'Save .schreger with original audio, including muted and trimmed material' : 'Save .music.json'}>Save</button>
   {#if compact}
     <button onclick={() => void loadDemo()} disabled={busy || catalogLoading || recoveryBusy}>Load demo</button>
   {/if}
@@ -2410,8 +2555,9 @@
         Include Schreger project
       </label>
       <small>{includeProject
-        ? 'This MIDI or MusicXML file will include the full editable project, including muted tracks and unused notes. SoundFont files stay separate.'
+        ? 'Includes the editable score, muted instruments and unused notes. Audio tracks and SoundFont files stay separate.'
         : 'Optional for MIDI and MusicXML. Share editable instruments, effects and automation with other Schreger users.'}</small>
+      {#if project.audioTracks?.length}<small>Use Save for original audio or WAV for the mix. MIDI and MusicXML omit audio.</small>{/if}
       <button disabled={transportLocked} onclick={() => exportFile('midi')}>MIDI</button>
       <button disabled={transportLocked} onclick={() => exportFile('musicxml')}>MusicXML</button>
       <button disabled={!ready || busy} onclick={exportAudio}>WAV (real time)</button>
@@ -2600,11 +2746,13 @@
 <svelte:window onkeydown={keyboard} onclick={closeMenus}></svelte:window>
 
 <div class="studio" class:mobile-studio={compact} class:tablet-studio={tablet} class:tablet-sidebar={compact && showSidebar}>
-  <input type="file" accept=".json,application/json" hidden bind:this={fileInput} onchange={openFile} />
+  <input type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" hidden multiple bind:this={audioInput}
+    onchange={e => { const files = Array.from(e.currentTarget.files ?? []); e.currentTarget.value = ''; void importAudio(files); }} />
+  <input type="file" accept=".json,.schreger,application/json" hidden bind:this={fileInput} onchange={openFile} />
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.19">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.21">Schreger</div>
 
       <input
         class="project-name"
@@ -2676,6 +2824,11 @@
         <button disabled={exporting} onclick={stop} title="Stop and return to start (Ctrl+Space)" aria-label="Stop"><span class="desktop-label">■ Stop</span><span class="compact-label" aria-hidden="true">■</span></button>
       {/if}
 
+      <button disabled={busy} title="Add WAV or MP3 at the playback marker" aria-label="Import audio" onclick={() => audioInput.click()}>{audioBusy ? 'Loading…' : '+ Audio'}</button>
+      <button class={voiceTake?.enabled ? 'engaged' : ''} aria-label="Voice recorder" aria-haspopup="dialog"
+        title="Voice recorder" disabled={busy || catalogLoading} onclick={openVoice}>
+        <span aria-hidden="true" style:color="#cb6262">●</span> Voice{voiceTake?.enabled ? ' ✓' : ''}
+      </button>
       <button class="loop-toggle" class:engaged={loop} aria-pressed={loop} disabled={transportLocked}
         onclick={toggleLoop} title={loop ? 'Disable loop playback' : 'Enable loop playback'}
         aria-label="Loop playback">
@@ -2707,7 +2860,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.19">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.21">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2852,6 +3005,20 @@
 
       {@render listeningControls()}
       <div class="tracks-scroll" aria-label="Instrument tracks and libraries">
+        {#if project.audioTracks?.length}
+          <div class="audio-list-title">Audio <button class="mini" disabled={busy} onclick={() => audioInput.click()} aria-label="Add audio track">+</button></div>
+          {#each project.audioTracks as audio (audio.id)}
+            <div class="track" data-audio-id={audio.id}>
+              <button class="track-select" disabled={transportLocked} onclick={() => focusAudio(audio)}>
+                <span aria-hidden="true">∿</span><span>{audio.name}<small>{audio.clips.length} {audio.clips.length === 1 ? 'clip' : 'clips'} · {audio.volume}%</small></span>
+              </button>
+              <button class="mini" disabled={busy} aria-pressed={audio.muted} aria-label={`Mute ${audio.name}`}
+                onclick={() => editAudioTrack(audio.id, { ...audio, muted: !audio.muted })}>M</button>
+              <button class="mini" disabled={busy} aria-pressed={audio.solo} aria-label={`Solo ${audio.name}`}
+                onclick={() => editAudioTrack(audio.id, { ...audio, solo: !audio.solo })}>S</button>
+            </div>
+          {/each}
+        {/if}
         {#each project.tracks as track, index (track.id)}
           <div
             class="track"
@@ -2960,7 +3127,12 @@
             onSelectSection={(id) => arrangementSectionId = id}
             onSoundboard={(id, sectionId) => { selectTrack(id); arrangementSectionId = sectionId; openSoundboard(); }}
             onChangeTrack={(track) => changeTrack(track.id, () => track)} onChangeTracks={changeArrangementTracks}
+            {vocalRegion} onVoice={openVoice} bind:audioSelection onAudio={editAudioTrack}
             {draggedTrackId} onDropComplete={() => draggedTrackId = ''} onTempo={changeTempo}
+            onMoveTempo={(from, to) => {
+              const next = moveTempo(project, from, to);
+              if (!busy && next !== project) commit(next);
+            }}
             onError={(message) => error = message}
           />
         {/key}
@@ -3100,10 +3272,16 @@
 {#if fileDragActive && !scoreImportOpen && !commandReferenceOpen && !harmonyOpen && !theoryOpen && !noteActionsOpen && !mobileSettingsOpen && !soundboardOpen && !performanceOpen && !aboutOpen && !busy && !catalogLoading}
   <div class="workspace-file-drop" aria-hidden="true">
     <div>
-      <strong>Drop a score or SoundFont to import</strong>
-      <small>{import.meta.env.VITE_PUBLIC_RELEASE === '1' ? 'MIDI, MusicXML, MXL, SF2 or SF3' : 'MIDI, MusicXML, MXL, PDF, image, SF2 or SF3'}</small>
+      <strong>Drop audio, a project, score or SoundFont</strong>
+      <small>WAV, MP3, .schreger, {import.meta.env.VITE_PUBLIC_RELEASE === '1' ? 'MIDI, MusicXML, MXL, SF2 or SF3' : 'MIDI, MusicXML, MXL, PDF, image, SF2 or SF3'}</small>
     </div>
   </div>
+{/if}
+
+{#if recorderOpen}
+  <VoiceRecorder {engine} {project} position={positionTick} take={voiceTake}
+    enable={initialize} {loading} audioError={error} onAdd={addVoice} onTake={take => voiceTake = take}
+    onClose={() => recorderOpen = false} />
 {/if}
 
 {#if scoreImportOpen}
@@ -3120,7 +3298,6 @@
       if (!await replace(copy)) return false;
       error = '';
       storageError = '';
-      notify('Schreger project restored with instrument and master settings');
       return true;
     }}
     onImport={commitScoreImport}
@@ -3177,7 +3354,10 @@
       <small class="autosave-status" class:save-failed={autosaveStatus === 'failed'}>{autosaveStatus === 'saved' ? 'Saved locally' : autosaveStatus === 'failed' ? 'Autosave failed · Save a file' : 'Local project'}</small>
       <small>{project.tracks.length} instruments · {noteCount.toLocaleString()} notes · {project.bars} bars · {formatDuration(tempo.secondsAt(totalTicks))}</small>
       <div class="settings-buttons">{@render projectFiles()}</div>
-      <div class="settings-buttons">{@render importExport()}</div>
+      <div class="settings-buttons">{@render importExport()}
+        <button disabled={busy} onclick={() => audioInput.click()}>Import audio</button>
+        <button disabled={busy || catalogLoading} onclick={openVoice}>Voice recorder</button>
+      </div>
       <div class="settings-buttons">
         <button onclick={undo} disabled={busy || !past.length}>Undo</button>
         <button onclick={redo} disabled={busy || !future.length}>Redo</button>
@@ -3261,6 +3441,8 @@
       <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading} onImport={importBank} onRemove={removeBank} onAddMuseScore={addMuseScoreGeneral} />
     {:else if mobileCategory === 'sound'}
       <button onclick={openSoundboard}>Open Soundboard</button>
+      <button disabled={busy} onclick={() => audioInput.click()}>Import audio</button>
+      <button disabled={busy || catalogLoading} onclick={openVoice}>Voice recorder</button>
     {:else if mobileCategory === 'application'}
       {@render applicationSettings()}
       <button onclick={showCommands}>Commands and shortcuts</button>

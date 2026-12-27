@@ -1,4 +1,5 @@
 import { barsForTicks, MAX_PROJECT_BARS, type Project, type Track } from './project';
+import { audioEnd } from './audio-clips';
 import { TempoMap } from './tempo';
 import { sectionSourceStart } from './arrangement-render';
 
@@ -46,7 +47,7 @@ export function fitArrangement(project: Project): Project {
       throw Error(`Source music exceeds the ${MAX_PROJECT_BARS}-bar project limit.`);
   }
   const occupied = project.tracks.reduce((end, track) => Math.max(end, trackContentEnd(track)), 0);
-  const bars = Math.max(project.bars, barsForTicks(project, occupied));
+  const bars = Math.max(project.bars, barsForTicks(project, Math.max(occupied, audioEnd(project))));
 
   if (bars > MAX_PROJECT_BARS)
     throw Error(`Music exceeds the ${MAX_PROJECT_BARS}-bar project limit.`);

@@ -3,6 +3,7 @@ import { eventOrder, type Event, type PlaybackPlan } from './plan';
 import { TempoMap } from '../core/tempo';
 
 export interface TransportOptions {
+  voiceTake?: import('./voice').VoiceTake;
   loop: boolean;
   metronome: boolean;
   startTick?: number;

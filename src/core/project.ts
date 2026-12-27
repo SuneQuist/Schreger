@@ -131,7 +131,37 @@ export interface MeterChange {
 
 type MeterMap = { timeSignature: Meter; meterChanges?: readonly MeterChange[] };
 
+// The media handle follows immutable track copies but stays out of JSON.
+// Only the native project writer includes the original bytes.
+export const MEDIA = Symbol('audio media');
+export const MAX_AUDIO_TRACKS = 32;
+export const MAX_AUDIO_CLIPS = 2048;
+export const MAX_AUDIO_SECONDS = 1800;
+
+export interface AudioClip {
+  id: string;
+  tick: number; // Musical anchor, including fractional ticks at sample boundaries
+  offset: number; // Start in the original file, in seconds
+  length: number; // Seconds at the recorded speed
+}
+export interface AudioMedia {
+  blob: Blob;
+  buffer: AudioBuffer;
+}
+export interface AudioTrack {
+  id: string;
+  name: string;
+  sourceSeconds: number;
+  sourceId?: string;
+  muted: boolean;
+  solo: boolean;
+  volume: number;
+  clips: AudioClip[];
+  [MEDIA]?: AudioMedia;
+}
+
 export interface Project {
+  audioTracks?: AudioTrack[];
   version: 2;
   name: string;
   bpm: number;
@@ -836,5 +866,33 @@ export function parseProject(text: string): Project {
     });
   }
 
+  if (data.audioTracks !== undefined) {
+    const ids = new Set<string>();
+    let count = 0;
+    function audioId(raw: unknown) {
+      const id = readString(raw);
+      if (ids.has(id) || !/^[a-zA-Z0-9_-]+$/.test(id)) throw Error('Invalid or duplicate audio ID.');
+      ids.add(id);
+      return id;
+    }
+    project.audioTracks = readArray(data.audioTracks, MAX_AUDIO_TRACKS).map(value => {
+      const t = readObject(value);
+      const sourceSeconds = readNumber(t.sourceSeconds, .001, MAX_AUDIO_SECONDS);
+      const clips = readArray(t.clips, MAX_AUDIO_CLIPS).map(value => {
+        const c = readObject(value);
+        const offset = readNumber(c.offset, 0, sourceSeconds);
+        const length = readNumber(c.length, .001, sourceSeconds + 1e-7);
+        if (++count > MAX_AUDIO_CLIPS || offset + length > sourceSeconds + 1e-7)
+          throw Error('Invalid audio clip bounds or too many clips.');
+        return { id: audioId(c.id), tick: readNumber(c.tick, 0, songTicks(project)), offset, length };
+      });
+      if (!clips.length) throw Error('Audio track has no clips.');
+      if (t.sourceId !== undefined && (typeof t.sourceId !== 'string' || !/^[0-9a-f]{64}$/.test(t.sourceId)))
+        throw Error('Invalid recording identifier.');
+      return { id: audioId(t.id), name: readString(t.name), sourceSeconds, clips,
+        ...(typeof t.sourceId === 'string' ? { sourceId:t.sourceId } : {}),
+        muted: readBoolean(t.muted), solo: readBoolean(t.solo), volume: readNumber(t.volume, 0, 200) };
+    });
+  }
   return project;
 }

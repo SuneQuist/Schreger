@@ -133,7 +133,10 @@ export function importParts(
 
   // Use the ordinary save/load validator so an import cannot make a project
   // which the studio is unable to reopen.
-  return { project: parseProject(JSON.stringify(next)), trackIds, insertedIds, trimmed, skipped };
+  const validated = parseProject(JSON.stringify(next));
+  // Importing MIDI parts leaves existing decoded recordings untouched.
+  if (project.audioTracks) validated.audioTracks = project.audioTracks;
+  return { project: validated, trackIds, insertedIds, trimmed, skipped };
 }
 
 // Opening a score uses a fresh destination, never the existing project's

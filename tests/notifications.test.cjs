@@ -75,7 +75,7 @@ test('messages are floating nonblocking toasts with a close button and accessibl
   const css = readFileSync(join(root, 'src/styles/layout.css'), 'utf8');
   assert.match(app, /<ToastNotice notice=\{toastNotice\} onDismiss=\{dismissNotice\}/);
   assert.match(app, /\{#key toastNotice\.id\}/);
-  assert.match(app, /notify\('Source notes|notify\(`Source notes/);
+  assert.doesNotMatch(app, /notify\('Source notes|notify\(`Source notes/);
   assert.ok(!app.includes('<div class="editor-help">'), 'No permanent instructional strip under the editor');
   assert.ok(!app.includes('<div class="notice" role="alert">'), 'No full-width studio error strip');
   assert.match(toast, /position:\s*fixed/);
@@ -90,11 +90,11 @@ test('messages are floating nonblocking toasts with a close button and accessibl
 
 test('all production editing messages route through the transient toast', () => {
   const app = readFileSync(join(root, 'src/App.svelte'), 'utf8');
-  assert.match(app, /notify\(summary\)/);
-  assert.match(app, /notify\(placementSummary\(placement\)\)/);
+  assert.match(app, /notify\(summary, 'warning'\)/);
+  assert.match(app, /notify\(placementSummary\(placement\), 'warning'\)/);
   assert.match(app, /notify\(currentError, 'error'\)/);
   assert.match(app, /notify\(currentStorageError, 'storage'\)/);
-  assert.match(app, /updatedNoticeDismissed = true;\s*notify\('Schreger has been updated\.'\)/);
+  assert.match(app, /updatedNoticeDismissed = true;\s*notify\('Schreger has been updated\.', 'warning'\)/);
   assert.match(app, /notify\('Loop range must fit inside one placed section\./);
   assert.match(app, /notify\(`\$\{unplacedSourceNotice\}/);
   assert.match(app, /if \(notice\.tone === 'storage' && storageError === notice\.text\) storageError = ''/);

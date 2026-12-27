@@ -84,3 +84,22 @@ export function setTempoAt(project: Project, tick: number, bpm: number | null): 
 
   return { ...project, tempoChanges: changes };
 }
+
+// Dragging uses the change's original tick and the pointer delta, so grabbing
+// the right edge of a wide label never jumps by the width of the label.
+export function tempoDestination(origin: number, deltaTicks: number, step: number, end: number) {
+  const value = Math.round((origin + deltaTicks) / step) * step;
+  return clamp(value, step, Math.floor((end - 1) / step) * step);
+}
+
+export function moveTempo(project: Project, origin: number, destination: number): Project {
+  const changes = project.tempoChanges ?? [];
+  if (!Number.isInteger(destination) || destination <= 0 || destination >= songTicks(project)
+    || origin <= 0 || !changes.some(change => change.tick === origin)
+    || changes.some(change => change.tick === destination)) return project;
+  return {
+    ...project,
+    tempoChanges: changes.map(change => change.tick === origin
+      ? { ...change, tick: destination } : change).sort((a,b) => a.tick - b.tick)
+  };
+}
