@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fingeringPatch } from '../../core/modelling';
   import { untrack } from 'svelte';
   import { PPQ, clamp, makeNote, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../../core/project';
   import { noteName, retainedBassFingering, rowsFor } from '../../core/instruments';
@@ -178,7 +179,7 @@
     if (key === null || key < 0 || key > 127 || disabled)
       return;
 
-    const fingering = key === note.key ? note.fingering : retainedBassFingering(note, track.instrument, key);
+    const fingering = key === note.key ? note.fingering : retainedBassFingering(note, fingeringPatch(track), key);
     updateNote({
       ...note,
       key,

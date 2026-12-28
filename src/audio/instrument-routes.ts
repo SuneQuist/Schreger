@@ -10,6 +10,7 @@ interface Insert {
   slot: number;
   effects: MasterEffects;
   returnNode: GainNode;
+  destination: AudioNode;
 }
 
 export class InstrumentRoutes {
@@ -27,12 +28,18 @@ export class InstrumentRoutes {
     this.inserts.get(id)?.effects.stage.compare(dry);
   }
 
-  assign(channel: number, trackId: string, settings?: MixEffects) {
+  assign(channel: number, trackId: string, settings?: MixEffects, destination?:AudioNode) {
     if (this.owners.get(channel) !== trackId) this.release(channel);
     this.owners.set(channel, trackId);
     const existing = this.inserts.get(trackId);
-    if (existing) this.route(channel, existing.slot);
-    else this.set(trackId, settings);
+    if (existing) {
+      this.route(channel, existing.slot);
+      if (destination && existing.destination !== destination) {
+        existing.returnNode.disconnect();
+        existing.returnNode.connect(destination);
+        existing.destination = destination;
+      }
+    } else this.set(trackId, settings, destination);
   }
 
   // Same MessagePort as the immediately following scheduled noteOn.
@@ -65,14 +72,14 @@ export class InstrumentRoutes {
     this.node.port.postMessage({ type: 'instrumentOutput', channel, slot });
   }
 
-  set(trackId: string, settings?: MixEffects) {
+  set(trackId: string, settings?: MixEffects, destination?:AudioNode) {
     const existing = this.inserts.get(trackId);
     if (existing) {
       existing.effects.set(settings);
       this.mechanics(existing.slot, settings);
       return;
     }
-    if (!this.monitor && !hasEffects(settings)) return;
+    if (!destination && !this.monitor && !hasEffects(settings)) return;
     const channels = [...this.owners].filter(([, id]) => id === trackId);
     if (!channels.length) return;
     const inUse = new Set([...this.inserts.values()].map(item => item.slot));
@@ -84,9 +91,9 @@ export class InstrumentRoutes {
     effects.set(settings);
     if (this.comparing.has(trackId)) effects.stage.compare(true);
     this.mechanics(slot, settings);
-    returnNode.connect(this.destination);
+    returnNode.connect(destination ?? this.destination);
     this.node.connect(effects.input, slot);
-    this.inserts.set(trackId, { slot, effects, returnNode });
+    this.inserts.set(trackId, { slot, effects, returnNode, destination:destination ?? this.destination });
     for (const [channel] of channels) this.route(channel, slot);
   }
 

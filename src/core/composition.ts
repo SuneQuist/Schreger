@@ -1,5 +1,5 @@
 import { clamp, PPQ, uid, type Note, type Pattern, type Patch } from './project';
-import { bassTuning, instrumentFamily, layoutFor, noteOnRow, retainedBassFingering, rowForNote, rowsFor, tuning, type Row } from './instruments';
+import { bassTuning, instrumentFamily, layoutFor, noteOnRow, retainedBassFingering, rowForNote, rowsFor, tuning, type FingeringPatch, type Row } from './instruments';
 import { pitchFromSpelling } from './notation/pitch';
 
 // A pattern is a reusable snapshot, not another playback track. Its notes
@@ -32,7 +32,7 @@ export function insertPattern(
   pattern: Pattern,
   start: number,
   totalTicks: number,
-  instrument: Patch,
+  instrument: FingeringPatch,
   clipAtEnd = false
 ): Note[] {
   if (pattern.percussion !== instrument.isDrum)
@@ -57,7 +57,7 @@ export function insertPattern(
 
     // Preserve a string assignment when it remains valid on the destination.
     if (inserted.fingering) {
-      const open = inserted.articulation && inserted.articulation !== 'normal' ? bass : strings;
+      const open = instrument.modelStrings ?? (inserted.articulation && inserted.articulation !== 'normal' ? bass : strings);
       const openKey = open[inserted.fingering.string];
       const fret = inserted.key - openKey;
 
@@ -265,7 +265,7 @@ export function pasteAtMarker(
   pattern: Pattern,
   positionTick: number,
   totalTicks: number,
-  instrument: Patch
+  instrument: FingeringPatch
 ): CopyPlacement {
   const start = Math.round(positionTick);
 
@@ -443,7 +443,7 @@ export function moveSelectedNotes(
   tickDelta: number,
   rowDelta: number,
   totalTicks: number,
-  instrument?: Patch
+  instrument?: FingeringPatch
 ): Note[] {
   if (!notes.length)
     return [];
@@ -562,7 +562,7 @@ export function canTransposeOctave(notes: readonly Note[], instrument: Patch, se
   );
 }
 
-function octaveNote(note: Note, instrument: Patch, semitones: -12 | 12): Note {
+function octaveNote(note: Note, instrument: FingeringPatch, semitones: -12 | 12): Note {
   const moved = structuredClone(note);
   moved.key += semitones;
 
@@ -580,7 +580,7 @@ function octaveNote(note: Note, instrument: Patch, semitones: -12 | 12): Note {
   }
 
   if (moved.fingering) {
-    const open = moved.articulation && moved.articulation !== 'normal' ? bassTuning(instrument) : tuning(instrument);
+    const open = instrument.modelStrings ?? (moved.articulation && moved.articulation !== 'normal' ? bassTuning(instrument) : tuning(instrument));
     const openKey = open[moved.fingering.string];
 
     if (openKey === undefined || moved.key < openKey || moved.key - openKey > 24)
@@ -593,7 +593,7 @@ function octaveNote(note: Note, instrument: Patch, semitones: -12 | 12): Note {
 // Transposition is one group edit. A single out-of-range note or collision
 // rejects it instead of changing the chord or trimming unrelated material.
 function transposeOctave(
-  notes: readonly Note[], ids: ReadonlySet<string>, instrument: Patch, semitones: -12 | 12
+  notes: readonly Note[], ids: ReadonlySet<string>, instrument: FingeringPatch, semitones: -12 | 12
 ): AdjustmentResult {
   const selected = notes.filter(note => ids.has(note.id));
 
@@ -709,7 +709,7 @@ function firstNoteAt(notes: readonly Note[], tick: number): number {
 // Unlike explicit drag edits, these batch tools never shorten or erase another
 // note. Move a whole simultaneous group only when its new position is free.
 export function adjustNotes(
-  notes: readonly Note[], ids: ReadonlySet<string>, instrument: Patch,
+  notes: readonly Note[], ids: ReadonlySet<string>, instrument: FingeringPatch,
   adjustment: NoteAdjustment, clock: NoteClock, totalTicks: number,
   random: () => number = Math.random
 ): AdjustmentResult {

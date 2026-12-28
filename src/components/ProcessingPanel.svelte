@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { OutputMonitor } from '../audio/monitor';
+  import { FAMILIES, familyMix, type Family } from '../core/families';
   import { cleanMix, type MixEffects } from '../core/mix';
   import {
     FILTER_TYPES, defaultProcessing, eqCompensation, slapCompressor, slapEq,
@@ -10,9 +11,10 @@
   import EqGraph from './EqGraph.svelte';
   import SoundKnob from './SoundKnob.svelte';
 
-  let { settings = cleanMix, master = false, mode, disabled, monitor, reading, onPreview, onChange }: {
+  let { settings = cleanMix, master = false, family, mode, disabled, monitor, reading, onPreview, onChange }: {
     settings?: MixEffects;
     master?: boolean;
+    family?: Family;
     mode: 'eq' | 'compressor' | 'limiter';
     disabled: boolean;
     monitor?: OutputMonitor;
@@ -50,6 +52,8 @@
   let limiter = $derived(current.limiter ?? limiterDefaults);
   let enabled = $derived(mode === 'eq' ? eq.enabled : mode === 'compressor' ? compressor.enabled : limiter.enabled);
   let title = $derived(mode === 'eq' ? 'Parametric EQ' : mode === 'compressor' ? 'Compressor' : 'Limiter');
+  let recommendation = $derived(!master && family && mode !== 'limiter' ? familyMix(family) : undefined);
+  let familyLabel = $derived(FAMILIES.find(item => item.id === family)?.label);
 
   function update(partial: Partial<ProcessingSettings>, preview = false) {
     const next = { ...settings, processing: { ...current, ...partial } };
@@ -65,6 +69,12 @@
 
   function editBand(change: Partial<EqBand>) {
     update({ eq: { ...eq, bands: eq.bands.map((b, i) => i === selected ? { ...b, ...change } : b) } });
+  }
+
+  function applyRecommendation() {
+    if (!recommendation || disabled) return;
+    if (mode === 'eq') update({ eq: recommendation.eq });
+    else if (mode === 'compressor') update({ compressor: recommendation.compressor });
   }
 
   function reset() {
@@ -108,6 +118,12 @@
     {/if}
     <button {disabled} onclick={reset}>Reset {mode === 'eq' ? 'EQ' : mode}</button>
   </header>
+  {#if recommendation}
+    <div class="recommendation">
+      <button {disabled} onclick={applyRecommendation}>Apply {family === 'other' ? 'gentle' : familyLabel} {mode === 'eq' ? 'EQ' : 'compressor'}</button>
+      <p>{recommendation.hint}</p>
+    </div>
+  {/if}
 
   {#if mode === 'eq'}
     <EqGraph {monitor} {disabled} settings={eq} bind:selected onPreview={previewCurve} onChange={commitCurve} />
@@ -186,6 +202,9 @@
 <style>
   section { min-width:0; display:grid; grid-template-columns:minmax(0, 1fr); gap:10px; padding:12px; background:#1b1b1b; border:1px solid #333; font-size:13px; }
   header, .parameters, label { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
+  .recommendation { display:flex; flex-wrap:wrap; gap:7px 12px; align-items:center; }
+  .recommendation p { flex:1 1 240px; }
+  .recommendation button { max-width:100%; white-space:normal; }
   .parameters { gap:8px 18px; }
   .power { margin-right:auto; font-size:15px; font-weight:600; }
   small, p { color:#bcbcbc; font-size:12px; line-height:1.45; font-weight:400; margin:0; }
@@ -209,6 +228,7 @@
     section { padding:8px; }
     .bands { grid-template-columns:repeat(3, minmax(0, 1fr)); }
     .bands button { min-height:34px; }
+    .recommendation button { min-height:36px; }
     .power { width:100%; }
   }
 </style>

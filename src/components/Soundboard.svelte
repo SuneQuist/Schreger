@@ -11,6 +11,15 @@
   import type { Articulation, ArticulationSettings } from '../core/articulation';
   import RealismPicker from './RealismPicker.svelte';
   import type { PresetId } from '../core/realism-presets';
+  import { FAMILIES, isFretted, type Family } from '../core/families';
+  import { activeImpact, familyOf, isStruck } from '../core/modelling';
+  import type { StruckSettings } from '../core/struck';
+  import MusicianPanel from './MusicianPanel.svelte';
+  import SpacePanel from './SpacePanel.svelte';
+  import type { RecordingSpace } from '../core/space';
+  import ModelPanel from './ModelPanel.svelte';
+  import ImpactPanel from './ImpactPanel.svelte';
+  import VelocityTest from './VelocityTest.svelte';
   import PhysicalPanel from './PhysicalPanel.svelte';
   import ProcessingPanel from './ProcessingPanel.svelte';
   import type { MeterReading } from '../core/processing';
@@ -23,9 +32,16 @@
   import type { AutomationPoint } from '../core/automation';
   import SoundAnalyzer from './SoundAnalyzer.svelte';
 
-  let { name, presets, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
+  let { score, selection, onSpace, onPerformance, name, presets, initialKey, onImpact, onFamily, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
     notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized }: {
+    score:Project;
+    selection:readonly string[];
+    onPerformance:(next:Project)=>void;
+    onSpace:(space:RecordingSpace)=>void;
     presets: Patch[];
+    initialKey?: number;
+    onFamily:(family?:Family)=>void;
+    onImpact:(settings:StruckSettings)=>void;
     onArticulation: (value: ArticulationSettings) => void;
     initialArticulation?: Articulation;
     onPreset: (choice: PresetId | 'off' | 'batch') => void;
@@ -57,7 +73,7 @@
     canEnable: boolean;
     notice: string;
     onEnable: () => void;
-    onAudition: (velocity: number, articulation?: Articulation) => void;
+    onAudition: (velocity: number, articulation?: Articulation, auditionKey?:number) => void;
     onPlay: () => void;
     onStop: () => void;
     onChange: (settings: SoundSettings) => void;
@@ -77,15 +93,19 @@
   let technique = $state<Articulation>(untrack(() =>
     initialArticulation && initialArticulation !== 'normal' ? initialArticulation : 'slap'));
   let backdropPress = false;
-  type Page = 'sound' | 'shaping' | 'automation' | 'articulation' | 'material' | 'strings' | 'effects' | 'eq' | 'compressor' | 'master';
+  type Page = 'musicians' | 'space' | 'model' | 'impact' | 'test' | 'sound' | 'shaping' | 'automation' | 'articulation' | 'material' | 'strings' | 'effects' | 'eq' | 'compressor' | 'master';
   type Stage = 'effects' | 'eq' | 'compressor' | 'limiter';
   let panel = $state<Page>('sound');
   let stage = $state<Stage>('effects');
   let reading = $state.raw<MeterReading>();
   let compareDry = $state(false);
   let onInsert = $derived(panel === 'effects' || panel === 'eq' || panel === 'compressor');
-  let physical = $derived(panel === 'articulation' || panel === 'material' || panel === 'strings');
+  let family=$derived(familyOf(track));
+  let drumKey=$state(untrack(()=>initialKey ?? 38));
+  let testing=$state(false);
+  let physical = $derived(panel==='model' || panel==='impact' || panel==='test' || panel === 'articulation' || panel === 'material' || panel === 'strings');
   let master = $derived(panel === 'master');
+  let globalMix = $derived(master || panel==='space');
   // Memoize the primitive ID: the parent track object changes for every saved
   // knob gesture, but the analyzer should keep its existing synthesizer.
   let monitorTrackId = $derived(trackId);
@@ -97,7 +117,7 @@
     dialog.showModal();
     closeButton.focus();
     return attachTransportKeys(window, {
-      isBlocked: () => !dialog.open || disabled || (!engine && !canEnable),
+      isBlocked: () => !dialog.open || disabled || testing || (!engine && !canEnable),
       onToggle: onPlay,
       onReset: onStop
     });
@@ -109,7 +129,7 @@
     if (!audio)
       return;
 
-    if (master) {
+    if (globalMix) {
       const connection = audio.openMasterMonitor();
       monitor = connection;
       return () => {
@@ -142,7 +162,7 @@
 
   $effect(() => {
     const audio = engine;
-    const target = master ? undefined : monitorTrackId;
+    const target = globalMix ? undefined : monitorTrackId;
     if (!audio) return;
     const read = () => {
       if (!document.hidden) reading = audio.meters(target);
@@ -159,7 +179,7 @@
   // even when a dialog is closed by Escape or the selected track changes.
   $effect(() => {
     const audio = engine;
-    const target = master ? undefined : monitorTrackId;
+    const target = globalMix ? undefined : monitorTrackId;
     if (!audio || !compareDry) return;
     audio.compare(target, true);
     return () => audio.compare(target, false);
@@ -177,10 +197,19 @@
       engine?.setMaster(project.masterVolume);
     }
     if (onInsert) engine?.setInstrumentEffects(track.id, track.mixEffects);
+    if (physical && (next==='strings' || next==='material' || next==='articulation') && !isFretted(family)) return;
     if (physical) engine?.setArticulation(track.id, track.articulation);
+    const impact = activeImpact(track);
+    if (panel==='impact' && impact) engine?.setImpact(track.id,impact);
     panel = next;
     boardScroll.scrollTop = 0;
   }
+
+  // Undo can change the active model while its old page is still visible.
+  $effect(()=>{
+    if (panel==='impact' && !isStruck(family) ||
+       ['strings','material','articulation'].includes(panel) && !isFretted(family)) panel='model';
+  });
 
   function historyKeys(event: KeyboardEvent) {
     if (event.defaultPrevented || disabled || !(event.ctrlKey || event.metaKey) || event.altKey) return;
@@ -224,8 +253,10 @@
         <button class="board-close" bind:this={closeButton} aria-label="Close Soundboard" title="Close (Esc)" onclick={() => dialog.close()}>×</button>
       </header>
 
-      {#if physical}
-        <div class="board-scope"><small>Electric bass · all sections of this instrument</small></div>
+      {#if panel==='space'}
+        <div class="board-scope"><small>Shared by all instruments and audio tracks · before master processing</small></div>
+      {:else if physical}
+        <div class="board-scope"><small>{FAMILIES.find(item=>item.id===family)?.label} · all sections of this instrument</small></div>
       {:else if onInsert}
         <div class="board-scope"><small>Only this instrument · before master processing</small></div>
       {:else if !master}
@@ -241,7 +272,7 @@
         </label>
         {#if section}
           <small>Section only · source beats {formatNumber(sectionSourceStart(section) / PPQ + 1)}–{formatNumber((sectionSourceStart(section) + section.duration) / PPQ + 1)}</small>
-          <button disabled={disabled || playing || !sectionCustomized} onclick={onInherit}>Use instrument defaults</button>
+          {#if panel!=='musicians'}<button disabled={disabled || playing || !sectionCustomized} onclick={onInherit}>Use instrument defaults</button>{/if}
         {:else}
           <small>Used by sections without their own settings.</small>
         {/if}
@@ -253,14 +284,20 @@
         <button class:primary={panel === 'sound'} aria-pressed={panel === 'sound'} onclick={() => selectPanel('sound')}>Sound</button>
         <button class:primary={panel === 'shaping'} aria-pressed={panel === 'shaping'} onclick={() => selectPanel('shaping')}>Shaping</button>
         <button class:primary={panel === 'automation'} aria-pressed={panel === 'automation'} onclick={() => selectPanel('automation')}>Automation{track.automation?.length ? ` · ${track.automation.length}` : ''}</button>
-        {#if !track.instrument.isDrum}
+        <button class={panel==='model'?'primary':''} aria-pressed={panel==='model'} onclick={()=>selectPanel('model')}>Model</button>
+        {#if isStruck(family)}
+          <button class={panel==='impact'?'primary':''} aria-pressed={panel==='impact'} onclick={()=>selectPanel('impact')}>{family==='drums'?'Kit':family==='metal'?'Metal':'Hammer'}</button>
+        {:else if isFretted(family)}
           <button class={panel === 'articulation' ? 'primary' : ''} aria-pressed={panel === 'articulation'} onclick={() => selectPanel('articulation')}>Articulation</button>
           <button class={panel === 'material' ? 'primary' : ''} aria-pressed={panel === 'material'} onclick={() => selectPanel('material')}>Material</button>
           <button class={panel === 'strings' ? 'primary' : ''} aria-pressed={panel === 'strings'} onclick={() => selectPanel('strings')}>Strings</button>
         {/if}
+        <button class={panel==='musicians'?'primary':''} aria-pressed={panel==='musicians'} onclick={()=>selectPanel('musicians')}>Musicians</button>
+        <button class={panel==='test'?'primary':''} aria-pressed={panel==='test'} onclick={()=>selectPanel('test')}>Velocity test</button>
         <button class={panel === 'effects' ? 'primary' : ''} aria-pressed={panel === 'effects'} onclick={() => selectPanel('effects')}>Effects</button>
         <button class={panel === 'eq' ? 'primary' : ''} aria-pressed={panel === 'eq'} onclick={() => selectPanel('eq')}>EQ</button>
         <button class={panel === 'compressor' ? 'primary' : ''} aria-pressed={panel === 'compressor'} onclick={() => selectPanel('compressor')}>Dynamics</button>
+        <button class={panel==='space'?'primary':''} aria-pressed={panel==='space'} onclick={()=>selectPanel('space')}>Recording Space</button>
         <button class={master ? 'primary' : ''} aria-pressed={master} onclick={() => selectPanel('master')}>Master</button>
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrolling region is keyboard accessible.) -->
@@ -295,7 +332,31 @@
           <div class="board-pane" class:inactive={panel !== 'automation'} inert={panel !== 'automation'}>
             <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} />
           </div>
-          {#if panel === 'articulation'}
+          {#if panel==='musicians'}
+            <div class="board-pane">
+              <MusicianPanel project={score} {track} {sectionId} {sections} {selection} disabled={disabled || playing} onChange={onPerformance}/>
+            </div>
+          {:else if panel==='space'}
+            <div class="board-pane">
+              <SpacePanel project={score} {trackId} {disabled} onChange={onSpace} onPreview={s=>engine?.setSpace(score,s)}/>
+            </div>
+          {:else if panel === 'model'}
+            <div class="board-pane">
+              <ModelPanel {track} {disabled} {playing} {onFamily} onEffects={onInstrumentEffects} open={selectPanel} />
+            </div>
+          {:else if panel === 'impact' && isStruck(family)}
+            <div class="board-pane">
+              <ImpactPanel {family} settings={activeImpact(track)} {playing} {disabled} bind:selectedKey={drumKey}
+                onPreview={s=>engine?.setImpact(track.id,s)} onChange={onImpact}/>
+            </div>
+          {:else if panel === 'test'}
+            <div class="board-pane">
+              {#key family}
+              <VelocityTest {track} {engine} {disabled} {playing} bind:testing seed={project.seed}
+                initialKey={family==='drums'?drumKey:initialKey} />
+              {/key}
+            </div>
+          {:else if panel === 'articulation'}
             <div class="board-pane">
               <ArticulationPanel settings={track.articulation} {disabled} bind:audition={technique} bind:velocity={auditionVelocity}
                 onPreview={value => engine?.setArticulation(track.id, value)} onChange={onArticulation} />
@@ -316,7 +377,7 @@
             </div>
           {:else if panel === 'eq' || panel === 'compressor'}
             <div class="board-pane">
-              <ProcessingPanel mode={panel} {disabled} {monitor} {reading} settings={track.mixEffects}
+              <ProcessingPanel mode={panel} {family} {disabled} {monitor} {reading} settings={track.mixEffects}
                 onPreview={value => engine?.setInstrumentEffects(track.id, value)} onChange={onInstrumentEffects} />
             </div>
           {:else if master}
@@ -333,19 +394,21 @@
             </div>
           {/if}
         </div>
-        {#if !master && !onInsert && !physical}<small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>{/if}
-        <SoundAnalyzer {monitor} {master} {reading} status={monitorStatus} />
+        {#if !globalMix && !onInsert && !physical && panel!=='musicians'}<small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>{/if}
+        <SoundAnalyzer {monitor} master={globalMix} {reading} status={monitorStatus} />
       </div>
 
       <div class="board-transport">
         {#if engine}
-          <button disabled={disabled || playing || Boolean(monitorStatus)} onclick={() => onAudition(auditionVelocity, panel === 'articulation' ? technique : undefined)}>Audition note</button>
-          <button class="primary board-play" class:transport-running={playing} disabled={disabled} onclick={onPlay}>{playing ? 'Ⅱ Pause song' : '▶ Play song'}</button>
+          <button disabled={disabled || testing || playing || Boolean(monitorStatus)} onclick={() => onAudition(auditionVelocity, panel === 'articulation' ? technique : undefined, panel==='impact' && family==='drums' ? drumKey : undefined)}>Audition note</button>
+          <button class="primary board-play" class:transport-running={playing} disabled={disabled || testing} onclick={onPlay}>{playing ? 'Ⅱ Pause song' : '▶ Play song'}</button>
           <button disabled={disabled} onclick={onStop}>■ Stop</button>
         {:else}
           <button class="primary" disabled={!canEnable} onclick={onEnable}>Enable audio</button>
         {/if}
-        <small>Drag knobs to hear changes live · Shift for fine adjustment · Double-click a value to reset</small>
+        <small>{#if panel==='musicians'}Pause to edit · Play the song to hear timing and phrasing
+          {:else if panel==='space'}Drag to place a source · Use Play song for the complete room mix
+          {:else}Drag knobs to hear changes live · Shift for fine adjustment · Double-click a value to reset{/if}</small>
       </div>
       {#if notice}<p class="board-notice" role="status">{notice}</p>{/if}
     </div>
@@ -427,6 +490,12 @@
   .compare small { font-size:12px; color:#bcbcbc; margin-left:6px; }
   .compare button[aria-pressed=true] { border-color:#78bbce; background:#243843; }
   .compare button[aria-pressed=true]:disabled { background:#272727; border-color:#555; }
+  @media (min-width: 861px) {
+    .board-tabs { display:grid; grid-template-columns: repeat(6,minmax(0,1fr)); }
+    .board-tabs:has(> button:nth-child(14)) { grid-template-columns:repeat(7,minmax(0,1fr)); }
+    .board-tabs:has(> button:nth-child(11):last-child) button:nth-last-child(2) { grid-column:span 2; }
+    .board-tabs button { padding-inline:2px; }
+  }
   @media (max-width: 860px) {
     .board-tabs { display:grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
     .board-tabs button { padding-inline: 3px; }
@@ -438,7 +507,8 @@
     .compare small { flex: 1 1 100%; margin:0; }
     .board-scope { font-size:12px; }
   }
-  .board-tabs button { flex:1 1 auto; min-width:0; }
+  .board-tabs { flex-wrap:wrap; }
+  .board-tabs button { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
   .board-panels { display:grid; min-width:0; }
   .board-pane { grid-area:1/1; display:flex; flex-direction:column; gap:7px; min-width:0; }
   .board-pane.inactive { display:none; }

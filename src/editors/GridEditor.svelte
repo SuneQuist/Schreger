@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { fingeringPatch } from '../core/modelling';
   import { onMount, tick, untrack } from 'svelte';
   import { ARTICULATIONS, actionLabel } from '../core/articulation';
   import { PPQ, clamp, makeNote, DEFAULT_NOTE_VELOCITY, patchId, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../core/project';
@@ -836,7 +837,7 @@
       const rowIndex = clamp(Math.floor((y - HEADER_HEIGHT) / rowHeight), 0, rows.length - 1);
       const rowDelta = rowIndex - activeGesture.row;
 
-      drafts = moveSelectedNotes(activeGesture.members, rows, delta, rowDelta, totalTicks, track.instrument);
+      drafts = moveSelectedNotes(activeGesture.members, rows, delta, rowDelta, totalTicks, fingeringPatch(track));
 
       return;
     }
@@ -854,7 +855,7 @@
       return;
 
     if (!stringGrid && mapped.key !== note.key)
-      mapped.fingering = retainedBassFingering(note, track.instrument, mapped.key);
+      mapped.fingering = retainedBassFingering(note, fingeringPatch(track), mapped.key);
 
     const start = clamp(note.start + delta, 0, totalTicks - note.duration);
     const unchanged = start === note.start && mapped.key === note.key &&

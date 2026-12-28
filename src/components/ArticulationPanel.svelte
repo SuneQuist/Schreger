@@ -27,7 +27,7 @@
   let changed = $derived(!current.enabled || controls.some(([key]) => current[key] !== DEFAULT_ARTICULATION[key]));
 </script>
 
-<section class="articulation-panel" aria-label="Bass articulation">
+<section class="articulation-panel" aria-label="String articulation">
   <div class="articulation-toolbar">
     <label><input type="checkbox" checked={current.enabled} {disabled}
       onchange={event => onChange({ ...current, enabled: event.currentTarget.checked })} /> String simulation</label>

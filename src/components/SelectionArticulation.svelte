@@ -1,6 +1,8 @@
 <script lang="ts">
   import { ARTICULATIONS, quickActions, fallbackTechnique, actionLabel, type NoteActions } from '../core/articulation';
-  import { bassTuning, noteName } from '../core/instruments';
+  import { beginStrings, familyOf, modelTuning } from '../core/modelling';
+  import { isFretted } from '../core/families';
+  import { noteName } from '../core/instruments';
   import type { Track, Note } from '../core/project';
 
   let { track, selection, disabled, onNoteProperties }: {
@@ -23,7 +25,7 @@
   let strings = $derived.by(() => {
     const note = single;
     if (!note) return [];
-    return bassTuning(track.instrument).map((open, string) => ({
+    return modelTuning(beginStrings(track)).map((open, string) => ({
       open, string, fret: note.key - open
     })).filter(item => item.fret >= 0 && item.fret <= 24);
   });
@@ -58,7 +60,7 @@
   }
 </script>
 
-{#if !track.instrument.isDrum}
+{#if isFretted(familyOf(track))}
   <label class="note-technique">
     Articulation
     <select aria-label="Selected notes articulation" value={technique} disabled={disabled || !notes.length}

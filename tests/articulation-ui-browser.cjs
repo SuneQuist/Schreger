@@ -13,6 +13,12 @@ const assert = require('node:assert/strict');
     await page.goto(process.argv[2] || 'http://127.0.0.1:5173');
     await page.locator('[title="Ctrl+Right"]').waitFor();
     await page.keyboard.press('Control+ArrowRight');
+    // RC24 starts a new project on piano. Choose the bass model explicitly
+    // to exercise the quick gestures using the same keyboard layout.
+    await page.locator('.instrument-soundboard:visible, button:visible:text-is("Soundboard")').first().click();
+    await page.getByRole('button',{name:'Model',exact:true}).click();
+    await page.getByLabel('Instrument family',{exact:true}).filter({visible:true}).last().selectOption('bass');
+    await page.getByRole('button',{name:'Close Soundboard'}).click();
     const grid = page.locator('.grid-notes');
     const select = name => page.getByRole('combobox', { name, exact: true });
     const button = name => page.getByRole('button', { name, exact: true });

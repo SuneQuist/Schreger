@@ -1,3 +1,6 @@
+import { readSpace, type RecordingSpace } from './space';
+import { readEnsemble, readMusician, type Ensemble, type Musician } from './musicians';
+import { readModelling, type Modelling } from './modelling';
 import { readProcessing } from './processing';
 import { readPhysical } from './physical';
 import { readActions, type NoteActions, ARTICULATIONS, DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from './articulation';
@@ -33,6 +36,7 @@ export interface Fingering {
 }
 
 export interface Note {
+  protected?: boolean;
   id: string;
   key: number;
   start: number;
@@ -76,6 +80,7 @@ export interface SoundSettings {
 
 // Sections place a non-destructive window of the shared source notes on the arrangement.
 export interface ArrangementSection {
+  musician?: Musician;
   id: string;
   name: string;
   start: number;
@@ -95,6 +100,8 @@ export interface Variation {
 }
 
 export interface Track {
+  musician?: Musician;
+  modelling?: Modelling;
   articulation?: ArticulationSettings;
   variation?: Variation;
   feel?: Feel;
@@ -167,6 +174,8 @@ export interface AudioTrack {
 }
 
 export interface Project {
+  ensemble?: Ensemble;
+  space?: RecordingSpace;
   audioTracks?: AudioTrack[];
   version: 2;
   name: string;
@@ -644,6 +653,7 @@ export function parseProject(text: string): Project {
       velocity: readNumber(noteData.velocity, 0, 127, true)
     };
 
+    if (noteData.protected !== undefined) note.protected = readBoolean(noteData.protected);
     if (noteData.articulation !== undefined) {
       const technique = ARTICULATIONS.find(item => item.id === noteData.articulation);
       if (!technique) throw Error('Invalid note articulation.');
@@ -726,15 +736,18 @@ export function parseProject(text: string): Project {
       notes: []
     };
 
-    if (trackData.articulation !== undefined) {
-      const raw = readObject(trackData.articulation);
+    function readStringProfile(input:unknown) {
+      const raw = readObject(input);
       const settings = { ...DEFAULT_ARTICULATION, enabled: readBoolean(raw.enabled) };
       for (const key of Object.keys(DEFAULT_ARTICULATION) as (keyof ArticulationSettings)[]) {
         if (key !== 'enabled' && key !== 'physical') settings[key] = readNumber(raw[key], 0, 100, true);
       }
       if (raw.physical !== undefined) settings.physical = readPhysical(raw.physical);
-      track.articulation = settings;
+      return settings;
     }
+    if (trackData.musician !== undefined) track.musician = readMusician(trackData.musician);
+    if (trackData.articulation !== undefined) track.articulation = readStringProfile(trackData.articulation);
+    if (trackData.modelling !== undefined) track.modelling = readModelling(trackData.modelling, readStringProfile);
     if (trackData.feel !== undefined) {
       const rawFeel = readObject(trackData.feel);
       const feel = {} as Feel;
@@ -818,6 +831,7 @@ export function parseProject(text: string): Project {
           duration,
           ...(data.version === 1 || section.sourceStart !== undefined ? { sourceStart } : {})
         };
+        if (section.musician !== undefined) result.musician = readMusician(section.musician);
         if (data.version !== 1 && section.sound !== undefined)
           result.sound = readSound(section.sound);
         if (data.version !== 1 && section.automation !== undefined) {
@@ -866,6 +880,11 @@ export function parseProject(text: string): Project {
   if (!project.tracks.length)
     throw Error('A project needs at least one track');
 
+  if (data.space !== undefined) project.space = readSpace(data.space);
+  if (data.ensemble !== undefined) {
+    project.ensemble = readEnsemble(data.ensemble);
+    if (!project.tracks.some(t=>t.id===project.ensemble!.leader)) project.ensemble.leader = '';
+  }
   if (data.patterns !== undefined) {
     let patternNoteCount = 0;
 

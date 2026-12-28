@@ -1,7 +1,9 @@
 <script lang="ts">
   import { patchId, type Patch, type Track } from '../core/project';
   import { DEFAULT_ARTICULATION, type ArticulationSettings } from '../core/articulation';
-  import { MATERIALS, DEFAULT_PHYSICAL as defaults, materialPreset, eightStringBass,
+  import { familyOf, frettedPreset } from '../core/modelling';
+  import { FAMILIES } from '../core/families';
+  import { FRET_MATERIALS, defaultFrets, MATERIALS, DEFAULT_PHYSICAL as defaults, materialPreset, eightStringBass,
     type MaterialId, type PhysicalSettings, type CompanionSettings } from '../core/physical';
   import SoundKnob from './SoundKnob.svelte';
 
@@ -18,6 +20,13 @@
   let base = $derived(track.articulation ?? DEFAULT_ARTICULATION);
   let p = $derived(base.physical ?? defaults);
   let c = $derived(p.companion);
+  let family=$derived(familyOf(track));
+  const fretDefaults=defaultFrets();
+  let frets=$derived(p.frets ?? { ...fretDefaults, enabled:false });
+  const fretControls=[
+    ['hardness','Fret hardness'],['restitution','Restitution'],['friction','Fret friction'],
+    ['direction','Strike direction'],['residual','Residual energy']
+  ] as const;
   let choices = $derived(presets.filter(a => a.bankId === track.instrument.bankId && !a.isDrum));
   let sample = $derived(c.alternate ? patchId({ ...track.instrument, ...c.alternate }) : '');
   function update(patch: Partial<PhysicalSettings>, preview = false) {
@@ -64,7 +73,10 @@
         <option value="eco">Eco</option><option value="standard">Standard</option><option value="high">High</option>
       </select>
     </label>
-    <button disabled={disabled || playing} onclick={()=>update(eightStringBass())}>Eight-string bass</button>
+    <button disabled={disabled || playing} onclick={()=>update(frettedPreset(family))}>Load {FAMILIES.find(v=>v.id===family)?.label} model</button>
+    {#if family==='bass'}
+      <button disabled={disabled || playing} onclick={()=>update({...eightStringBass(),frets:defaultFrets()})}>Eight-string bass</button>
+    {/if}
   </div>
   <small>
     {#if playing && locked}Stop playback to change the model or sampled pairs.
@@ -129,6 +141,27 @@
             (live ? onPreview : onChange)?.({...base,enabled:true,physical:{...p,enabled:true},[key]:v}))}
         {/each}
       </div>
+      <div class="row divided">
+        <label><input type="checkbox" checked={!!p.frets?.enabled && p.enabled && base.enabled} disabled={locked}
+          onchange={e=>update({frets:{...frets,enabled:e.currentTarget.checked}})} /> Dynamic fret contact</label>
+        {#if frets.enabled}
+          <label>Fret material
+            <select value={frets.material} disabled={locked} onchange={e=>update({frets:{...frets,material:e.currentTarget.value as typeof frets.material}})}>
+              {#each FRET_MATERIALS as id}<option value={id}>{id[0].toUpperCase()+id.slice(1)}</option>{/each}
+            </select>
+          </label>
+        {/if}
+      </div>
+      {#if frets.enabled}
+        <small>Higher strike direction pushes toward the frets. Raise action for more clearance or lower restitution to absorb more energy.</small>
+        <div class="physical-knobs">
+          {#each fretControls as [key,label]}
+            {@render knob(label,frets[key],fretDefaults[key],(v,live)=>update({frets:{...frets,[key]:v}},live))}
+          {/each}
+        </div>
+      {:else}
+        <small>Enable contact to let the frets push back on the string during hard strikes.</small>
+      {/if}
       <div class="row divided">
         <label><input type="checkbox" checked={c.enabled} disabled={locked}
           onchange={e=>companion({enabled:e.currentTarget.checked})} /> Companion strings</label>

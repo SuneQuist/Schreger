@@ -47,6 +47,11 @@ export class VoicePlayer {
     this.gain.connect(output);
   }
 
+  route(output:AudioNode) {
+    this.gain.disconnect();
+    this.gain.connect(output);
+  }
+
   level(volume: number) {
     this.gain.gain.setTargetAtTime(this.take.volume * volume / 10000, this.context.currentTime, .01);
   }

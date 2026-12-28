@@ -16,7 +16,7 @@ export function random01(seed: number, id: string, voice: number): number {
   return (hash >>> 0) / 4294967296;
 }
 
-export interface Touch extends Feel { seed: number }
+export interface Touch extends Feel { seed: number; vibrato?: number }
 
 // Fixed, independent streams. Editing a range does not re-roll the others.
 // A shared effort component relates loudness, brightness and attack speed.

@@ -1,3 +1,4 @@
+import { activeImpact } from '../core/modelling';
 import { sectionsForTrack } from '../core/arrangement';
 import { sectionSound, sectionSourceStart } from '../core/arrangement-render';
 import { barBoundaries, barTicks, songTicks, type Project } from '../core/project';
@@ -20,8 +21,8 @@ function equalValue(left: unknown, right: unknown): boolean {
 
 /** Sound-only history can keep the current transport and held notes running. */
 export function canApplySoundHistory(previous: Project, next: Project): boolean {
-  const { tracks: previousTracks, masterVolume: _previousMaster, mixEffects: _previousMix, ...previousStructure } = previous;
-  const { tracks: nextTracks, masterVolume: _nextMaster, mixEffects: _nextMix, ...nextStructure } = next;
+  const { tracks: previousTracks, masterVolume: _previousMaster, mixEffects: _previousMix, space: _previousSpace, ...previousStructure } = previous;
+  const { tracks: nextTracks, masterVolume: _nextMaster, mixEffects: _nextMix, space: _nextSpace, ...nextStructure } = next;
   if (!equalValue(previousStructure, nextStructure) || previousTracks.length !== nextTracks.length) return false;
 
   const measure = barTicks(previous);
@@ -32,6 +33,15 @@ export function canApplySoundHistory(previous: Project, next: Project): boolean 
     const nextTrack = nextTracks[index];
     const { sound: previousSound, mixEffects: _beforeEffects, articulation: _beforeArticulation, sections: _previousSections, ...previousTrackStructure } = previousTrack;
     const { sound: nextSound, mixEffects: _afterEffects, articulation: _afterArticulation, sections: _nextSections, ...nextTrackStructure } = nextTrack;
+    // A held voice owns its initial settings. Existing scheduled attacks
+    // use a live cell, so changing only the current exciter can keep playing.
+    if (previousTrack.modelling !== nextTrack.modelling) {
+      const before = activeImpact(previousTrack), after = activeImpact(nextTrack);
+      if (before?.enabled && after?.enabled && before.family === after.family) {
+        nextTrackStructure.modelling = { ...nextTrack.modelling,
+          impacts:{ ...nextTrack.modelling?.impacts, [before.family]:before } };
+      }
+    }
     // Rebuild the plan when an undo changes string allocation, companion
     // presets, or sampled gates. Other knobs affect only future attacks.
     const beforeModel = _beforeArticulation?.physical, afterModel = _afterArticulation?.physical;

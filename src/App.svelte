@@ -1,4 +1,8 @@
 <script lang="ts">
+  import type { RecordingSpace } from './core/space';
+  import { stagePositions } from './core/stage';
+  import { activeImpact, beginStrings, changeFamily, changeLayout, fingeringPatch, withImpact, highQualityRender } from './core/modelling';
+  import type { StruckSettings } from './core/struck';
   import type { Articulation, ArticulationSettings } from './core/articulation';
   import { applyRealism, applySuggested, type PresetId } from './core/realism-presets';
   import { MAX_VOLUME, hasEffects, type MixEffects } from './core/mix';
@@ -292,9 +296,11 @@
   let autosaveStatus = $state<'pending' | 'saved' | 'failed'>('pending');
   let noteCount = $derived(project.tracks.reduce((count, track) => count + track.notes.length, 0));
   let error = $state('');
+  let highQuality = $state(false);
   let exporting = $state(false);
   let offlineRender = $state(false);
   let includeProject = $state(false);
+  let bakePerformance = $state(false);
   let audioInput: HTMLInputElement;
   let audioSelection = $state.raw<AudioSelection | null>(null);
   let audioBusy = $state(false);
@@ -480,6 +486,7 @@
 
     past = [...past.slice(-99), project];
     future = [];
+    if (fitted.space) fitted={...fitted,space:stagePositions(fitted,fitted.space)};
     project = fitted;
     clampNavigation();
     loaded = true;
@@ -530,11 +537,14 @@
       pause();
 
     moveHistory(direction, live);
+    engine?.setSpace(project);
 
     engine?.setMaster(project.masterVolume);
     for (const track of project.tracks) {
       engine?.syncTrackSound(track);
       engine?.setArticulation(track.id, track.articulation);
+      const impact = activeImpact(track);
+      if (impact) engine?.setImpact(track.id, impact);
     }
     engine?.setMonitorScope(selected, soundSection?.id);
   }
@@ -869,7 +879,7 @@
       return false;
 
     try {
-      const result = adjustNotes(selected.notes, new Set(selection), selected.instrument,
+      const result = adjustNotes(selected.notes, new Set(selection), fingeringPatch(selected),
         adjustment, tempo, workingTicks);
 
       if (result.changed && !changeTrack(selected.id, track => ({ ...track, notes: result.notes })))
@@ -981,7 +991,7 @@
         pattern,
         at,
         workingTicks,
-        selected.instrument
+        fingeringPatch(selected)
       );
 
       commitPlacement(placement);
@@ -1615,7 +1625,7 @@
     // String assignment is a performance choice. Never trim neighbouring
     // notes as a side effect of choosing another fingering.
     const byId = new Map(edited.map(note => [note.id, note]));
-    if (changeTrack(selected.id, track => ({ ...track, notes: track.notes.map(note => byId.get(note.id) ?? note) }))
+    if (changeTrack(selected.id, track => ({ ...beginStrings(track), notes: track.notes.map(note => byId.get(note.id) ?? note) }))
         && edited.length === 1 && selection.length === 1) {
       const note = edited[0];
       preview(note.key, note.velocity, note.articulation, note.fingering?.string, note.actions);
@@ -1707,9 +1717,19 @@
     if (commit({ ...project, tracks })) engine?.syncTrackSound(selected);
   }
 
+  function changeSpace(space:RecordingSpace) {
+    commit({ ...project, space:stagePositions(project,space) },true);
+    engine?.setSpace(project);
+  }
+
+  function changeImpact(settings:StruckSettings) {
+    const id=selected.id;
+    if (commit(updateTrack(project,id,t=>withImpact(t,settings)),true)) engine?.setImpact(id,settings);
+  }
+
   function changeArticulation(articulation: ArticulationSettings) {
     const id = selected.id;
-    commit(updateTrack(project, id, track => ({ ...track, articulation })), true);
+    commit(updateTrack(project, id, track => ({ ...beginStrings(track), articulation })), true);
     engine?.setArticulation(id, selected.articulation);
   }
 
@@ -1736,12 +1756,12 @@
 
     try {
       const fx = project.mixEffects;
-      if (!includeProject && (hasEffects(fx) || project.masterVolume > 100 ||
-        project.tracks.some(track => track.feel || track.variation || track.articulation || track.notes.some(n=>n.articulation || n.actions) || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
+      if (!includeProject && !(format==='midi' && bakePerformance) && (project.space || project.ensemble || hasEffects(fx) || project.masterVolume > 100 ||
+        project.tracks.some(track => track.feel || track.variation || track.articulation || track.modelling?.impacts || track.modelling?.override || track.modelling?.strings || track.notes.some(n=>n.articulation || n.actions) || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
         !window.confirm('Export just the standard score? To share the editable mix, cancel and choose Include Schreger project. Choose WAV for the recorded sound.'))
         return;
       if (format === 'midi') {
-        const data = exportMidi(project, includeProject);
+        const data = exportMidi(project, includeProject, bakePerformance);
         const blob = new Blob([data], { type: 'audio/midi' });
 
         downloadFile(blob, project.name, 'mid');
@@ -1755,7 +1775,7 @@
 
         downloadFile(blob, project.name, 'musicxml');
       }
-      includeProject = false;
+      includeProject = bakePerformance = false;
 
       error = '';
     } catch (cause) {
@@ -1768,7 +1788,7 @@
       return;
 
     const controller = new AbortController();
-    const snapshot = project;
+    const snapshot = offline && highQuality ? highQualityRender(project) : project;
 
     offlineRender = offline;
     exporting = true;
@@ -1806,7 +1826,7 @@
 
     try {
       engine.setMaster(project.masterVolume);
-      engine.preview(selected, key, velocity, articulation, stringIndex, false, actions);
+      engine.preview(selected, key, velocity, articulation, stringIndex, false, actions, project);
     } catch (cause) {
       error = message(cause);
     }
@@ -1856,8 +1876,8 @@
     const copy = duplicateTrack(project.tracks[index]);
     const tracks = [...project.tracks];
     tracks.splice(index + 1, 0, copy);
-
-    if (!commit({ ...project, tracks }))
+    const space=project.space && stagePositions({...project,tracks},project.space,[id,copy.id]);
+    if (!commit({ ...project, tracks, ...(space && {space}) }))
       return;
 
     selectTrack(copy.id);
@@ -1872,7 +1892,8 @@
     const tracks = project.tracks.filter(track => track.id !== id);
     const wasSelected = id === selected.id;
 
-    if (commit({ ...project, tracks })) {
+    const resetLeader=project.ensemble?.leader===id ? {ensemble:{...project.ensemble,leader:'',kick:false}} : {};
+    if (commit({ ...project, tracks,...resetLeader })) {
       const next = new Set(ghostIds);
       next.delete(id);
       ghostIds = next;
@@ -1913,17 +1934,16 @@
       return;
 
     engine?.stopPreview();
-    changeTrack(selected.id, track => ({
-      ...track,
-      instrument: copyPatch(preset),
-      variation: undefined,
-      ...(track.instrument.bankId !== preset.bankId && track.articulation?.physical?.companion.alternate && {
-        articulation:{ ...track.articulation, physical:{ ...track.articulation.physical,
-          companion:{ ...track.articulation.physical.companion, alternate:undefined } } }
-      }),
-      name: track.name === track.instrument.name ? preset.name : track.name,
-      notes: track.notes.map(note => ({ ...note, fingering: retainedBassFingering(note, preset, note.key) }))
-    }));
+    changeTrack(selected.id, track => {
+      const next = changeFamily(track, track.modelling?.override, copyPatch(preset));
+      const destination = fingeringPatch(next);
+      return {
+        ...next,
+        variation: undefined,
+        name: track.name === track.instrument.name ? preset.name : track.name,
+        notes: track.notes.map(note => ({ ...note, fingering: retainedBassFingering(note, destination, note.key) }))
+      };
+    });
   }
 
   function setLayout(layout: string) {
@@ -1935,14 +1955,7 @@
     if (layout && !layouts.includes(layout as EditorLayout))
       return;
 
-    changeTrack(selected.id, track => ({
-      ...track,
-      instrument: {
-        ...track.instrument,
-        layout: layout ? layout as EditorLayout : undefined
-      }
-      // Changing the view does not change the recorded pitches or fingering.
-    }));
+    changeTrack(selected.id, track => changeLayout(track, layout ? layout as EditorLayout : undefined));
   }
 
   function setLength(bars: number) {
@@ -2312,19 +2325,22 @@
     engine?.setEffects(project.mixEffects);
     engine?.setMaster(project.masterVolume);
     engine?.syncTrackSound(selected);
+    engine?.setSpace(project);
     engine?.setArticulation(selected.id, selected.articulation);
+    const impact = activeImpact(selected);
+    if (impact) engine?.setImpact(selected.id, impact);
     engine?.stopPreview();
     soundboardOpen = false;
   }
 
-  function auditionSound(velocity: number, articulation?: Articulation) {
+  function auditionSound(velocity: number, articulation?: Articulation, auditionKey?:number) {
     const note = selectedNotes[0] ?? selected.notes[0];
-    const key = note?.key ?? (selected.instrument.isDrum ? 38 : articulation ? 40 : 60);
+    const key = auditionKey ?? note?.key ?? (selected.instrument.isDrum ? 38 : articulation ? 40 : 60);
 
     if (!engine || !ready || busy) return;
     try {
       engine.setMaster(project.masterVolume);
-      engine.preview(soundboardTrack, key, velocity, articulation ?? note?.articulation, note?.fingering?.string, articulation !== undefined, articulation ? undefined : note?.actions);
+      engine.preview(soundboardTrack, key, velocity, articulation ?? note?.articulation, note?.fingering?.string, articulation !== undefined, articulation ? undefined : note?.actions, project);
     } catch (cause) {
       error = message(cause);
     }
@@ -2428,7 +2444,7 @@
       return {
         ...note,
         key,
-        fingering: key === note.key ? note.fingering : retainedBassFingering(note, selected.instrument, key),
+        fingering: key === note.key ? note.fingering : retainedBassFingering(note, fingeringPatch(selected), key),
         notation: { ...note.notation, spelling }
       };
     });
@@ -2577,7 +2593,7 @@
 {#snippet importExport()}
   <button disabled={busy || catalogLoading} onclick={openScoreImport}>Import</button>
   <details class="export-menu" name="toolbar-menu" ontoggle={event => {
-    if (!event.currentTarget.open) includeProject = false;
+    if (!event.currentTarget.open) includeProject = bakePerformance = false;
   }}>
     <summary>Export</summary>
     <div class="export-options">
@@ -2589,8 +2605,15 @@
         ? 'Includes the editable score, muted instruments and unused notes. Audio tracks and SoundFont files stay separate.'
         : 'Optional for MIDI and MusicXML. Share editable instruments, effects and automation with other Schreger users.'}</small>
       {#if project.audioTracks?.length}<small>Use Save for original audio or WAV for the mix. MIDI and MusicXML omit audio.</small>{/if}
+      {#if project.ensemble || project.tracks.some(t=>t.feel)}
+        <label class="embed-option"><input type="checkbox" bind:checked={bakePerformance} disabled={transportLocked} /> Bake performance into MIDI</label>
+        {#if bakePerformance}
+          <small>Writes played timing, lengths and velocities. The editable project keeps its original notes. Use WAV for room sound.</small>
+        {/if}
+      {/if}
       <button disabled={transportLocked} onclick={() => exportFile('midi')}>MIDI</button>
       <button disabled={transportLocked} onclick={() => exportFile('musicxml')}>MusicXML</button>
+      <label class="embed-option"><input type="checkbox" bind:checked={highQuality} disabled={transportLocked} /> High model quality for offline WAV</label>
       <button disabled={!ready || busy} onclick={() => exportAudio(true)}>WAV (offline)</button>
       <button disabled={!ready || busy} onclick={() => exportAudio()}>WAV (real time)</button>
     </div>
@@ -2784,7 +2807,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.23">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.25">Schreger</div>
 
       <input
         class="project-name"
@@ -2892,7 +2915,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.23">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.25">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3486,7 +3509,9 @@
 {/if}
 
 {#if soundboardOpen}
-  <Soundboard {presets} onArticulation={changeArticulation} initialArticulation={selectedNotes[0]?.articulation} onPreset={changeRealism} onMaster={changeMaster} onEffects={changeEffects}
+  <Soundboard score={project} {selection} onPerformance={next=>{engine?.stopPreview();commit(next);}} onSpace={changeSpace} {presets} onImpact={changeImpact} initialKey={selectedNotes[0]?.key}
+    onFamily={family=>{ engine?.stopPreview(); changeTrack(selected.id,t=>changeFamily(t,family)); }}
+    onArticulation={changeArticulation} initialArticulation={selectedNotes[0]?.articulation} onPreset={changeRealism} onMaster={changeMaster} onEffects={changeEffects}
     onFeel={feel => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, feel })); }}
     onVariation={variation => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, variation })); }}
     onInstrumentEffects={changeInstrumentEffects} name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}

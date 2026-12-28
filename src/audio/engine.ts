@@ -1,3 +1,6 @@
+import { SpaceBus } from './space';
+import { AmbienceLayer } from './ambience';
+import { spacePreset, spaceTail, usesSpace, type RecordingSpace } from '../core/space';
 import { companionVelocity } from '../core/physical';
 import { activeStroke, auditionStroke, type Stroke } from './articulation';
 import { DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from '../core/articulation';
@@ -63,6 +66,7 @@ const SCHEDULER_INTERVAL_MS = 30;
 
 interface Session {
   audio: VoicePlayer[];
+  audioIds: string[];
   channels: ChannelLease[];
   plan: PlaybackPlan;
   liveSound: LiveSoundState;
@@ -105,6 +109,9 @@ export class AudioEngine {
   private masterVolume = 70;
   private auditionIndex = 0;
   private effects?: MasterEffects;
+  private room?: SpaceBus;
+  private background?: AmbienceLayer;
+  private previewRoom?: SpaceBus;
   private audition = new WeakMap<NonNullable<Track['variation']>, Set<number>>();
   private recorderLoaded = false;
   private recorderLoading?: Promise<void>;
@@ -467,6 +474,63 @@ export class AudioEngine {
     }
   }
 
+  // A single room follows the inserts for all banks and recorded clips.
+  // Leave the normal output path entirely intact until a room is requested.
+  private openRoom(project:Project, settings:RecordingSpace, preview=false) {
+    const ids=[...project.tracks,...project.audioTracks ?? []].map(t=>t.id);
+    const bus=new SpaceBus(this.effects?.input ?? this.limiter, settings, ids);
+    if (preview) this.previewRoom=bus;
+    else this.room=bus;
+    return bus;
+  }
+
+  private startBackground(project:Project, settings:RecordingSpace|undefined, time:number, offset:number, length:number) {
+    if (!this.background && usesSpace(settings) && settings.ambience?.level)
+      this.background=new AmbienceLayer(this.effects?.input ?? this.limiter,project.seed,time,offset,length,this.masterVolume);
+    this.background?.update(settings);
+  }
+
+  private closeRoom() {
+    this.background?.close();
+    this.background=undefined;
+    this.room?.close();
+    this.room=undefined;
+  }
+
+  setSpace(project:Project, value?:RecordingSpace) {
+    if (this.recording || this.closed) return;
+    const settings=value ?? project.space;
+    if (this.previewRoom && settings) this.previewRoom.update(settings);
+    if (!settings) this.stopPreview();
+    const session=this.session;
+    if (!session) return;
+    if (this.room) {
+      this.room.update(settings ?? spacePreset('dry'));
+    } else if (usesSpace(settings)) {
+      const room=this.openRoom(project,settings);
+      session.plan.lanes.forEach((lane,i)=>{
+        const id=lane.sourceTrackId ?? lane.track.id;
+        const {bank,channel}=session.channels[i];
+        const mix=project.tracks.find(track=>track.id===id)?.mixEffects;
+        bank.routes?.assign(channel,id,mix,room.input(id));
+      });
+      session.audio.forEach((player,i)=>player.route(room.input(session.audioIds[i])));
+    }
+    session.tailSeconds=Math.max(.8,spaceTail(settings));
+    const {window:w}=session;
+    this.startBackground(project,settings,session.start,w.start,w.loop ? Infinity : w.end-w.start);
+  }
+
+
+  setImpact(id:string, settings:import('../core/struck').StruckSettings) {
+    const cell = this.session?.plan.impacts?.get(id);
+    if (cell && !this.recording && cell.family===settings.family) {
+      delete cell.overrides;
+      delete cell.technique;
+      Object.assign(cell,settings);
+    }
+  }
+
   setInstrumentEffects(id: string, settings?: MixEffects) {
     for (const bank of this.banks.values()) bank.routes?.set(id, settings);
     this.updateMonitor(target => {
@@ -483,6 +547,7 @@ export class AudioEngine {
   setMaster(volume: number) {
     this.masterVolume = clamp(volume, 0, MAX_VOLUME);
     this.effects?.level(this.masterVolume);
+    this.background?.level(this.masterVolume);
     this.session?.audio.forEach(player => player.level(this.masterVolume));
 
     for (const bank of this.banks.values())
@@ -731,7 +796,7 @@ export class AudioEngine {
         if (stroke) {
           // A live key has no planned duration or fingering. Give each held
           // pitch a string of its own and let the actual key-up stop the pair.
-          stroke.stringId += '/held/' + key;
+          if (!stroke.struck) stroke.stringId += '/held/' + key;
           stroke.seed = (stroke.seed ^ Math.imul(index, 0x9e3779b9)) >>> 0;
           stroke.duration = Infinity;
         }
@@ -772,7 +837,7 @@ export class AudioEngine {
     return voice;
   }
 
-  preview(track: Track, key: number, velocity = 100, kind?: Articulation, stringIndex?: number, demonstrate = false, actions?: import('../core/articulation').NoteActions) {
+  preview(track: Track, key: number, velocity = 100, kind?: Articulation, stringIndex?: number, demonstrate = false, actions?: import('../core/articulation').NoteActions, scene?:Project) {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       return;
 
@@ -780,6 +845,8 @@ export class AudioEngine {
       this.stopPreview();
       return;
     }
+    // Alternating the sample program must not change the physical model.
+    const sourceTrack = track;
     if (track.variation) {
       const next = this.audition.get(track.variation) ?? new Set<number>();
       this.audition.set(track.variation, next);
@@ -787,10 +854,17 @@ export class AudioEngine {
     }
     const bank = this.bankFor(track.instrument);
     // Frequent velocity auditions can reuse the same filters and waveshapers.
-    const reuse = this.previewBank === bank && this.previewTrack?.id === track.id;
+    const room=scene?.space;
+    const reuse = this.previewBank === bank && this.previewTrack?.id === track.id &&
+      Boolean(this.previewRoom)===usesSpace(room);
     this.stopPreview(false, reuse);
-    if (reuse) bank.routes?.set(track.id, track.mixEffects);
-    else bank.routes?.assign(0, track.id, track.mixEffects);
+    if (reuse) {
+      bank.routes?.set(track.id, track.mixEffects);
+      if (room) this.previewRoom?.update(room);
+    } else {
+      const bus=scene && usesSpace(room) ? this.openRoom(scene,room,true) : undefined;
+      bank.routes?.assign(0, track.id, track.mixEffects,bus?.input(track.id));
+    }
     this.configure(bank, 0, track, 0, true);
 
     this.previewBank = bank;
@@ -799,7 +873,7 @@ export class AudioEngine {
     const monitor = this.monitorTarget?.player;
 
     const touch = track.feel && performanceFor(track.feel, ++this.auditionIndex, track.id, key);
-    const stroke = auditionStroke(track, key, velocity, kind, stringIndex, actions);
+    const stroke = auditionStroke(sourceTrack, key, velocity, kind, stringIndex, actions);
     velocity = clamp(velocity + (touch?.velocity ?? 0), 1, 127);
     const press = (pitch: number, attack?: Stroke) => {
       if (touch || attack) bank.routes?.shape(0, pitch, { touch, stroke: attack, attenuation: 0 });
@@ -851,7 +925,11 @@ export class AudioEngine {
     }
 
     this.previewBank?.synth.controllerChange(0, 120, 0);
-    if (!reuseRoute) this.previewBank?.routes?.release(0);
+    if (!reuseRoute) {
+      this.previewBank?.routes?.release(0);
+      this.previewRoom?.close();
+      this.previewRoom=undefined;
+    }
     this.previewBank = undefined;
     this.previewTrack = undefined;
     this.updateMonitor(target => target.player?.stopPreview());
@@ -920,11 +998,13 @@ export class AudioEngine {
       this.setMaster(project.masterVolume);
       this.setEffects(project.mixEffects);
 
+      const room=usesSpace(project.space)?this.openRoom(project,project.space):undefined;
       const appliedSound: SoundSettings[] = [];
       plan.lanes.forEach((lane, index) => {
         const { bank, channel } = channels[index];
         const track = liveSound.trackAt(lane, region.start);
-        bank.routes?.assign(channel, lane.sourceTrackId ?? track.id, track.mixEffects);
+        const id=lane.sourceTrackId ?? track.id;
+        bank.routes?.assign(channel,id,track.mixEffects,room?.input(id));
         this.configure(bank, channel, track, lane.voice);
         appliedSound.push(track.sound);
       });
@@ -936,6 +1016,7 @@ export class AudioEngine {
       this.effects?.start(start, project.seed, project.masterVolume);
       const session: Session = {
         audio: [],
+        audioIds:[],
         channels,
         plan,
         liveSound,
@@ -944,7 +1025,7 @@ export class AudioEngine {
         cursor: new WindowCursor(firstEvents, loopEvents, region),
         clicks: new WindowCursor(firstClicks, loopClicks, region),
         window: region,
-        tailSeconds: options.tailSeconds ?? .8,
+        tailSeconds: options.tailSeconds ?? Math.max(.8,spaceTail(project.space)),
         keepPerformance: Boolean(options.keepPerformance),
         lastSent: start,
         timer: 0,
@@ -953,12 +1034,16 @@ export class AudioEngine {
 
       this.session = session;
       const output = this.effects?.input ?? this.limiter;
-      if (options.voiceTake?.enabled)
-        session.audio.push(new VoicePlayer(this.context, output, options.voiceTake, project, region, start));
+      this.startBackground(project,project.space,start,region.start,region.loop?Infinity:region.end-region.start);
+      if (options.voiceTake?.enabled) {
+        session.audioIds.push('voice-take');
+        session.audio.push(new VoicePlayer(this.context,room?.input('voice-take') ?? output,options.voiceTake,project,region,start));
+      }
       for (const track of audio) {
         const media = track[MEDIA];
         if (!media) throw Error(`Missing audio for ${track.name}. Open the saved .schreger file.`);
-        session.audio.push(new VoicePlayer(this.context, output, {
+        session.audioIds.push(track.id);
+        session.audio.push(new VoicePlayer(this.context, room?.input(track.id) ?? output, {
           buffer: media.buffer, volume: track.volume, offsetMs: 0, tick: 0, enabled: true
         }, project, region, start, track.clips));
       }
@@ -980,6 +1065,7 @@ export class AudioEngine {
       if (this.session)
         this.stop(Boolean(options.keepPerformance));
       else {
+        this.closeRoom();
         for (const { bank, channel } of channels) bank.routes?.release(channel);
         releaseBankChannels(channels, this.context.currentTime);
       }
@@ -1114,7 +1200,7 @@ export class AudioEngine {
     if (!plan.events.length && !audio.length && !(take?.enabled && take.volume &&
         voiceSlice(voiceTime(project, take), take.buffer.duration, 0, plan.end)))
       throw Error('Add notes, an audible audio track or a voice take first.');
-    const duration = plan.end + 2;
+    const duration = plan.end + Math.max(2,spaceTail(project.space));
     if (duration > 600) throw Error('WAV export currently supports up to ten minutes of audio.');
     const rate = this.context.sampleRate;
     const frames = Math.round(duration * rate);
@@ -1145,19 +1231,22 @@ export class AudioEngine {
       renderer.setMaster(project.masterVolume);
       renderer.setEffects(project.mixEffects);
       renderer.effects.start(start, project.seed, project.masterVolume);
+      const room=usesSpace(project.space)?renderer.openRoom(project,project.space):undefined;
+      renderer.startBackground(project,project.space,start,0,plan.end);
       // The planner groups only sections with identical sound/automation.
       plan.lanes.forEach((lane, i) => {
         const { bank, channel } = channels[i];
-        bank.routes?.assign(channel, lane.sourceTrackId ?? lane.track.id, lane.track.mixEffects);
+        const id=lane.sourceTrackId ?? lane.track.id;
+        bank.routes?.assign(channel,id,lane.track.mixEffects,room?.input(id));
         renderer.configure(bank, channel, lane.track, lane.voice);
       });
       const region = { start: 0, loop: false, loopStart: 0, end: plan.end };
       const input = renderer.effects.input;
-      if (take?.enabled) players.push(new VoicePlayer(context, input, take, project, region, start));
+      if (take?.enabled) players.push(new VoicePlayer(context, room?.input('voice-take') ?? input, take, project, region, start));
       for (const lane of audio) {
         const media = lane[MEDIA];
         if (!media) throw Error(`Missing audio for ${lane.name}. Open the saved .schreger file.`);
-        players.push(new VoicePlayer(context, input, { buffer: media.buffer, volume: lane.volume,
+        players.push(new VoicePlayer(context, room?.input(lane.id) ?? input, { buffer: media.buffer, volume: lane.volume,
           offsetMs: 0, tick: 0, enabled: true }, project, region, start, lane.clips));
       }
       for (const player of players) player.pump(0, start);
@@ -1205,7 +1294,7 @@ export class AudioEngine {
 
     signal.throwIfAborted();
     const plan = buildPlan(project);
-    const tailSeconds = 2;
+    const tailSeconds = Math.max(2,spaceTail(project.space));
     const duration = plan.end + tailSeconds;
 
     if (!plan.events.length && !audibleAudio(project).length && !(voiceTake?.enabled && voiceTake.volume &&
@@ -1347,6 +1436,7 @@ export class AudioEngine {
   }
 
   stop(keepPerformance = false) {
+    this.closeRoom();
     this.effects?.stop();
     this.generation++;
     this.stopPreview(keepPerformance);

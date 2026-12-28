@@ -54,6 +54,9 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
     if (touch) {
       g[0] += skip;
       g[52] += Math.round(touch.pitch);
+      // The sampled voice owns its vibrato LFO. Add depth locally and
+      // retain the bank's tuning, modulation wheel and channel pressure.
+      if (touch.vibrato) g[6] = Math.min(12000,g[6] + Math.round(touch.vibrato));
       scale(34, touch.attack);
       scale(36, touch.decay);
       scale(38, touch.release);
@@ -61,7 +64,13 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
     }
     // Sample-domain edits are private to the struck key. The string model
     // owns linked attacks and dead strikes, which never reach this hook.
-    if (activeStroke(shape.stroke)) {
+    if (activeStroke(shape.stroke) && shape.stroke.struck) {
+      // Share a single strike between the model and the sample. Taper the
+      // sample onset as its weight decreases. Leave a zero blend untouched.
+      const wet = shape.stroke.struck.blend / 100;
+      g[48] = Math.min(1440,g[48] + Math.round(-200 * Math.log10(Math.max(.001,1-wet))));
+      if (g[34] !== -32768) g[34] = Math.max(g[34],Math.round(1200*Math.log2(.001 + .006*wet)));
+    } else if (activeStroke(shape.stroke)) {
       const { settings } = shape.stroke;
       const kind = shape.stroke.kind === 'normal' ? 'finger' : shape.stroke.kind;
       const weight = settings.blend / 100;

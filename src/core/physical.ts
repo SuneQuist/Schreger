@@ -61,7 +61,22 @@ export interface CompanionSettings {
   strike: 'shared' | 'pick' | 'finger' | 'slap' | 'pop' | 'tap';
   alternate?: { name: string; program: number; bankMSB: number; bankLSB: number };
 }
+// An absent fret contact configuration preserves the RC23 resonator.
+export const FRET_MATERIALS = ['steel', 'nickel', 'brass', 'wood'] as const;
+export interface FretSettings {
+  enabled: boolean;
+  material: typeof FRET_MATERIALS[number];
+  hardness: number;
+  restitution: number;
+  friction: number;
+  direction: number;
+  residual: number;
+}
+export function defaultFrets(): FretSettings {
+  return { enabled:true, material:'steel', hardness:64, restitution:42, friction:32, direction:72, residual:28 };
+}
 export interface PhysicalSettings {
+  frets?: FretSettings;
   enabled: boolean;
   quality: 'eco' | 'standard' | 'high';
   material: MaterialSettings;
@@ -133,6 +148,12 @@ function enabled(raw: unknown) {
   if (typeof raw !== 'boolean') throw Error('Invalid physical enable switch.');
   return raw;
 }
+function readFrets(raw: unknown): FretSettings {
+  const f = record(raw);
+  return { enabled:enabled(f.enabled), material:choice(f.material,FRET_MATERIALS),
+    hardness:number(f.hardness), restitution:number(f.restitution), friction:number(f.friction),
+    direction:number(f.direction), residual:number(f.residual) };
+}
 const materialNames = MATERIALS.map(m => m.id);
 export function readPhysical(raw: unknown): PhysicalSettings {
   const p = record(raw), m = record(p.material), s = record(p.strings), c = record(p.contact), b = record(p.companion);
@@ -151,6 +172,7 @@ export function readPhysical(raw: unknown): PhysicalSettings {
       bankMSB: number(a.bankMSB, 0, 127), bankLSB: number(a.bankLSB, 0, 127) };
   }
   return {
+    ...(p.frets !== undefined && { frets:readFrets(p.frets) }),
     enabled: enabled(p.enabled), quality: choice(p.quality, ['eco','standard','high']), companion,
     material: { preset: choice(m.preset, materialNames), stiffness: number(m.stiffness), density: number(m.density),
       damping: number(m.damping), roughness: number(m.roughness), hardness: number(m.hardness),

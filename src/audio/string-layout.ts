@@ -1,8 +1,8 @@
-import { bassTuning } from '../core/instruments';
+import { modelTuning } from '../core/modelling';
 import type { Note, Track } from '../core/project';
 import type { TempoMap } from '../core/tempo';
 
-export { bassTuning };
+export { bassTuning } from '../core/instruments';
 
 export interface StringPosition {
   string: number;
@@ -34,7 +34,7 @@ function priority(note: Note) {
 // Run once in arrangement time, before repetition voices and velocity layers.
 // A placement can reuse a note ID, so links refer to the rendered objects.
 export function stringLayout(track: Track, notes: readonly Note[], tempo: TempoMap): Map<Note, StringPosition> {
-  const strings = bassTuning(track.instrument);
+  const strings = modelTuning(track);
   const positions = new Map<Note, StringPosition>();
   const ordered = notes.filter(n => n.velocity > 0).sort((a, b) =>
     a.start - b.start || priority(a) - priority(b) || a.key - b.key ||

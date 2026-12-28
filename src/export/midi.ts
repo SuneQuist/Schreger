@@ -2,6 +2,7 @@ import { appendMidiProject } from '../core/embedded-project';
 import { AUTOMATION_PARAMETERS, baseValue, soundControlParameters, controlMessage, ccFromValue, exportMidiVolume, hasAutomation, DEFAULT_VOLUME_CONTROL, sampledAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS } from '../core/automation';
 import { PPQ, songTicks, ticksForBars, audibleTracks, type Note, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
+import { midiPerformance } from '../audio/musicians';
 import { renderTrackSections } from '../core/arrangement-render';
 
 interface MidiEvent {
@@ -191,16 +192,20 @@ function allocateMidiChannel(ports: Set<number>[], percussion: boolean) {
 
 // Keep the written score editable. MIDI does not embed SoundFonts or the
 // studio-specific repetition engine. Pitch and supported controllers are exported.
-export function exportMidi(project: Project, includeProject = false): Uint8Array<ArrayBuffer> {
+export function exportMidi(project: Project, includeProject = false, bake = false): Uint8Array<ArrayBuffer> {
   const end = songTicks(project);
   const tracks = [trackChunk(conductor(project), end)];
   const tempo = new TempoMap(project);
   let count = 0;
+  // Baking changes only the standard MIDI event stream. If present, the
+  // embedded project retains the original notes so opening it never applies
+  // the performance twice.
+  const runs = bake ? midiPerformance(project,tempo) : renderTrackSections;
   const ports: Set<number>[] = [];
   const audibleIds = new Set(audibleTracks(project).map(track => track.id));
 
   for (const source of project.tracks) {
-    for (const { track } of renderTrackSections(source)) {
+    for (const { track } of runs(source)) {
     for (const lane of splitOverlaps(track.notes)) {
       const { port, channel } = allocateMidiChannel(ports, track.instrument.isDrum);
       const events = instrumentEvents(track, lane.notes, port, channel, audibleIds.has(source.id), tempo, end);

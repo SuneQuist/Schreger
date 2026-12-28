@@ -1,9 +1,11 @@
+import './space-dsp';
 import './voice-input';
 // Built as a standalone AudioWorklet by prepare-audio. Keep the public
 // SpessaSynth message protocol, but group dry channels by instrument instead
 // of folding the whole bank into 16 visualization channels.
 import { BasicSynthesizerCore, type BasicSynthesizerMessage, type SynthCoreConfig } from 'spessasynth_lib';
 
+import { StruckModel } from './struck-model';
 import { BassModel } from './bass-model';
 import { activeStroke, replacesSample } from './articulation';
 import { Mechanics } from './mechanics';
@@ -27,6 +29,7 @@ class StudioCore extends BasicSynthesizerCore {
   private stopped = false;
   private mechanics = new Map<number, Mechanics>();
   private strings = new BassModel(sampleRate);
+  private struck?: StruckModel;
   private boundaries: number[] = [];
   private pending = new Map<number, AttackShape[]>();
 
@@ -46,6 +49,7 @@ class StudioCore extends BasicSynthesizerCore {
     synth.controllerChange = (channel, controller, value) => {
       if (controller === 120 || controller === 123) {
         this.strings.clear(channel);
+        this.struck?.clear(channel);
         const slot = this.slots.get(channel);
         if (slot) this.mechanics.get(slot)?.clear(channel);
       }
@@ -59,8 +63,12 @@ class StudioCore extends BasicSynthesizerCore {
       const slot = this.slots.get(channel);
       try {
         const stroke = shape?.stroke;
-        if (stroke && !synth.midiChannels[channel].systemParameters.isMuted)
-          this.strings.press(channel, key, velocity, stroke, shape?.touch);
+        if (stroke && !synth.midiChannels[channel].systemParameters.isMuted) {
+          if (stroke.struck) {
+            if (activeStroke(stroke) && !stroke.sampleOnly)
+              (this.struck ??= new StruckModel(sampleRate)).press(channel,key,velocity,stroke,shape?.touch);
+          } else this.strings.press(channel, key, velocity, stroke, shape?.touch);
+        }
         if (activeStroke(stroke)) {
           // Modelled attacks supply their own contact, including hybrid notes.
           if (replacesSample(stroke)) return;
@@ -72,6 +80,7 @@ class StudioCore extends BasicSynthesizerCore {
       const slot = this.slots.get(channel);
       if (slot) this.mechanics.get(slot)?.lift(channel * 128 + key);
       this.strings.lift(channel, key);
+      this.struck?.lift(channel,key);
       off(channel, key);
     };
   }
@@ -155,6 +164,8 @@ class StudioCore extends BasicSynthesizerCore {
         }
         this.mechanics.get(slot)?.process(stem[0], stem[1], start, count);
       }
+      if (this.struck?.size) this.struck.render(this.synthesizer.midiChannels,
+        this.synthesizer.systemParameters.gain, this.slots, outputs, start, count);
       if (this.strings.size) this.strings.render(this.synthesizer.midiChannels,
         this.synthesizer.systemParameters.gain, this.slots, outputs, start, count);
       start += count;

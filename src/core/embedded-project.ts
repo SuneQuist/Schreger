@@ -11,7 +11,10 @@ export const projectField = 'schreger-project';
 
 export function projectPayload(project: Project): string {
   // MIDI / MusicXML never expose recordings, sample names or local cache IDs.
-  const clean = parseProject(JSON.stringify({ ...project, audioTracks: undefined }));
+  const instruments=new Set(project.tracks.map(t=>t.id));
+  const space=project.space && { ...project.space, sources:Object.fromEntries(
+    Object.entries(project.space.sources).filter(([id])=>instruments.has(id))) };
+  const clean = parseProject(JSON.stringify({ ...project, space, audioTracks: undefined }));
   const text = prefix + JSON.stringify(clean);
   if (utf8.encode(text).length > maxBytes)
     throw Error('This project is too large to embed. Save it separately and export the standard score.');

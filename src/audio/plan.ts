@@ -1,9 +1,13 @@
 import { DEFAULT_ARTICULATION, type ArticulationSettings } from '../core/articulation';
 import { appendCompanions, type SamplePartner } from './companion';
-import { strokeFor, type Stroke } from './articulation';
+import { activeImpact, familyOf } from '../core/modelling';
+import { isFretted } from '../core/families';
+import type { StruckSettings } from '../core/struck';
+import { impactStroke, strokeFor, type Stroke } from './articulation';
 import { stringLayout } from './string-layout';
 import type { Note } from '../core/project';
-import { random01, performanceFor, blendAttenuation, type Touch } from './feel';
+import { random01, blendAttenuation, type Touch } from './feel';
+import { musicianPlan, timedNote } from './musicians';
 export { random01 } from './feel';
 import { MAX_VOLUME } from '../core/mix';
 import { alternateTrack, chooseAlternate } from './variation';
@@ -74,6 +78,7 @@ export function attackAttenuation(event: Event) {
 }
 
 export interface PlaybackPlan {
+  impacts?: Map<string, StruckSettings>;
   articulations?: Map<string, ArticulationSettings>;
   attacks?: Map<string, Map<string, Attack>>;
   lanes: Lane[];
@@ -86,21 +91,28 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   const lanes: Lane[] = [];
   const events: Event[] = [];
   const tempo = new TempoMap(project);
+  const impacts = new Map<string, StruckSettings>();
   const articulations = new Map<string, ArticulationSettings>();
   const controls = new Map<string, AutomationPoint[]>();
 
   let end = tempo.duration;
+  const perform=musicianPlan(project, tempo);
 
   const audioSolo = project.audioTracks?.some(track => track.solo && !track.muted);
   for (const source of audibleTracks(project)) {
     if (audioSolo && !source.solo) continue;
     const runs = renderTrackSections(source);
-    const articulated = !source.instrument.isDrum && (source.articulation?.physical?.enabled ||
+    const impact = activeImpact(source);
+    const struck = impact?.enabled ? { ...impact } : undefined;
+    if (struck) impacts.set(source.id,struck);
+    const strings = source.modelling ? isFretted(familyOf(source)) : !source.instrument.isDrum;
+    const articulated = strings && (source.articulation?.physical?.enabled ||
       source.notes.some(note => note.actions || (note.articulation && note.articulation !== 'normal')));
     // Keep an editable settings cell, separate from immutable project history.
     // Time windows, monitor isolation and loop cursors share the same cell.
     const settings = { ...(source.articulation ?? DEFAULT_ARTICULATION) };
     const positions = articulated ? stringLayout(source, runs.flatMap(r => r.track.notes), tempo) : undefined;
+    const part=perform?.(source,runs,positions);
     if (positions) articulations.set(source.id, settings);
     const timings = new Map<Note, { start: number; offs: Event[] }[]>();
     const cells = new Map<string, Attack>();
@@ -127,7 +139,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
       const points = sampledAutomation(track, tempo, songTicks(project));
       controls.set(track.id, points);
       // Keep attacks on their intended side of MIDI controller changes.
-      const boundaries = source.feel?.timing ? points.map(point => tempo.secondsAt(point.tick)) : [];
+      const boundaries = source.feel?.timing || part?.size ? points.map(point => tempo.secondsAt(point.tick)) : [];
       const repetition = track.sound.repetition;
       const alternate = alternateTrack(track);
 
@@ -146,33 +158,13 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
               ? random01(project.seed, note.id, voice) * repetition.offsetMs
               : repetition.offsetMs * voice / Math.max(1, repetition.voices - 1);
 
-          const onset = tempo.secondsAt(note.start);
-          const endTime = tempo.secondsAt(note.start + note.duration);
-          const touch = source.feel && performanceFor(source.feel, project.seed,
-            source.id + '/' + note.id + '/' + note.start, voice);
-          // Shift both edges together. Protect tick zero and very short notes.
-          const limit = Math.min(onset, (endTime - onset) * .25);
-          const base = onset + spread / 1000;
-          let start = base + clamp((touch?.timing ?? 0) / 1000, -limit, limit);
-          if (boundaries.length && start !== base) {
-            let lo = 0, hi = boundaries.length;
-            while (lo < hi) {
-              const mid = (lo + hi) >>> 1;
-              if (boundaries[mid] <= base) lo = mid + 1;
-              else hi = mid;
-            }
-            if (lo) start = Math.max(start, boundaries[lo - 1]);
-            if (lo < boundaries.length) start = Math.min(start, Math.max(base, boundaries[lo] - 1e-6));
-          }
-          const finish = endTime + spread / 1000 + (start - base);
-
-          return { note, start, finish, touch };
+          return timedNote(project, tempo, source, note, voice, spread, boundaries, part);
         })
           .sort((left, right) => left.start - right.start || left.note.id.localeCompare(right.note.id));
 
         for (const { note, start, finish, touch } of notes) {
           const position = positions?.get(note);
-          const stroke = position && strokeFor(source, note, voice, position, settings, project.seed, finish - start, tempo);
+          const stroke = struck ? impactStroke(source,note,voice,struck,project.seed,finish-start) : position && strokeFor(source, note, voice, position, settings, project.seed, finish - start, tempo);
           const offs: Event[] = [];
           if (position) {
             const voices = timings.get(note) ?? [];
@@ -269,7 +261,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   if (events.length > 640000)
     throw Error('Playback event limit exceeded.');
 
-  return { lanes, events, end, ...(articulations.size && { articulations }), ...(attacks && { attacks }) };
+  return { lanes, events, end, ...(impacts.size && { impacts }), ...(articulations.size && { articulations }), ...(attacks && { attacks }) };
 }
 
 export function eventOrder(event: Event): number {

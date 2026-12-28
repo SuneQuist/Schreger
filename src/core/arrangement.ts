@@ -287,6 +287,7 @@ export interface SectionCopy {
   name: string;
   duration: number;
   sourceStart: number;
+  musician?: ArrangementSection['musician'];
   sound?: ArrangementSection['sound'];
   automation?: ArrangementSection['automation'];
 }
@@ -297,6 +298,7 @@ export function captureSection(track: Track, section: ArrangementSection): Secti
     name: section.name,
     duration: section.duration,
     sourceStart: sectionSourceStart(section),
+    ...(section.musician ? { musician: structuredClone(section.musician) } : {}),
     ...(section.sound ? { sound: structuredClone(section.sound) } : {}),
     ...(section.automation !== undefined ? { automation: structuredClone(section.automation) } : {})
   };
@@ -313,6 +315,7 @@ export function pasteSection(track: Track, sections: readonly ArrangementSection
     sections: placed.sections!.map(section => previousIds.has(section.id) ? section : {
       ...section,
       name: copy.name,
+      ...(copy.musician ? { musician: structuredClone(copy.musician) } : {}),
       ...(copy.sound ? { sound: structuredClone(copy.sound) } : {}),
       ...(copy.automation !== undefined ? { automation: structuredClone(copy.automation) } : {})
     })
@@ -356,6 +359,7 @@ export function placeInstrumentSection(
     ...placed,
     sections: placed.sections!.map(section => ids.has(section.id) ? section : {
       ...section,
+      ...(source.musician ? { musician: structuredClone(source.musician) } : {}),
       ...(source.sound ? { sound: structuredClone(source.sound) } : {}),
       ...(source.automation !== undefined ? { automation: structuredClone(source.automation) } : {})
     })

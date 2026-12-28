@@ -139,12 +139,14 @@ export function bassTuning(patch: Patch): number[] {
     : [43, 38, 33, 28];
 }
 
-// Only retain an explicit choice on a marked note if the destination pitch
-// remains playable. A new string selected on a tablature row takes priority.
-export function retainedBassFingering(note: Note, patch: Patch, key: number) {
-  if (!note.fingering || !note.articulation || note.articulation === 'normal' || patch.isDrum)
+// Editing can use a model's tuning independently of the visible grid and
+// SoundFont patch. This transient field is never saved on the instrument.
+export type FingeringPatch = Patch & { modelStrings?: number[] };
+
+export function retainedBassFingering(note: Note, patch: FingeringPatch, key: number) {
+  if (!note.fingering || (!patch.modelStrings && (!note.articulation || note.articulation === 'normal' || patch.isDrum)))
     return;
-  const open = bassTuning(patch)[note.fingering.string];
+  const open = (patch.modelStrings ?? bassTuning(patch))[note.fingering.string];
   return open !== undefined && key >= open && key <= open + 24 ? note.fingering : undefined;
 }
 
@@ -251,3 +253,5 @@ export function visibleGhostNotes(references: readonly GhostReference[], rows: R
 
   return result;
 }
+
+export function percussionName(key:number) { return gmDrums.get(key); }
