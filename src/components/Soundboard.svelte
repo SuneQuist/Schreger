@@ -7,6 +7,8 @@
   import { PPQ } from '../core/project';
   import { sectionSourceStart } from '../core/arrangement-render';
   import { attachTransportKeys } from '../ui/transport-keys';
+  import ArticulationPanel from './ArticulationPanel.svelte';
+  import type { Articulation, ArticulationSettings } from '../core/articulation';
   import RealismPicker from './RealismPicker.svelte';
   import type { PresetId } from '../core/realism-presets';
   import MasterPanel from './MasterPanel.svelte';
@@ -18,9 +20,11 @@
   import type { AutomationPoint } from '../core/automation';
   import SoundAnalyzer from './SoundAnalyzer.svelte';
 
-  let { name, presets, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
+  let { name, presets, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
     notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized }: {
     presets: Patch[];
+    onArticulation: (value: ArticulationSettings) => void;
+    initialArticulation?: Articulation;
     onPreset: (choice: PresetId | 'off' | 'batch') => void;
     onFeel: (feel?: Feel) => void;
     onVariation: (variation?: Variation) => void;
@@ -50,7 +54,7 @@
     canEnable: boolean;
     notice: string;
     onEnable: () => void;
-    onAudition: (velocity: number) => void;
+    onAudition: (velocity: number, articulation?: Articulation) => void;
     onPlay: () => void;
     onStop: () => void;
     onChange: (settings: SoundSettings) => void;
@@ -67,8 +71,10 @@
   let monitor = $state.raw<OutputMonitor | undefined>(undefined);
   let monitorStatus = $state('');
   let auditionVelocity = $state(100);
+  let technique = $state<Articulation>(untrack(() =>
+    initialArticulation && initialArticulation !== 'normal' ? initialArticulation : 'slap'));
   let backdropPress = false;
-  let panel = $state<'sound' | 'shaping' | 'automation' | 'effects' | 'master'>('sound');
+  let panel = $state<'sound' | 'shaping' | 'automation' | 'articulation' | 'effects' | 'master'>('sound');
   let master = $derived(panel === 'master');
   // Memoize the primitive ID: the parent track object changes for every saved
   // knob gesture, but the analyzer should keep its existing synthesizer.
@@ -130,6 +136,7 @@
       engine?.setMaster(project.masterVolume);
     }
     if (panel === 'effects') engine?.setInstrumentEffects(track.id, track.mixEffects);
+    if (panel === 'articulation') engine?.setArticulation(track.id, track.articulation);
     panel = next;
     boardScroll.scrollTop = 0;
   }
@@ -176,7 +183,9 @@
         <button class="board-close" bind:this={closeButton} aria-label="Close Soundboard" title="Close (Esc)" onclick={() => dialog.close()}>×</button>
       </header>
 
-      {#if panel === 'effects'}
+      {#if panel === 'articulation'}
+        <div class="board-scope"><small>Electric bass · all sections of this instrument</small></div>
+      {:else if panel === 'effects'}
         <div class="board-scope"><small>Only this instrument · before master processing</small></div>
       {:else if !master}
       <div class="board-scope">
@@ -203,6 +212,9 @@
         <button class:primary={panel === 'sound'} aria-pressed={panel === 'sound'} onclick={() => selectPanel('sound')}>Sound</button>
         <button class:primary={panel === 'shaping'} aria-pressed={panel === 'shaping'} onclick={() => selectPanel('shaping')}>Shaping</button>
         <button class:primary={panel === 'automation'} aria-pressed={panel === 'automation'} onclick={() => selectPanel('automation')}>Automation{track.automation?.length ? ` · ${track.automation.length}` : ''}</button>
+        {#if !track.instrument.isDrum}
+          <button class={panel === 'articulation' ? 'primary' : ''} aria-pressed={panel === 'articulation'} onclick={() => selectPanel('articulation')}>Articulation</button>
+        {/if}
         <button class={panel === 'effects' ? 'primary' : ''} aria-pressed={panel === 'effects'} onclick={() => selectPanel('effects')}>Effects</button>
         <button class={master ? 'primary' : ''} aria-pressed={master} onclick={() => selectPanel('master')}>Master</button>
       </div>
@@ -221,7 +233,12 @@
           <div class="board-pane" class:inactive={panel !== 'automation'} inert={panel !== 'automation'}>
             <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} />
           </div>
-          {#if panel === 'effects'}
+          {#if panel === 'articulation'}
+            <div class="board-pane">
+              <ArticulationPanel settings={track.articulation} {disabled} bind:audition={technique} bind:velocity={auditionVelocity}
+                onPreview={value => engine?.setArticulation(track.id, value)} onChange={onArticulation} />
+            </div>
+          {:else if panel === 'effects'}
             <div class="board-pane">
               {#key track.id}
                 <RealismPicker {track} tracks={project.tracks} {disabled} {playing} onApply={onPreset} />
@@ -237,13 +254,13 @@
             </div>
           {/if}
         </div>
-        {#if !master && panel !== 'effects'}<small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>{/if}
+        {#if !master && panel !== 'effects' && panel !== 'articulation'}<small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>{/if}
         <SoundAnalyzer {monitor} {master} status={monitorStatus} />
       </div>
 
       <div class="board-transport">
         {#if engine}
-          <button disabled={disabled || playing || Boolean(monitorStatus)} onclick={() => onAudition(auditionVelocity)}>Audition note</button>
+          <button disabled={disabled || playing || Boolean(monitorStatus)} onclick={() => onAudition(auditionVelocity, panel === 'articulation' ? technique : undefined)}>Audition note</button>
           <button class="primary board-play" class:transport-running={playing} disabled={disabled} onclick={onPlay}>{playing ? 'Ⅱ Pause song' : '▶ Play song'}</button>
           <button disabled={disabled} onclick={onStop}>■ Stop</button>
         {:else}
@@ -368,10 +385,11 @@
   @media (pointer: coarse) {
     .soundboard { max-height: calc(100dvh - 12px - 2 * max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px))); }
   }
-  @media (max-width: 510px) {
+  @media (max-width: 620px) {
     .board-tabs { flex-wrap: wrap; }
     .board-tabs button { flex: 1 1 28%; }
-    .board-tabs button:nth-child(3) { flex-basis: 36%; }
+    .board-tabs button:nth-child(3),
+    .board-tabs button:nth-child(4) { flex-basis: 36%; }
   }
   @media (max-width: 360px) {
     .board-header { gap: 4px; }

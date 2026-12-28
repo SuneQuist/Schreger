@@ -131,6 +131,23 @@ export function tuning(patch: Patch): number[] {
     : [64, 59, 55, 50, 45, 40];
 }
 
+// A piano roll or custom bank need not identify a bass program. Model a
+// four-string bass unless the player has specified a tuning or string layout.
+export function bassTuning(patch: Patch): number[] {
+  return patch.tuning?.length || patch.layout === 'tablature' || patch.layout === 'strings'
+    ? tuning(patch)
+    : [43, 38, 33, 28];
+}
+
+// Only retain an explicit choice on a marked note if the destination pitch
+// remains playable. A new string selected on a tablature row takes priority.
+export function retainedBassFingering(note: Note, patch: Patch, key: number) {
+  if (!note.fingering || !note.articulation || note.articulation === 'normal' || patch.isDrum)
+    return;
+  const open = bassTuning(patch)[note.fingering.string];
+  return open !== undefined && key >= open && key <= open + 24 ? note.fingering : undefined;
+}
+
 export function rowsFor(patch: Patch, notes: Note[]): Row[] {
   const layout = layoutFor(patch);
 

@@ -1,7 +1,9 @@
+import { activeStroke, type Stroke } from './articulation';
 import type { Touch } from './feel';
 
 export interface AttackShape {
   touch?: Touch;
+  stroke?: Stroke;
   attenuation: number;
 }
 
@@ -53,6 +55,29 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
       scale(36, touch.decay);
       scale(38, touch.release);
       scale(8, touch.tone);
+    }
+    // Sample-domain edits are private to the struck key. The string model
+    // owns linked attacks and dead strikes, which never reach this hook.
+    if (activeStroke(shape.stroke)) {
+      const { kind, settings } = shape.stroke;
+      const weight = settings.blend / 100;
+      const limit = (index: number, seconds: number) => {
+        if (g[index] !== -32768) g[index] = Math.min(g[index], Math.round(1200 * Math.log2(seconds)));
+      };
+      g[48] = Math.min(1440, g[48] + Math.round(-200 * Math.log10(Math.max(.001, 1 - weight))));
+      if (kind === 'palmMute') {
+        limit(35, .012); limit(36, .12); limit(38, .045);
+        g[37] = Math.max(600, g[37]);
+        g[8] = Math.max(1500, Math.min(8500, g[8] - 2000));
+      } else if (kind === 'finger' || kind === 'tap' || kind === 'hammer' || kind === 'pull') {
+        g[34] = Math.max(g[34], -9000);
+        g[8] = Math.max(1500, g[8] - 1300);
+        if (kind !== 'finger') g[48] = Math.min(1440, g[48] + 45);
+      } else {
+        limit(34, .002);
+        g[8] = Math.min(13500, g[8] + 900);
+      }
+      limit(38, .035 + .11 * (1 - settings.damping / 100));
     }
     if (attenuation) g[48] = Math.min(1440, g[48] + Math.round(attenuation));
     return { ...v, generators: g };

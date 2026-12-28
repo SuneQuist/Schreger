@@ -47,7 +47,7 @@ export class Mechanics {
     if (!this.held.size) this.impact = this.followerL = this.followerR = 0;
   }
 
-  process(left: Float32Array, right: Float32Array) {
+  process(left: Float32Array, right: Float32Array, start = 0, count = left.length) {
     const fx = this.settings;
     const [centre, spread, decay, friction] = profiles[fx.profile ?? 'pick'];
     const target = (fx.noise ?? 0) * .0032;
@@ -56,9 +56,9 @@ export class Mechanics {
     const b = 1 - Math.exp(-2 * Math.PI * freq * (1 + spread) / this.rate);
     const release = Math.exp(-1000 / (this.rate * decay * 2 ** (((fx.tail ?? 50) - 50) / 30)));
     const held = this.held.size ? friction * this.sustain : 0;
-    this.frame += left.length;
+    this.frame += count;
     if (!held && this.impact < .00001) return;
-    for (let i = 0; i < left.length; i++) {
+    for (let i = start; i < start + count; i++) {
       let x = this.rng;
       x ^= x << 13; x ^= x >>> 17; x ^= x << 5;
       this.rng = x;

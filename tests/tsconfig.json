@@ -22,6 +22,7 @@
     "../src/core/notation/measure.ts",
     "../src/audio/transport.ts",
     "../src/audio/plan.ts",
+    "../src/audio/bass-model.ts",
     "../src/audio/channels.ts",
     "../src/storage/projects.ts",
     "../src/core/composition.ts",

@@ -1,3 +1,5 @@
+import { activeStroke, auditionStroke, type Stroke } from './articulation';
+import { DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from '../core/articulation';
 import { MEDIA } from '../core/project';
 import { audibleAudio } from '../core/audio-clips';
 import { MAX_VOLUME, type MixEffects } from '../core/mix';
@@ -23,7 +25,7 @@ import {
 import { performanceFor, blendAttenuation } from './feel';
 import { attackAttenuation, attackVelocity, buildPlan, voiceSettings, channelPitch, type Event, type PlaybackPlan } from './plan';
 import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type SoundSettings } from '../core/project';
-import { pcmWav } from '../export/wav';
+import { pcmWav, stereoWav } from '../export/wav';
 import type { CatalogBank } from '../core/catalog';
 import { checkSoundFontCapacity, validateSoundFont, soundFontId, type SoundFontFile } from '../core/soundfont';
 
@@ -79,6 +81,18 @@ interface Session {
   onEnd: () => void;
 }
 
+function outputLimiter(context: BaseAudioContext) {
+  const limiter = context.createDynamicsCompressor();
+  limiter.threshold.value = -6;
+  limiter.knee.value = 6;
+  limiter.ratio.value = 12;
+  limiter.attack.value = .003;
+  limiter.release.value = .15;
+
+  limiter.connect(context.destination);
+  return limiter;
+}
+
 export class AudioEngine {
   private banks = new Map<string, Bank>();
   private performanceVoice: PerformanceVoice | undefined;
@@ -102,7 +116,7 @@ export class AudioEngine {
   private clickOscillators = new Set<OscillatorNode>();
 
   private constructor(
-    private context: AudioContext,
+    private context: AudioContext | OfflineAudioContext,
     private limiter: DynamicsCompressorNode
   ) { }
 
@@ -121,7 +135,7 @@ export class AudioEngine {
 
   static async create(): Promise<AudioEngine> {
     const context = new AudioContext();
-    const limiter = context.createDynamicsCompressor();
+    const limiter = outputLimiter(context);
     const engine = new AudioEngine(context, limiter);
 
     try {
@@ -136,13 +150,6 @@ export class AudioEngine {
       if (!response.ok)
         throw Error(`SoundFont HTTP ${response.status}`);
 
-      limiter.threshold.value = -6;
-      limiter.knee.value = 6;
-      limiter.ratio.value = 12;
-      limiter.attack.value = .003;
-      limiter.release.value = .15;
-
-      limiter.connect(context.destination);
       engine.effects = new MasterEffects(context, limiter);
 
       const data = await response.blob();
@@ -425,7 +432,10 @@ export class AudioEngine {
     return Boolean(this.session?.plan.attacks);
   }
 
-  get voiceContext(): AudioContext { return this.context; }
+  get voiceContext(): AudioContext {
+    if ('startRendering' in this.context) throw Error('A microphone requires a live audio context.');
+    return this.context;
+  }
 
   get elapsed(): number {
     if (!this.session)
@@ -434,6 +444,13 @@ export class AudioEngine {
     const elapsed = Math.max(0, this.context.currentTime - this.session.start);
 
     return positionAtElapsed(this.session.window, elapsed);
+  }
+
+  // Shared by playback, windowed events and the analyzer. Already sounding
+  // strings keep their physical state until the next attack.
+  setArticulation(id: string, settings?: ArticulationSettings) {
+    const cell = this.session?.plan.articulations?.get(id);
+    if (cell && !this.recording) Object.assign(cell, settings ?? DEFAULT_ARTICULATION);
   }
 
   setInstrumentEffects(id: string, settings?: MixEffects) {
@@ -533,13 +550,23 @@ export class AudioEngine {
     else if (event.on) {
       const velocity = attackVelocity(event);
       if (velocity > 0) {
-        if (event.touch || event.fade)
-          bank.routes?.shape(channel, event.key, { touch: event.touch, attenuation: attackAttenuation(event) });
+        if (event.touch || event.fade || event.stroke) {
+          let stroke = event.stroke;
+          if (stroke && event.fade) {
+            // Equal-power SF layers share one vibrating string.
+            const high = (event.attack?.value ?? event.velocity) >= event.fade.threshold;
+            if (event.fade.alternate !== high) stroke = { ...stroke, sampleOnly: true };
+          }
+          bank.routes?.shape(channel, event.key, { touch: event.touch, attenuation: attackAttenuation(event), stroke },
+            activeStroke(stroke) ? time : undefined);
+        }
         bank.synth.noteOn(channel, event.key, velocity, { time });
       }
     }
-    else
+    else {
+      if (activeStroke(event.stroke)) bank.routes?.boundary(time);
       bank.synth.noteOff(channel, event.key, { time });
+    }
   }
 
   setTrackSound(trackId: string, sound: SoundSettings, sectionId?: string) {
@@ -712,7 +739,7 @@ export class AudioEngine {
     return voice;
   }
 
-  preview(track: Track, key: number, velocity = 100) {
+  preview(track: Track, key: number, velocity = 100, kind?: Articulation, stringIndex?: number, demonstrate = false) {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       return;
 
@@ -739,24 +766,43 @@ export class AudioEngine {
     const monitor = this.monitorTarget?.player;
 
     const touch = track.feel && performanceFor(track.feel, ++this.auditionIndex, track.id, key);
-    if (touch) {
-      bank.routes?.shape(0, key, { touch, attenuation: 0 });
-      velocity = clamp(velocity + touch.velocity, 1, 127);
-    }
-    bank.synth.noteOn(0, key, velocity);
-
-    this.previewTimer = window.setTimeout(() => {
-      bank.synth.noteOff(0, key);
-
+    const stroke = auditionStroke(track, key, velocity, kind, stringIndex);
+    velocity = clamp(velocity + (touch?.velocity ?? 0), 1, 127);
+    const press = (pitch: number, attack?: Stroke) => {
+      if (touch || attack) bank.routes?.shape(0, pitch, { touch, stroke: attack, attenuation: 0 });
+      bank.synth.noteOn(0, pitch, velocity);
       this.updateMonitor(target => {
-        if (target.player === monitor)
-          monitor?.releasePreview(key);
+        if (target.player === monitor) monitor?.preview(track, pitch, velocity, touch, attack);
       });
-
-      this.previewTimer = undefined;
-    }, 350);
-
-    this.updateMonitor(target => target.player?.preview(track, key, velocity, touch));
+    };
+    const release = (pitch: number) => {
+      bank.synth.noteOff(0, pitch);
+      this.updateMonitor(target => {
+        if (target.player === monitor) monitor?.releasePreview(pitch);
+      });
+    };
+    const audition = (attack?: Stroke) => {
+      press(key, attack);
+      this.previewTimer = window.setTimeout(() => {
+        release(key);
+        this.previewTimer = undefined;
+      }, 350);
+    };
+    // A standalone Soundboard audition has no predecessor. Demonstrate a
+    // short connected pair. A new click cancels the pending second strike.
+    if (demonstrate && activeStroke(stroke) && ['hammer', 'pull', 'slide'].includes(stroke.kind)) {
+      const interval = stroke.kind === 'slide' ? (key >= 5 ? -5 : 5) : stroke.kind === 'hammer' ? -2 : 2;
+      const from = clamp(key + interval, 0, 127);
+      if (from !== key) {
+        press(from, { ...stroke, kind: 'finger', fret: Math.max(0, stroke.fret + from - key), duration: .18 });
+        this.previewTimer = window.setTimeout(() => {
+          release(from);
+          audition({ ...stroke, from, fromVelocity: velocity, fromAge: .18 });
+        }, 180);
+        return;
+      }
+    }
+    audition(stroke);
   }
 
   stopPreview(keepPerformance = false, reuseRoute = false) {
@@ -1023,6 +1069,101 @@ export class AudioEngine {
     oscillator.stop(time + .05);
   }
 
+  // A separate offline graph uses the identical worklet, instrument inserts,
+  // master bus, decoded clips and controller path. Feed bounded batches while
+  // its clock is suspended so dense scores cannot outrun the scheduler.
+  async renderWav(project: Project, signal: AbortSignal, progress: (fraction: number) => void, take?: VoiceTake) {
+    if (this.closed || this.preparing || this.session || this.importing || this.recording)
+      throw Error('Stop playback before exporting audio.');
+    signal.throwIfAborted();
+    const plan = buildPlan(project);
+    const audio = audibleAudio(project);
+    if (!plan.events.length && !audio.length && !(take?.enabled && take.volume &&
+        voiceSlice(voiceTime(project, take), take.buffer.duration, 0, plan.end)))
+      throw Error('Add notes, an audible audio track or a voice take first.');
+    const duration = plan.end + 2;
+    if (duration > 600) throw Error('WAV export currently supports up to ten minutes of audio.');
+    const rate = this.context.sampleRate;
+    const frames = Math.round(duration * rate);
+    const lead = Math.round(.09 * rate);
+    const start = lead / rate;
+    const context = new OfflineAudioContext(2, frames + lead, rate);
+    const limiter = outputLimiter(context);
+    const renderer = new AudioEngine(context, limiter);
+    this.recording = true;
+    const players: VoicePlayer[] = [];
+    const cancel = new AbortController();
+    const abort = () => cancel.abort(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    this.recordingError = error => cancel.abort(error);
+    const stop = cancel.signal;
+    try {
+      this.stopPreview();
+      await abortable(context.audioWorklet.addModule(`${import.meta.env.BASE_URL}audio/spessasynth_processor.min.js`), stop);
+      renderer.effects = new MasterEffects(context, limiter);
+      const banks = new Set(plan.lanes.map(lane => this.bankFor(lane.track.instrument)));
+      for (const bank of banks) {
+        stop.throwIfAborted();
+        await abortable(renderer.loadBank(bank.id, bank.name, bank.data), stop);
+      }
+      const channels = await acquireBankChannels(plan.lanes.map(lane => renderer.bankFor(lane.track.instrument)),
+        () => context.currentTime, () => stop.aborted, stop);
+      if (!channels) throw new DOMException('WAV export cancelled.', 'AbortError');
+      renderer.setMaster(project.masterVolume);
+      renderer.setEffects(project.mixEffects);
+      renderer.effects.start(start, project.seed, project.masterVolume);
+      // The planner groups only sections with identical sound/automation.
+      plan.lanes.forEach((lane, i) => {
+        const { bank, channel } = channels[i];
+        bank.routes?.assign(channel, lane.sourceTrackId ?? lane.track.id, lane.track.mixEffects);
+        renderer.configure(bank, channel, lane.track, lane.voice);
+      });
+      const region = { start: 0, loop: false, loopStart: 0, end: plan.end };
+      const input = renderer.effects.input;
+      if (take?.enabled) players.push(new VoicePlayer(context, input, take, project, region, start));
+      for (const lane of audio) {
+        const media = lane[MEDIA];
+        if (!media) throw Error(`Missing audio for ${lane.name}. Open the saved .schreger file.`);
+        players.push(new VoicePlayer(context, input, { buffer: media.buffer, volume: lane.volume,
+          offsetMs: 0, tick: 0, enabled: true }, project, region, start, lane.clips));
+      }
+      for (const player of players) player.pump(0, start);
+      let cursor = 0;
+      let done: Promise<AudioBuffer> | undefined;
+      const batch = Math.ceil(rate / 256) * 128;
+      for (let frame = 0; frame < context.length; frame += batch) {
+        stop.throwIfAborted();
+        const until = frame + batch;
+        while (cursor < plan.events.length && plan.events[cursor].time + start < until / rate) {
+          const event = plan.events[cursor++];
+          const { bank, channel } = channels[event.lane];
+          renderer.sendEvent(bank, channel, event, start + event.time);
+        }
+        // Wait until each port has consumed its batch before running ahead.
+        await abortable(Promise.all([...renderer.banks.values()].map(bank => bank.routes?.flush())), stop);
+        const pause = until < context.length ? context.suspend((until + .5) / rate) : undefined;
+        if (!done) done = context.startRendering();
+        else await context.resume();
+        if (pause) {
+          await abortable(Promise.race([pause, done]), stop);
+          progress(until / context.length);
+        }
+      }
+      const result = await abortable(done!, stop);
+      stop.throwIfAborted();
+      const blob = stereoWav(result, lead);
+      progress(1);
+      return blob;
+    } finally {
+      signal.removeEventListener('abort', abort);
+      this.recordingError = undefined;
+      this.recording = false;
+      for (const player of players) player.stop();
+      renderer.dispose();
+    }
+  }
+
+
   // Capture the actual mixed PCM output, not a second approximate MIDI performance.
   // Export runs in real time, includes a release tail, and excludes the metronome.
   async recordWav(project: Project, signal: AbortSignal, onProgress: (progress: number) => void, voiceTake?: VoiceTake): Promise<Blob> {
@@ -1237,6 +1378,6 @@ export class AudioEngine {
 
     this.banks.clear();
     this.effects?.close();
-    void this.context.close();
+    if (!('startRendering' in this.context)) void this.context.close();
   }
 }

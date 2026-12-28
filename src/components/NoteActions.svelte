@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import GridDivisions from './GridDivisions.svelte';
   import { PPQ, type Note, type Patch } from '../core/project';
   import { canSplitNote, canTransposeOctave, canCloseNoteGaps, type NoteAdjustment } from '../core/composition';
 
@@ -125,9 +126,7 @@
       {:else if editMode === 'quantize'}
         <label>Snap
           <select bind:value={quantizeStep}>
-            <option value={PPQ}>1/4</option><option value={PPQ / 2}>1/8</option>
-            <option value={PPQ / 4}>1/16</option><option value={PPQ / 8}>1/32</option>
-            <option value={PPQ / 3}>1/8 triplet</option><option value={PPQ / 6}>1/16 triplet</option>
+            <GridDivisions />
           </select>
         </label>
         <small>Align note starts while keeping their durations and velocities.</small>

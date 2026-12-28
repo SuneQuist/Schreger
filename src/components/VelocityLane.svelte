@@ -22,7 +22,7 @@
     onSelection: (ids: string[]) => void;
     onPreview: (id: string, values: Map<string, number>) => void;
     onCommit: (id: string, values: Map<string, number>) => void;
-    onAudition: (key: number, velocity: number) => void;
+    onAudition: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number) => void;
   } = $props();
 
   let expanded = $state(untrack(() => !compact));
@@ -88,7 +88,7 @@
     if (!final && velocity && performance.now() - lastSound < 85) return;
     lastSound = performance.now();
     lastPreview = { id: note.id, velocity };
-    onAudition(note.key, velocity);
+    onAudition(note.key, velocity, note.articulation, note.fingering?.string);
   }
 
   function down(event: PointerEvent) {

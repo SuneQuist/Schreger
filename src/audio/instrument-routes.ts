@@ -27,8 +27,25 @@ export class InstrumentRoutes {
   }
 
   // Same MessagePort as the immediately following scheduled noteOn.
-  shape(channel: number, key: number, shape: AttackShape) {
-    this.node.port.postMessage({ type: 'attackShape', id: channel * 128 + key, shape });
+  shape(channel: number, key: number, shape: AttackShape, time?: number) {
+    this.node.port.postMessage({ type: 'attackShape', id: channel * 128 + key, shape, time });
+  }
+
+  // Only for the offline renderer, which has no real-time lookahead.
+  flush() {
+    return new Promise<void>((resolve, reject) => {
+      const { port1, port2 } = new MessageChannel();
+      const timeout = setTimeout(() => {
+        port1.close();
+        reject(Error('Offline audio processor did not respond. Try real-time WAV export.'));
+      }, 10000);
+      port1.onmessage = () => { clearTimeout(timeout); port1.close(); resolve(); };
+      this.node.port.postMessage({ type: 'flush', port: port2 }, [port2]);
+    });
+  }
+
+  boundary(time: number) {
+    this.node.port.postMessage({ type: 'stringBoundary', time });
   }
 
   private mechanics(slot: number, settings?: MixEffects) {

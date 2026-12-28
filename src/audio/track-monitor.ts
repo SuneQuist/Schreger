@@ -231,15 +231,17 @@ export class TrackMonitor {
     }
   }
 
-  preview(track: Track, key: number, velocity: number, touch?: Event['touch']) {
+  preview(track: Track, key: number, velocity: number, touch?: Event['touch'], stroke?: Event['stroke']) {
     if (this.closed || track.id !== this.trackId)
       return;
 
-    this.stopPreview();
-    if (velocity <= 0) return;
-    this.previewTrack = track;
-    this.driver.configure(0, this.withSound(track, true), 0, true);
-    this.driver.send(0, { lane: 0, key, velocity, ...(touch && { touch: { ...touch, velocity: 0 } }), on: true, time: 0 }, this.driver.now());
+    if (stroke?.from === undefined || !this.previewTrack) {
+      this.stopPreview();
+      if (velocity <= 0) return;
+      this.previewTrack = track;
+      this.driver.configure(0, this.withSound(track, true), 0, true);
+    }
+    this.driver.send(0, { lane: 0, key, velocity, ...(stroke && { stroke }), ...(touch && { touch: { ...touch, velocity: 0 } }), on: true, time: 0 }, this.driver.now());
   }
 
   releasePreview(key: number) {

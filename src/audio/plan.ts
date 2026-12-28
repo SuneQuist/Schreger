@@ -1,3 +1,7 @@
+import { DEFAULT_ARTICULATION, type ArticulationSettings } from '../core/articulation';
+import { strokeFor, type Stroke } from './articulation';
+import { stringLayout } from './string-layout';
+import type { Note } from '../core/project';
 import { random01, performanceFor, blendAttenuation, type Touch } from './feel';
 export { random01 } from './feel';
 import { MAX_VOLUME } from '../core/mix';
@@ -42,6 +46,7 @@ interface Attack { value: number }
 export interface Event {
   attack?: Attack;
   touch?: Touch;
+  stroke?: Stroke;
   fade?: { threshold: number; width: number; alternate: boolean };
   minVelocity?: number;
   maxVelocity?: number;
@@ -67,6 +72,7 @@ export function attackAttenuation(event: Event) {
 }
 
 export interface PlaybackPlan {
+  articulations?: Map<string, ArticulationSettings>;
   attacks?: Map<string, Map<string, Attack>>;
   lanes: Lane[];
   events: Event[];
@@ -78,6 +84,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   const lanes: Lane[] = [];
   const events: Event[] = [];
   const tempo = new TempoMap(project);
+  const articulations = new Map<string, ArticulationSettings>();
   const controls = new Map<string, AutomationPoint[]>();
 
   let end = tempo.duration;
@@ -86,6 +93,13 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   for (const source of audibleTracks(project)) {
     if (audioSolo && !source.solo) continue;
     const runs = renderTrackSections(source);
+    const articulated = !source.instrument.isDrum && source.notes.some(note => note.articulation && note.articulation !== 'normal');
+    // Keep an editable settings cell, separate from immutable project history.
+    // Time windows, monitor isolation and loop cursors share the same cell.
+    const settings = { ...(source.articulation ?? DEFAULT_ARTICULATION) };
+    const positions = articulated ? stringLayout(source, runs.flatMap(r => r.track.notes), tempo) : undefined;
+    if (positions) articulations.set(source.id, settings);
+    const timings = new Map<Note, { start: number; offs: Event[] }[]>();
     const cells = new Map<string, Attack>();
     if (attacks) {
       attacks.set(source.id, cells);
@@ -154,6 +168,14 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
           .sort((left, right) => left.start - right.start || left.note.id.localeCompare(right.note.id));
 
         for (const { note, start, finish, touch } of notes) {
+          const position = positions?.get(note);
+          const stroke = position && strokeFor(source, note, voice, position, settings, project.seed, finish - start, tempo);
+          const offs: Event[] = [];
+          if (position) {
+            const voices = timings.get(note) ?? [];
+            voices[voice] = { start, offs };
+            timings.set(note, voices);
+          }
           // A live edit can cross a velocity split. Prepare both channels
           // so switching presets never interrupts a different held pitch.
           for (let side = 0; side < (split ? 2 : 1); side++) {
@@ -181,6 +203,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
               velocity: note.velocity,
               ...(editable && { attack: cells.get(note.id) }),
               ...(touch && { touch }),
+              ...(stroke && { stroke }),
               ...(fade ? { fade: { threshold: split, width: fade, alternate: useAlternate } } : split && { minVelocity: useAlternate ? split : 1, maxVelocity: useAlternate ? 127 : split - 1 }),
               on: true
             }, {
@@ -188,12 +211,32 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
               lane: lane.index,
               key: note.key,
               velocity: 0,
-              on: false
+              on: false,
+              ...(stroke && { stroke })
             });
+            if (position) offs.push(events[events.length - 1]);
 
           }
           end = Math.max(end, finish);
         }
+      }
+    }
+    // Cut at the next actual attack (after timing variation and layer
+    // offsets), never at a quantized beat. A linked pull can bridge a small gap.
+    if (positions && settings.enabled && settings.blend) {
+      for (const [note, pos] of positions) {
+        const next = pos.next;
+        if (!next || ((!note.articulation || note.articulation === 'normal') &&
+            (!next.articulation || next.articulation === 'normal'))) continue;
+        const linked = positions.get(next)?.from === note;
+        timings.get(note)?.forEach(({start, offs}, voice) => {
+          const at = timings.get(next)?.[voice]?.start;
+          if (at === undefined || at <= start) return;
+          for (const off of offs) {
+            off.time = linked ? at : Math.min(off.time, at);
+            if (off.stroke) off.stroke.duration = off.time - start;
+          }
+        });
       }
     }
   }
@@ -222,7 +265,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   if (events.length > 640000)
     throw Error('Playback event limit exceeded.');
 
-  return { lanes, events, end, ...(attacks && { attacks }) };
+  return { lanes, events, end, ...(articulations.size && { articulations }), ...(attacks && { attacks }) };
 }
 
 export function eventOrder(event: Event): number {

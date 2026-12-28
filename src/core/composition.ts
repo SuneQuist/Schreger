@@ -1,5 +1,5 @@
 import { clamp, PPQ, uid, type Note, type Pattern, type Patch } from './project';
-import { instrumentFamily, layoutFor, noteOnRow, rowForNote, rowsFor, tuning, type Row } from './instruments';
+import { bassTuning, instrumentFamily, layoutFor, noteOnRow, retainedBassFingering, rowForNote, rowsFor, tuning, type Row } from './instruments';
 import { pitchFromSpelling } from './notation/pitch';
 
 // A pattern is a reusable snapshot, not another playback track. Its notes
@@ -46,6 +46,8 @@ export function insertPattern(
   const family = instrumentFamily(instrument);
   const strings = [layout, family].some(kind => kind === 'tablature' || kind === 'strings') ? tuning(instrument) : [];
 
+  const bass = bassTuning(instrument);
+
   return pattern.notes.filter(note => start + note.start < totalTicks).map(note => {
     const inserted = structuredClone(note);
 
@@ -55,7 +57,8 @@ export function insertPattern(
 
     // Preserve a string assignment when it remains valid on the destination.
     if (inserted.fingering) {
-      const openKey = strings[inserted.fingering.string];
+      const open = inserted.articulation && inserted.articulation !== 'normal' ? bass : strings;
+      const openKey = open[inserted.fingering.string];
       const fret = inserted.key - openKey;
 
       if (openKey === undefined || fret < 0 || fret > 24)
@@ -439,7 +442,8 @@ export function moveSelectedNotes(
   rows: Row[],
   tickDelta: number,
   rowDelta: number,
-  totalTicks: number
+  totalTicks: number,
+  instrument?: Patch
 ): Note[] {
   if (!notes.length)
     return [];
@@ -477,6 +481,8 @@ export function moveSelectedNotes(
 
     if (!mapped)
       return note;
+    if (instrument && originalRow.string === undefined)
+      mapped.fingering = retainedBassFingering(note, instrument, mapped.key);
 
     return {
       ...note,
@@ -574,7 +580,8 @@ function octaveNote(note: Note, instrument: Patch, semitones: -12 | 12): Note {
   }
 
   if (moved.fingering) {
-    const openKey = tuning(instrument)[moved.fingering.string];
+    const open = moved.articulation && moved.articulation !== 'normal' ? bassTuning(instrument) : tuning(instrument);
+    const openKey = open[moved.fingering.string];
 
     if (openKey === undefined || moved.key < openKey || moved.key - openKey > 24)
       delete moved.fingering;

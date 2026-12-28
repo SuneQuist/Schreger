@@ -1,3 +1,4 @@
+import { ARTICULATIONS, DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from './articulation';
 import { MAX_VOLUME, type MixEffects, type Feel, feelLimits, profiles, studioControls } from './mix';
 import { additionalSoundDefaults, readAutomation, migrateLegacyVolume, MAX_AUTOMATION_POINTS, type AutomationPoint } from './automation';
 
@@ -35,6 +36,7 @@ export interface Note {
   start: number;
   duration: number;
   velocity: number;
+  articulation?: Articulation;
   fingering?: Fingering;
   notation?: {
     spelling?: string;
@@ -90,6 +92,7 @@ export interface Variation {
 }
 
 export interface Track {
+  articulation?: ArticulationSettings;
   variation?: Variation;
   feel?: Feel;
   mixEffects?: MixEffects;
@@ -637,6 +640,12 @@ export function parseProject(text: string): Project {
       velocity: readNumber(noteData.velocity, 0, 127, true)
     };
 
+    if (noteData.articulation !== undefined) {
+      const technique = ARTICULATIONS.find(item => item.id === noteData.articulation);
+      if (!technique) throw Error('Invalid note articulation.');
+      note.articulation = technique.id;
+    }
+
     if (noteData.fingering !== undefined)
       note.fingering = { string: readNumber(readObject(noteData.fingering).string, 0, 11, true) };
 
@@ -712,6 +721,14 @@ export function parseProject(text: string): Project {
       notes: []
     };
 
+    if (trackData.articulation !== undefined) {
+      const raw = readObject(trackData.articulation);
+      const settings = { ...DEFAULT_ARTICULATION, enabled: readBoolean(raw.enabled) };
+      for (const key of Object.keys(DEFAULT_ARTICULATION) as (keyof ArticulationSettings)[]) {
+        if (key !== 'enabled') settings[key] = readNumber(raw[key], 0, 100, true);
+      }
+      track.articulation = settings;
+    }
     if (trackData.feel !== undefined) {
       const rawFeel = readObject(trackData.feel);
       const feel = {} as Feel;

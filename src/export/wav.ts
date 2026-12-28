@@ -30,3 +30,22 @@ export function pcmWav(chunks: ArrayBuffer[], sampleRate: number, frames: number
 
   return new Blob([header, ...chunks], { type: 'audio/wav' });
 }
+
+// Use the same interleaved little-endian PCM conversion as live capture.
+// Discard only the setup lead-in, preserving intentional leading silence.
+export function stereoWav(buffer: AudioBuffer, lead: number) {
+  const chunks: ArrayBuffer[] = [];
+  const left = buffer.getChannelData(0), right = buffer.getChannelData(1);
+  const pcm = (value: number) => Math.round(Math.max(-1, Math.min(1, value)) * (value < 0 ? 32768 : 32767));
+  for (let from = lead; from < buffer.length; from += 65536) {
+    const n = Math.min(65536, buffer.length - from);
+    const chunk = new ArrayBuffer(n * 4);
+    const view = new DataView(chunk);
+    for (let i = 0; i < n; i++) {
+      view.setInt16(4 * i, pcm(left[from + i]), true);
+      view.setInt16(4 * i + 2, pcm(right[from + i]), true);
+    }
+    chunks.push(chunk);
+  }
+  return pcmWav(chunks, buffer.sampleRate, buffer.length - lead);
+}

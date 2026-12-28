@@ -34,7 +34,7 @@ export class VoicePlayer {
   private next: number;
   private first = true;
 
-  constructor(private context: AudioContext, output: AudioNode, private take: VoiceTake,
+  constructor(private context: BaseAudioContext, output: AudioNode, private take: VoiceTake,
     project: Project, private region: PlaybackWindow, start: number, clips?: AudioClip[]) {
     const tempo = new TempoMap(project);
     this.regions = clips

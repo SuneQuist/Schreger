@@ -4,6 +4,8 @@ import './voice-input';
 // of folding the whole bank into 16 visualization channels.
 import { BasicSynthesizerCore, type BasicSynthesizerMessage, type SynthCoreConfig } from 'spessasynth_lib';
 
+import { BassModel } from './bass-model';
+import { activeStroke, replacesSample } from './articulation';
 import { Mechanics } from './mechanics';
 import { shapeVoices, type AttackShape, type VoiceSource } from './voice-touch';
 import type { MixEffects } from '../core/mix';
@@ -13,7 +15,9 @@ declare class AudioWorkletProcessor { readonly port: MessagePort }
 declare function registerProcessor(name: string, processor: typeof StudioProcessor | typeof StudioBus): void;
 type Route = { type: 'instrumentOutput'; channel: number; slot: number }
   | { type: 'mechanics'; slot: number; settings?: MixEffects }
-  | { type: 'attackShape'; id: number; shape: AttackShape };
+  | { type: 'attackShape'; id: number; shape: AttackShape; time?: number }
+  | { type: 'flush'; port: MessagePort }
+  | { type: 'stringBoundary'; time: number };
 
 class StudioCore extends BasicSynthesizerCore {
   private slots = new Map<number, number>();
@@ -22,6 +26,8 @@ class StudioCore extends BasicSynthesizerCore {
   private discard = [new Float32Array(128), new Float32Array(128)];
   private stopped = false;
   private mechanics = new Map<number, Mechanics>();
+  private strings = new BassModel(sampleRate);
+  private boundaries: number[] = [];
   private pending = new Map<number, AttackShape[]>();
 
   // Only the call to getVoices is version-specific. Apply offsets to a
@@ -39,6 +45,7 @@ class StudioCore extends BasicSynthesizerCore {
     const cc = synth.controllerChange.bind(synth);
     synth.controllerChange = (channel, controller, value) => {
       if (controller === 120 || controller === 123) {
+        this.strings.clear(channel);
         const slot = this.slots.get(channel);
         if (slot) this.mechanics.get(slot)?.clear(channel);
       }
@@ -50,13 +57,21 @@ class StudioCore extends BasicSynthesizerCore {
       shape = queue?.shift();
       if (queue && !queue.length) this.pending.delete(id);
       const slot = this.slots.get(channel);
-      if (slot) this.mechanics.get(slot)?.press(id, velocity, shape?.touch?.seed ?? 0);
-      try { on(channel, key, velocity); }
-      finally { shape = undefined; }
+      try {
+        const stroke = shape?.stroke;
+        if (stroke && !synth.midiChannels[channel].systemParameters.isMuted)
+          this.strings.press(channel, key, velocity, stroke, shape?.touch);
+        if (activeStroke(stroke)) {
+          // Modelled attacks supply their own contact, including hybrid notes.
+          if (replacesSample(stroke)) return;
+        } else if (slot) this.mechanics.get(slot)?.press(id, velocity, shape?.touch?.seed ?? 0);
+        on(channel, key, velocity);
+      } finally { shape = undefined; }
     };
     synth.noteOff = (channel, key) => {
       const slot = this.slots.get(channel);
       if (slot) this.mechanics.get(slot)?.lift(channel * 128 + key);
+      this.strings.lift(channel, key);
       off(channel, key);
     };
   }
@@ -66,6 +81,20 @@ class StudioCore extends BasicSynthesizerCore {
     void this.synthesizer.ready.then(() => {
       this.installTouch();
       port.onmessage = ({ data }: MessageEvent<BasicSynthesizerMessage | Route>) => {
+        if (data.type === 'flush') {
+          data.port.postMessage(true);
+          data.port.close();
+          return;
+        }
+        if (data.type === 'stringBoundary' || data.type === 'attackShape' && data.time !== undefined) {
+          const time = data.time!;
+          if (time > this.synthesizer.currentTime) {
+            let i = this.boundaries.length;
+            while (i && this.boundaries[i - 1] > time) i--;
+            if (this.boundaries[i - 1] !== time) this.boundaries.splice(i, 0, time);
+          }
+          if (data.type === 'stringBoundary') return;
+        }
         if (data.type === 'attackShape') {
           const queue = this.pending.get(data.id);
           if (queue) queue.push(data.shape);
@@ -95,9 +124,7 @@ class StudioCore extends BasicSynthesizerCore {
     this.startBlock();
     const [left, right] = outputs[0];
     const frames = left.length;
-    if (!this.slots.size) {
-      this.synthesizer.process(left, right, 0, frames);
-    } else {
+    if (this.slots.size) {
       if (this.discard[0].length !== frames)
         this.discard = [new Float32Array(frames), new Float32Array(frames)];
       this.discard[0].fill(0);
@@ -107,17 +134,30 @@ class StudioCore extends BasicSynthesizerCore {
         const slot = this.slots.get(channel);
         this.targets[channel] = slot ? outputs[slot] : this.discard;
       }
-      this.synthesizer.process(left, right, 0, frames, this.targets);
+    }
+    // A synth event is dispatched at the start of process(). Subdivide only
+    // blocks that cross an articulation, at the first sample on or after its
+    // exact scheduled time. No recalculation from a rounded note length.
+    for (let start = 0; start < frames;) {
+      const now = this.synthesizer.currentTime;
+      while (this.boundaries.length && this.boundaries[0] <= now) this.boundaries.shift();
+      const count = this.boundaries.length
+        ? Math.min(frames - start, Math.max(1, Math.ceil((this.boundaries[0] - now) * sampleRate)))
+        : frames - start;
+      this.synthesizer.process(left, right, start, count, this.slots.size ? this.targets : undefined);
       // The bank output already includes the dry signals. Remove each routed
       // stem exactly once, leaving the shared synth effect returns intact.
       for (const slot of this.active) {
         const stem = outputs[slot];
-        for (let i = 0; i < frames; i++) {
+        for (let i = start; i < start + count; i++) {
           left[i] -= stem[0][i];
           right[i] -= stem[1][i];
         }
-        this.mechanics.get(slot)?.process(stem[0], stem[1]);
+        this.mechanics.get(slot)?.process(stem[0], stem[1], start, count);
       }
+      if (this.strings.size) this.strings.render(this.synthesizer.midiChannels,
+        this.synthesizer.systemParameters.gain, this.slots, outputs, start, count);
+      start += count;
     }
     this.finishBlock();
     return true;

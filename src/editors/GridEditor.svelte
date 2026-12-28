@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
+  import { ARTICULATIONS } from '../core/articulation';
   import { PPQ, clamp, makeNote, DEFAULT_NOTE_VELOCITY, patchId, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../core/project';
-  import { layoutFor, noteName, noteOnRow, rowForNote, rowsFor, visibleGhostNotes, type GhostReference } from '../core/instruments';
+  import { layoutFor, retainedBassFingering, noteName, noteOnRow, rowForNote, rowsFor, visibleGhostNotes, type GhostReference } from '../core/instruments';
   import {
     moveSelectedNotes, notesInRectangle, resizeSelectedNotes, resolveNoteEdits,
     resolveSelectedNoteEdits, toggleNote
@@ -11,6 +12,8 @@
   import { browseTimeline, timelineViewport } from '../ui/timeline-viewport';
   import { isPitchViewport, pitchAtViewportCenter, scrollToCenterPitch } from '../ui/pitch-viewport';
   import VelocityLane from '../components/VelocityLane.svelte';
+  import GridDivisions from '../components/GridDivisions.svelte';
+  import SelectionArticulation from '../components/SelectionArticulation.svelte';
   import SelectionVelocity from '../components/SelectionVelocity.svelte';
   import { dragTickDelta } from '../ui/note-gesture';
   import type { WorkspaceView } from '../ui/workspace-views';
@@ -47,7 +50,7 @@
     onSeek,
     onSelection,
     onChange,
-    onEditSelection,
+    onEditSelection, onNoteProperties,
     loop = false,
     loopRegions = [],
     onLoop = () => {},
@@ -83,10 +86,11 @@
     onSelection: (ids: string[]) => void;
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
+    onNoteProperties: (changes: Note[]) => void;
     loop?: boolean;
     loopRegions?: readonly { start: number; end: number }[];
     onLoop?: (start: number, end: number) => void;
-    onPreview: (key: number, velocity: number) => void;
+    onPreview: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number) => void;
     onContext: (context?: TimelineContext) => void;
   } = $props();
 
@@ -725,7 +729,7 @@
         dragged: false
       };
 
-      onPreview(existing.key, existing.velocity);
+      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string);
     } else {
       const mapped = noteOnRow(rows[rowIndex], fret);
 
@@ -832,7 +836,7 @@
       const rowIndex = clamp(Math.floor((y - HEADER_HEIGHT) / rowHeight), 0, rows.length - 1);
       const rowDelta = rowIndex - activeGesture.row;
 
-      drafts = moveSelectedNotes(activeGesture.members, rows, delta, rowDelta, totalTicks);
+      drafts = moveSelectedNotes(activeGesture.members, rows, delta, rowDelta, totalTicks, track.instrument);
 
       return;
     }
@@ -848,6 +852,9 @@
 
     if (!mapped)
       return;
+
+    if (!stringGrid && mapped.key !== note.key)
+      mapped.fingering = retainedBassFingering(note, track.instrument, mapped.key);
 
     const start = clamp(note.start + delta, 0, totalTicks - note.duration);
     const unchanged = start === note.start && mapped.key === note.key &&
@@ -996,7 +1003,7 @@
 
     if (existing) {
       onSelection(additive ? toggleNote(selection, existing.id) : [existing.id]);
-      onPreview(existing.key, existing.velocity);
+      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string);
 
       return;
     }
@@ -1068,13 +1075,17 @@
     }
   }
 
+  const techniqueLabels = new Map(ARTICULATIONS.map(item => [item.id, item]));
+
   function tileText(note: Note, rowIndex: number) {
     const row = rows[rowIndex];
 
-    if (row?.string === undefined)
-      return '';
-
-    return layout === 'tablature' ? String(note.key - row.key) : noteName(note.key);
+    const pitch = row?.string === undefined ? '' : layout === 'tablature' ? String(note.key - row.key) : noteName(note.key);
+    const technique = note.articulation && techniqueLabels.get(note.articulation)?.short;
+    if (!technique) return pitch;
+    if (!pitch) return technique;
+    return noteWidth(note) >= 12 + (pitch.length + technique.length) * (compact ? 8 : 7)
+      ? pitch + ' ' + technique : pitch;
   }
 </script>
 
@@ -1096,7 +1107,7 @@
     Snap
 
     <select bind:value={step} disabled={disabled}>
-      <option value={PPQ}>1/4</option><option value={PPQ / 2}>1/8</option><option value={PPQ / 4}>1/16</option><option value={PPQ / 8}>1/32</option>
+      <GridDivisions />
     </select>
   </label>
 
@@ -1104,7 +1115,7 @@
     Length
 
     <select bind:value={length} disabled={disabled}>
-      <option value={PPQ * 4}>1</option><option value={PPQ * 2}>1/2</option><option value={PPQ}>1/4</option><option value={PPQ / 2}>1/8</option><option value={PPQ / 4}>1/16</option><option value={PPQ / 8}>1/32</option>
+      <GridDivisions includeLong />
     </select>
   </label>
 
@@ -1112,6 +1123,8 @@
     <SelectionVelocity notes={fieldNotes} {selection} disabled={velocityLocked}
       onEditSelection={changes => onVelocityCommit(track.id, new Map(changes.map(n => [n.id, n.velocity])))} />
   </label>
+
+  <SelectionArticulation {track} {selection} {disabled} {onNoteProperties} />
 
   {#if stringGrid}
     <label>
@@ -1335,14 +1348,19 @@
             fill={selectedIds.has(note.id) ? 'var(--note-selected)' : 'var(--note-fill)'}
             opacity={.5 + (velocityDraft.get(note.id) ?? note.velocity) / 254}
             stroke={selectedIds.has(note.id) ? 'var(--note-outline)' : 'none'}
-          ></rect>
+          >
+            {#if note.articulation}<title>{noteName(note.key)} · {techniqueLabels.get(note.articulation)?.label}</title>{/if}
+          </rect>
 
-          {#if note.duration * pixelsPerTick > 19}
+          {#if note.duration * pixelsPerTick > 19 || (note.articulation && !stringGrid && noteWidth(note) >= 10)}
             <text
-              x={LABEL_WIDTH + note.start * pixelsPerTick + 5}
+              x={noteLeft(note) + (noteWidth(note) < 20 ? 1 : 5)}
               y={HEADER_HEIGHT + rowIndex * rowHeight + rowHeight / 2 + 4}
               fill="var(--note-text)"
-              font-size={compact ? 12 : 10}
+              font-size={noteWidth(note) < 20 ? 8 : compact ? 12 : 10}
+              textLength={noteWidth(note) < 14 && tileText(note, rowIndex).length > 1 ? noteWidth(note) - 2 : undefined}
+              lengthAdjust="spacingAndGlyphs"
+              pointer-events="none"
             >
               {tileText(note, rowIndex)}
             </text>

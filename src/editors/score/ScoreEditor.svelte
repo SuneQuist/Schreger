@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { PPQ, clamp, makeNote, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../../core/project';
-  import { noteName, rowsFor } from '../../core/instruments';
+  import { noteName, retainedBassFingering, rowsFor } from '../../core/instruments';
   import { buildScore, DURATIONS } from '../../core/notation/measure';
   import {
     clefFor, KEY_SIGNATURES, pitchFromSpelling, spellPitch, spellingAtStep,
@@ -9,6 +9,7 @@
   } from '../../core/notation/pitch';
   import ScoreMeasure from './ScoreMeasure.svelte';
   import { toggleNote } from '../../core/composition';
+  import SelectionArticulation from '../../components/SelectionArticulation.svelte';
   import SelectionVelocity from '../../components/SelectionVelocity.svelte';
   import { MIN_SCORE_ZOOM, type EditorTool } from '../../core/timeline';
   import {
@@ -22,7 +23,7 @@
   let { compact = false, length = $bindable(PPQ),
     accidental = $bindable<Accidental>(''), drumKey = $bindable(36), manualClef = $bindable<Clef | 'auto'>('auto'),
     zoom = 100, tool = 'edit', onZoom, resetVersion, memory, track, projectName, totalTicks, measureTicks, boundaries, meter, meterChanges = [], signature, playhead, disabled, seekDisabled,
-    selection, onSeek, onSelection, onSignature, onChange, onEditSelection, onPreview, onContext }: {
+    selection, onSeek, onSelection, onSignature, onChange, onEditSelection, onNoteProperties, onPreview, onContext }: {
     compact?: boolean;
     length?: number;
     accidental?: Accidental;
@@ -50,7 +51,8 @@
     onSignature: (signature: string) => void;
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
-    onPreview: (key: number, velocity: number) => void;
+    onNoteProperties: (changes: Note[]) => void;
+    onPreview: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number) => void;
     onContext: (context?: TimelineContext) => void;
   } = $props();
 
@@ -131,7 +133,7 @@
     const note = track.notes.find(existing => existing.id === id);
 
     if (note)
-      onPreview(note.key, note.velocity);
+      onPreview(note.key, note.velocity, note.articulation, note.fingering?.string);
   }
 
   function noteContext(id?: string, tick?: number, context?: TimelineContext) {
@@ -167,7 +169,7 @@
     onSelection([note.id]);
 
     onChange([...track.notes, note]);
-    onPreview(note.key, note.velocity);
+    onPreview(note.key, note.velocity, note.articulation, note.fingering?.string);
   }
 
   function changePitch(note: Note, spelling: string) {
@@ -176,14 +178,15 @@
     if (key === null || key < 0 || key > 127 || disabled)
       return;
 
+    const fingering = key === note.key ? note.fingering : retainedBassFingering(note, track.instrument, key);
     updateNote({
       ...note,
       key,
-      fingering: key === note.key ? note.fingering : undefined,
+      fingering,
       notation: { ...note.notation, spelling }
     });
 
-    onPreview(key, note.velocity);
+    onPreview(key, note.velocity, note.articulation, fingering?.string);
   }
 
   function moveNote(id: string, steps: number) {
@@ -240,6 +243,8 @@
   <label class="score-option note-default">
     <SelectionVelocity notes={track.notes} {selection} {disabled} {onEditSelection} />
   </label>
+
+  <SelectionArticulation {track} {selection} {disabled} {onNoteProperties} />
 
   {#if track.instrument.isDrum}
     <label class="score-option">

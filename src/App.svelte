@@ -1,10 +1,13 @@
 <script lang="ts">
+  import type { Articulation, ArticulationSettings } from './core/articulation';
   import { applyRealism, applySuggested, type PresetId } from './core/realism-presets';
   import { MAX_VOLUME, hasEffects, type MixEffects } from './core/mix';
   import { formatNumber, readDisplayedNumber, gainLabel } from './ui/numbers';
   import { canApplySoundHistory } from './ui/sound-history';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { MAX_AUTOMATION_POINTS, soundControlParameters, baseValue, sortedPoints, type AutomationPoint } from './core/automation';
+  import GridDivisions from './components/GridDivisions.svelte';
+  import SelectionArticulation from './components/SelectionArticulation.svelte';
   import SelectionVelocity from './components/SelectionVelocity.svelte';
   import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
   import { DURATIONS } from './core/notation/measure';
@@ -89,7 +92,7 @@
     type CopyPlacement,
     type NoteAdjustment
   } from './core/composition';
-  import { ghostTracks, layoutFor, rowsFor } from './core/instruments';
+  import { ghostTracks, layoutFor, retainedBassFingering, rowsFor } from './core/instruments';
   import { readSoundFont, checkSoundFontCapacity, downloadMuseScoreGeneral, MUSESCORE_GENERAL, isSoundFontFilename, type SoundFontFile } from './core/soundfont';
   import { loadSoundFonts, saveSoundFont, deleteSoundFont } from './storage/library';
   import { DEFAULT_PREFERENCES, normalizePreferences, type Preferences } from './core/preferences';
@@ -290,6 +293,7 @@
   let noteCount = $derived(project.tracks.reduce((count, track) => count + track.notes.length, 0));
   let error = $state('');
   let exporting = $state(false);
+  let offlineRender = $state(false);
   let includeProject = $state(false);
   let audioInput: HTMLInputElement;
   let audioSelection = $state.raw<AudioSelection | null>(null);
@@ -528,8 +532,10 @@
     moveHistory(direction, live);
 
     engine?.setMaster(project.masterVolume);
-    for (const track of project.tracks)
+    for (const track of project.tracks) {
       engine?.syncTrackSound(track);
+      engine?.setArticulation(track.id, track.articulation);
+    }
     engine?.setMonitorScope(selected, soundSection?.id);
   }
 
@@ -1604,6 +1610,18 @@
     commitNotes(notes);
   }
 
+  function changeNoteProperties(edited: Note[]) {
+    if (busy || !edited.length) return;
+    // String assignment is a performance choice. Never trim neighbouring
+    // notes as a side effect of choosing another fingering.
+    const byId = new Map(edited.map(note => [note.id, note]));
+    if (changeTrack(selected.id, track => ({ ...track, notes: track.notes.map(note => byId.get(note.id) ?? note) }))
+        && edited.length === 1 && selection.length === 1) {
+      const note = edited[0];
+      preview(note.key, note.velocity, note.articulation, note.fingering?.string);
+    }
+  }
+
   function changeSelectedNotes(edited: Note[]) {
     if (busy)
       return;
@@ -1689,6 +1707,12 @@
     if (commit({ ...project, tracks })) engine?.syncTrackSound(selected);
   }
 
+  function changeArticulation(articulation: ArticulationSettings) {
+    const id = selected.id;
+    commit(updateTrack(project, id, track => ({ ...track, articulation })), true);
+    engine?.setArticulation(id, selected.articulation);
+  }
+
   function changeInstrumentEffects(mixEffects: MixEffects) {
     const id = selected.id;
     commit(updateTrack(project, id, track => ({ ...track, mixEffects })), true);
@@ -1739,13 +1763,14 @@
     }
   }
 
-  async function exportAudio() {
+  async function exportAudio(offline = false) {
     if (!engine || !ready || busy)
       return;
 
     const controller = new AbortController();
     const snapshot = project;
 
+    offlineRender = offline;
     exporting = true;
     exportProgress = 0;
     exportCancelling = false;
@@ -1753,9 +1778,10 @@
     error = '';
 
     try {
-      const blob = await engine.recordWav(snapshot, controller.signal, progress => {
-        exportProgress = progress;
-      }, voiceTake);
+      const report = (progress: number) => exportProgress = progress;
+      const blob = offline
+        ? await engine.renderWav(snapshot, controller.signal, report, voiceTake)
+        : await engine.recordWav(snapshot, controller.signal, report, voiceTake);
 
       if (!destroyed && !controller.signal.aborted)
         downloadFile(blob, snapshot.name, 'wav');
@@ -1774,13 +1800,13 @@
     exportAbort?.abort();
   }
 
-  function preview(key: number, velocity: number) {
+  function preview(key: number, velocity: number, articulation?: Articulation, stringIndex?: number) {
     if (!engine || !ready || busy)
       return;
 
     try {
       engine.setMaster(project.masterVolume);
-      engine.preview(selected, key, velocity);
+      engine.preview(selected, key, velocity, articulation, stringIndex);
     } catch (cause) {
       error = message(cause);
     }
@@ -1892,7 +1918,7 @@
       instrument: copyPatch(preset),
       variation: undefined,
       name: track.name === track.instrument.name ? preset.name : track.name,
-      notes: track.notes.map(note => ({ ...note, fingering: undefined }))
+      notes: track.notes.map(note => ({ ...note, fingering: retainedBassFingering(note, preset, note.key) }))
     }));
   }
 
@@ -2282,18 +2308,19 @@
     engine?.setEffects(project.mixEffects);
     engine?.setMaster(project.masterVolume);
     engine?.syncTrackSound(selected);
+    engine?.setArticulation(selected.id, selected.articulation);
     engine?.stopPreview();
     soundboardOpen = false;
   }
 
-  function auditionSound(velocity: number) {
-    const key = selectedNotes[0]?.key ?? selected.notes[0]?.key ??
-      (selected.instrument.isDrum ? 38 : 60);
+  function auditionSound(velocity: number, articulation?: Articulation) {
+    const note = selectedNotes[0] ?? selected.notes[0];
+    const key = note?.key ?? (selected.instrument.isDrum ? 38 : articulation ? 40 : 60);
 
     if (!engine || !ready || busy) return;
     try {
       engine.setMaster(project.masterVolume);
-      engine.preview(soundboardTrack, key, velocity);
+      engine.preview(soundboardTrack, key, velocity, articulation ?? note?.articulation, note?.fingering?.string, articulation !== undefined);
     } catch (cause) {
       error = message(cause);
     }
@@ -2397,7 +2424,7 @@
       return {
         ...note,
         key,
-        fingering: key === note.key ? note.fingering : undefined,
+        fingering: key === note.key ? note.fingering : retainedBassFingering(note, selected.instrument, key),
         notation: { ...note.notation, spelling }
       };
     });
@@ -2560,7 +2587,8 @@
       {#if project.audioTracks?.length}<small>Use Save for original audio or WAV for the mix. MIDI and MusicXML omit audio.</small>{/if}
       <button disabled={transportLocked} onclick={() => exportFile('midi')}>MIDI</button>
       <button disabled={transportLocked} onclick={() => exportFile('musicxml')}>MusicXML</button>
-      <button disabled={!ready || busy} onclick={exportAudio}>WAV (real time)</button>
+      <button disabled={!ready || busy} onclick={() => exportAudio(true)}>WAV (offline)</button>
+      <button disabled={!ready || busy} onclick={() => exportAudio()}>WAV (real time)</button>
     </div>
   </details>
 
@@ -2752,7 +2780,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.21">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.22">Schreger</div>
 
       <input
         class="project-name"
@@ -2860,7 +2888,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.21">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.22">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2973,7 +3001,7 @@
 
   {#if exporting}
     <div class="export-progress" role="status">
-      <span>{exportCancelling ? 'Cancelling WAV export…' : exportProgress === 0 ? 'Preparing WAV export…' : 'Recording WAV in real time · keep this tab open'}</span>
+      <span>{exportCancelling ? 'Cancelling WAV export…' : exportProgress === 0 ? 'Preparing WAV export…' : offlineRender ? 'Rendering WAV offline…' : 'Recording WAV in real time · keep this tab open'}</span>
       <progress aria-label="WAV export progress" max="1" value={exportProgress}></progress>
       <span class="export-percent">{Math.round(exportProgress * 100)}%</span>
       <button disabled={exportCancelling} onclick={cancelExport}>Cancel export</button>
@@ -3192,6 +3220,7 @@
               onSelection={setSelection}
               onChange={changeNotes}
               onEditSelection={changeSelectedNotes}
+              onNoteProperties={changeNoteProperties}
               velocityLocked={transportLocked || (playing && !engine?.liveVelocities)}
               onVelocityPreview={(id, values) => engine?.setVelocities(id, values)}
               onVelocityCommit={commitVelocities}
@@ -3224,6 +3253,7 @@
               onSignature={(keySignature) => commit({ ...project, keySignature })}
               onChange={changeNotes}
               onEditSelection={changeSelectedNotes}
+              onNoteProperties={changeNoteProperties}
               onPreview={preview}
               onContext={showNoteActions}
             />
@@ -3380,15 +3410,16 @@
       <label>
         <SelectionVelocity notes={selected.notes} {selection} disabled={busy} onEditSelection={changeSelectedNotes} />
       </label>
+      <SelectionArticulation track={selected} {selection} disabled={busy} onNoteProperties={changeNoteProperties} />
       {#if editorMode === 'simplified'}
         <label>Snap
           <select bind:value={gridStep} disabled={busy}>
-            <option value={PPQ}>1/4</option><option value={PPQ / 2}>1/8</option><option value={PPQ / 4}>1/16</option><option value={PPQ / 8}>1/32</option>
+            <GridDivisions />
           </select>
         </label>
         <label>Default note length
           <select bind:value={gridLength} disabled={busy}>
-            <option value={PPQ * 4}>1</option><option value={PPQ * 2}>1/2</option><option value={PPQ}>1/4</option><option value={PPQ / 2}>1/8</option><option value={PPQ / 4}>1/16</option><option value={PPQ / 8}>1/32</option>
+            <GridDivisions includeLong />
           </select>
         </label>
         {#if selectedLayout === 'tablature' || selectedLayout === 'strings'}
@@ -3451,7 +3482,7 @@
 {/if}
 
 {#if soundboardOpen}
-  <Soundboard {presets} onPreset={changeRealism} onMaster={changeMaster} onEffects={changeEffects}
+  <Soundboard {presets} onArticulation={changeArticulation} initialArticulation={selectedNotes[0]?.articulation} onPreset={changeRealism} onMaster={changeMaster} onEffects={changeEffects}
     onFeel={feel => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, feel })); }}
     onVariation={variation => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, variation })); }}
     onInstrumentEffects={changeInstrumentEffects} name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}
