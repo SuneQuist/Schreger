@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import type { AudioEngine } from '../audio/engine';
   import type { OutputMonitor } from '../audio/monitor';
   import { patchId, type ArrangementSection, type Project, type SoundSettings, type Track } from '../core/project';
@@ -20,6 +20,7 @@
   import SustainedPanel from './SustainedPanel.svelte';
   import {isSustained, type Sustained} from '../core/sustained';
   import ReferencePanel from './ReferencePanel.svelte';
+  import type { ReferenceRecording } from '../audio/reference';
   import ModelPanel from './ModelPanel.svelte';
   import ImpactPanel from './ImpactPanel.svelte';
   import VelocityTest from './VelocityTest.svelte';
@@ -34,9 +35,14 @@
   import AutomationPanel from './AutomationPanel.svelte';
   import type { AutomationPoint } from '../core/automation';
   import SoundAnalyzer from './SoundAnalyzer.svelte';
+  import SoundSearch from './SoundSearch.svelte';
+  import { panelNames, type Page, type Stage, type SearchResult } from '../ui/sound-search';
+  import { revealSetting } from '../ui/reveal-setting';
 
   let { score, selection, onSpace, onPerformance, name, presets, initialKey, onSustained, onImpact, onFamily, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
-    notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized }: {
+    notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized,
+    reference = $bindable() }: {
+    reference?: ReferenceRecording;
     score:Project;
     selection:readonly string[];
     onPerformance:(next:Project)=>void;
@@ -97,14 +103,17 @@
   let technique = $state<Articulation>(untrack(() =>
     initialArticulation && initialArticulation !== 'normal' ? initialArticulation : 'slap'));
   let backdropPress = false;
-  type Page = 'sustain' | 'reference' | 'musicians' | 'space' | 'model' | 'impact' | 'test' | 'sound' | 'shaping' | 'automation' | 'articulation' | 'material' | 'strings' | 'effects' | 'eq' | 'compressor' | 'master';
-  type Stage = 'effects' | 'eq' | 'compressor' | 'limiter';
+  let search: ReturnType<typeof SoundSearch>;
+  let automation: ReturnType<typeof AutomationPanel>;
+  let analyzer: ReturnType<typeof SoundAnalyzer>;
+  let searchHint = $state('');
   let panel = $state<Page>('sound');
   let stage = $state<Stage>('effects');
   let reading = $state.raw<MeterReading>();
   let compareDry = $state(false);
   let onInsert = $derived(panel === 'effects' || panel === 'eq' || panel === 'compressor');
   let family=$derived(familyOf(track));
+  let names = $derived(panelNames(family));
   let drumKey=$state(untrack(()=>initialKey ?? 38));
   let testing=$state(false);
   let physical = $derived(panel==='reference' || panel==='sustain' || panel==='model' || panel==='impact' || panel==='test' || panel === 'articulation' || panel === 'material' || panel === 'strings');
@@ -194,6 +203,7 @@
   }
 
   function selectPanel(next: Page, sub: Stage = 'effects') {
+    searchHint = '';
     compareDry = false;
     stage = sub;
     if (master) {
@@ -216,7 +226,33 @@
        ['strings','material','articulation'].includes(panel) && !isFretted(family)) panel='model';
   });
 
+  async function jumpToSetting(item: SearchResult) {
+    searchHint = '';
+    for (const effect of boardScroll.getAnimations({ subtree: true })) {
+      if (effect.id === 'soundboard-setting') effect.cancel();
+    }
+    if (item.analyzer) {
+      analyzer.showView(item.analyzer);
+    } else {
+      if (panel !== item.panel || stage !== (item.stage ?? 'effects') || item.pageOnly)
+        selectPanel(item.panel, item.stage);
+      if (item.parameter) automation.chooseParameter(item.parameter);
+    }
+    await tick();
+    if (item.pageOnly) {
+      boardScroll.focus({ preventScroll: true });
+      return;
+    }
+    const root = boardScroll.querySelector<HTMLElement>(item.analyzer ? '.analyzer' : '.board-pane:not(.inactive)');
+    if (root) searchHint = revealSetting(root, item) ?? '';
+  }
+
   function historyKeys(event: KeyboardEvent) {
+    if (!event.defaultPrevented && (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'k') {
+      event.preventDefault();
+      search.focusSearch();
+      return;
+    }
     if (event.defaultPrevented || disabled || !(event.ctrlKey || event.metaKey) || event.altKey) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('input:not([type=range]), textarea, select, [contenteditable=true]')) return;
@@ -250,7 +286,7 @@
           <h2 id="soundboard-title">Soundboard</h2>
           <span title={name}>{name}</span>
         </div>
-        <div class="board-grille" aria-hidden="true"></div>
+        <SoundSearch {family} bind:this={search} onChoose={jumpToSetting} />
         <div class="board-history" role="group" aria-label="Soundboard edit history">
           <button disabled={disabled || !canUndo} title="Undo (Ctrl+Z)" onclick={onUndo}>Undo</button>
           <button disabled={disabled || !canRedo} title="Redo (Ctrl+Shift+Z)" onclick={onRedo}>Redo</button>
@@ -291,9 +327,9 @@
         <button class:primary={panel === 'automation'} aria-pressed={panel === 'automation'} onclick={() => selectPanel('automation')}>Automation{track.automation?.length ? ` · ${track.automation.length}` : ''}</button>
         <button class={panel==='model'?'primary':''} aria-pressed={panel==='model'} onclick={()=>selectPanel('model')}>Model</button>
         {#if isStruck(family)}
-          <button class={panel==='impact'?'primary':''} aria-pressed={panel==='impact'} onclick={()=>selectPanel('impact')}>{family==='drums'?'Kit':family==='metal'?'Metal':'Hammer'}</button>
+          <button class={panel==='impact'?'primary':''} aria-pressed={panel==='impact'} onclick={()=>selectPanel('impact')}>{names.impact}</button>
         {:else if isSustained(family)}
-          <button class={panel==='sustain'?'primary':''} aria-pressed={panel==='sustain'} onclick={()=>selectPanel('sustain')}>{family==='bowed'?'Bow':family==='voice'?'Voice':family==='synth'?'Oscillator':family==='freeReed'?'Bellows':'Breath'}</button>
+          <button class={panel==='sustain'?'primary':''} aria-pressed={panel==='sustain'} onclick={()=>selectPanel('sustain')}>{names.sustain}</button>
         {:else if isFretted(family)}
           <button class={panel === 'articulation' ? 'primary' : ''} aria-pressed={panel === 'articulation'} onclick={() => selectPanel('articulation')}>Articulation</button>
           <button class={panel === 'material' ? 'primary' : ''} aria-pressed={panel === 'material'} onclick={() => selectPanel('material')}>Material</button>
@@ -308,8 +344,14 @@
         <button class={panel==='space'?'primary':''} aria-pressed={panel==='space'} onclick={()=>selectPanel('space')}>Recording Space</button>
         <button class={master ? 'primary' : ''} aria-pressed={master} onclick={() => selectPanel('master')}>Master</button>
       </div>
+      {#if searchHint}
+        <div class="search-hint">
+          <small role="status">{searchHint}</small>
+          <button aria-label="Dismiss search hint" onclick={() => searchHint = ''}>×</button>
+        </div>
+      {/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrolling region is keyboard accessible.) -->
-      <div class="board-scroll" bind:this={boardScroll} role="region" aria-label="Soundboard controls and analyzer" tabindex="0">
+      <div class="board-scroll" bind:this={boardScroll} onchange={() => searchHint = ''} role="region" aria-label="Soundboard controls and analyzer" tabindex="0">
         {#if master}
           <div class="master-pages" role="group" aria-label="Master processing page">
             {#each ['effects','eq','compressor','limiter'] as sub}
@@ -338,7 +380,7 @@
             {/if}
           </div>
           <div class="board-pane" class:inactive={panel !== 'automation'} inert={panel !== 'automation'}>
-            <AutomationPanel {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} />
+            <AutomationPanel bind:this={automation} {project} {track} {marker} {playing} disabled={disabled || playing} active={panel === 'automation'} onChange={onAutomation} />
           </div>
           {#if panel==='musicians'}
             <div class="board-pane">
@@ -364,7 +406,7 @@
             </div>
           {:else if panel === 'reference'}
             <div class="board-pane">
-              <ReferencePanel {track} {engine} {disabled} {playing} bind:testing {selection} {score} {initialKey} {onPerformance}/>
+              <ReferencePanel {track} {engine} {disabled} {playing} bind:reference bind:testing {selection} {score} {initialKey} {onPerformance}/>
             </div>
           {:else if panel === 'test'}
             <div class="board-pane">
@@ -412,7 +454,7 @@
           {/if}
         </div>
         {#if !globalMix && !onInsert && !physical && panel!=='musicians'}<small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>{/if}
-        <SoundAnalyzer {monitor} master={globalMix} {reading} status={monitorStatus} />
+        <SoundAnalyzer bind:this={analyzer} {monitor} master={globalMix} {reading} status={monitorStatus} />
       </div>
 
       <div class="board-transport">
@@ -534,11 +576,13 @@
   .board-pane { grid-area:1/1; display:flex; flex-direction:column; gap:7px; min-width:0; }
   .board-pane.inactive { display:none; }
   .board-parameter-note { color:#bcbcbc; font-size:12px; }
-  .board-header { display: flex; align-items: center; gap: 16px; padding: 8px 4px 12px; }
+  .board-header { position:relative; z-index:12; display: flex; align-items: center; gap: 16px; padding: 8px 4px 12px; }
+  .search-hint { display:flex; align-items:center; gap:8px; padding-left:8px; border-left:2px solid #91c8d6; color:#c8ecf5; }
+  .search-hint small { flex:1; font-size:12px; }
+  .search-hint button { min-height:24px; padding:2px 6px; }
   .board-title { flex: 1; min-width: 0; }
   .board-title h2 { font-size: 20px; margin: 0 0 4px; }
   .board-title span { display: block; color: #ccc; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .board-grille { flex: 1.4; max-width: 300px; height: 36px; background: radial-gradient(circle, #0b0b0b 1.6px, #383838 1.8px, transparent 2.2px) 0 0 / 9px 9px; }
   .board-history { display:flex; flex:none; gap:4px; }
   .board-close { font-size: 24px; width: 38px; height: 38px; padding: 0; flex: none; }
   .board-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 3px; }
@@ -547,14 +591,12 @@
   .board-notice { margin: 0; color: #f0b2aa; font-size: 13px; }
   @media (max-height: 440px) {
     .board-header { padding: 2px 4px; }
-    .board-grille { display: none; }
     .board-transport small { display: none; }
   }
   @media (max-width: 560px) {
     .soundboard { width: calc(100vw - 12px); height: calc(100dvh - 12px); max-height: calc(100dvh - 12px); }
     .soundboard-frame { padding: 6px; }
     .soundboard-face { padding: 7px; }
-    .board-grille { display: none; }
     .board-header { gap:8px; }
     .board-title h2 { font-size:18px; }
     .board-history button { padding:5px 7px; min-height:44px; }

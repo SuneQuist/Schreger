@@ -49,6 +49,12 @@ const mp3=makeFile('Compressed test.mp3','sine=frequency=550:sample_rate=44100',
     assert.equal(tracks.length,2);
     assert.ok(!JSON.stringify(tracks).includes('buffer'));
     console.log('Stereo WAV and MP3, two sidebar rows and nonempty waveforms passed');
+    const volume = () => page.getByRole('spinbutton', { name: `Volume for ${tracks[0].name}`, exact: true });
+    const preciseVolume = 97.126543;
+    await volume().fill(String(preciseVolume));
+    await volume().blur();
+    assert.equal(await volume().inputValue(), '97.13');
+    assert.equal((await snapshot()).audioTracks[0].volume, preciseVolume);
     const clip=clips().first();
     const w=(await clip.boundingBox()).width;
     await drag(clip,5,20,Math.round(w*.2));
@@ -74,6 +80,12 @@ const mp3=makeFile('Compressed test.mp3','sine=frequency=550:sample_rate=44100',
     await page.reload();
     await clips().nth(2).waitFor();
     assert.deepEqual((await snapshot()).audioTracks[0].clips,pieces);
+    assert.equal(await volume().inputValue(), '97.13');
+    await volume().fill('97.13000');
+    await volume().blur();
+    assert.equal(await volume().inputValue(), '97.13');
+    assert.equal((await snapshot()).audioTracks[0].volume, preciseVolume);
+    console.log('Fractional volume survived editing, reload and acceptance of the rounded display');
     await button('Enable audio').click();
     await button('Play').waitFor();
     await button('Voice recorder').click();
@@ -95,6 +107,8 @@ const mp3=makeFile('Compressed test.mp3','sine=frequency=550:sample_rate=44100',
     await clips().nth(3).waitFor();
     const restored=(await snapshot()).audioTracks;
     assert.deepEqual(restored[0].clips,pieces);
+    assert.equal(restored[0].volume, preciseVolume);
+    assert.equal(await volume().inputValue(), '97.13');
     assert.equal(restored.length,3);
     assert.ok(restored[1].muted);
     await button('Solo Stereo test').click();

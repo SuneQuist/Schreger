@@ -7,6 +7,7 @@
   import { isFretted } from '../core/families';
   import { noteName } from '../core/instruments';
   import type { Track, Note } from '../core/project';
+  import { formatNumber, readPreciseNumber } from '../ui/numbers';
 
   let { track, selection, disabled, onNoteProperties }: {
     track: Track;
@@ -53,6 +54,7 @@
   let pitch=$derived(draft.transition==='bend'||draft.transition==='slide');
   let movement=$derived(!!(e.vibrato||e.tremolo||e.growl||e.harmonic));
   let expanded=$state(false);
+  let editing = $state<{ label: string; original: number }>();
   function combine() {
     const note=notes[0];
     if(!note || disabled) return;
@@ -62,6 +64,16 @@
     e=compatible && previous?.expression ? {...previous.expression} : stringsOnly?{}:{family,attack:attacks[family]?.[0]};
     expanded=false;
     dialog?.showModal();
+  }
+  function cancel() {
+    dialog?.close();
+  }
+  function dialogKey(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.isComposing) return;
+    // Keep this dismissal inside Combine, including when nested in mobile settings.
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
   }
   function result(): NoteActions {
     const x={...e};
@@ -121,22 +133,40 @@
 
 {/if}
 
+{#snippet numberField(label: string, value: number, update: (next: number) => void, min: number, max: number, step: number)}
+  <!-- Update the preview as the user types, but only format the field on blur.
+       An off-step value from a project must still be valid on Apply. -->
+  <input aria-label={label} type="number" {min} {max} required
+    step={Number.isInteger(value * (1 / step)) ? step : 'any'}
+    value={formatNumber(editing?.label === label ? editing.original : value)}
+    onfocus={() => editing = { label, original: value }}
+    oninput={event => {
+      const original = editing?.original ?? value;
+      const n = event.currentTarget.valueAsNumber;
+      if (Number.isFinite(n)) update(n === Number(formatNumber(original)) ? original : n);
+    }}
+    onblur={event => {
+      const next = readPreciseNumber(event.currentTarget, editing?.original ?? value);
+      if (next !== value) update(next);
+      editing = undefined;
+    }} />
+{/snippet}
+
 {#snippet amount(key:'pressure'|'delay'|'fade'|'releaseMs'|'onset'|'span'|'vibrato'|'tremolo'|'harmonic'|'growl'|'rate',
     label:string, hint:string, initial=0, max=100, min=0, step=1)}
   <div class="field">
-    <label>{label} <input aria-label={label} type="number" {min} {max} {step} value={e[key]??initial}
-      required oninput={event=>{
-        const n=event.currentTarget.valueAsNumber;
-        if(!Number.isFinite(n)) return;
+    <label>{label}
+      {@render numberField(label, e[key] ?? initial, n => {
         e[key]=n;
         if(key==='delay' && n===0 && draft.mute==='dead') damping('dead');
-      }} /></label>
+      }, min, max, step)}
+    </label>
     <small>{hint}</small>
   </div>
 {/snippet}
 {#if stringsOnly || (notes.length && attacks[family])}
   <button class="combine-actions" title="Combine playing techniques on the selection" disabled={disabled || !notes.length} onclick={combine}>Combine</button>
-  <dialog class="combine-dialog" bind:this={dialog} aria-label="Combine actions">
+  <dialog class="combine-dialog" bind:this={dialog} aria-label="Combine actions" onkeydowncapture={dialogKey}>
     <form onsubmit={event=>{event.preventDefault();apply()}}>
       <header>
         <h3>Combine actions</h3>
@@ -193,7 +223,9 @@
           </div>
           {#if draft.transition==='bend'}
             <div class="field">
-              <label>Bend in semitones <input type="number" step="0.1" min="-12" max="12" required bind:value={draft.bend} /></label>
+              <label>Bend in semitones
+                {@render numberField('Bend in semitones', draft.bend, n => draft.bend = n, -12, 12, .1)}
+              </label>
               <small>Use a negative value to bend down.</small>
             </div>
           {/if}
@@ -261,7 +293,7 @@
       <strong>{actionLabel(result())}</strong>
       <footer>
         <button type="button" onclick={()=>{dialog?.close();assign('normal')}}>Clear</button>
-        <button type="button" onclick={()=>dialog?.close()}>Cancel</button>
+        <button type="button" onclick={cancel}>Cancel</button>
         <button type="submit" class="primary" disabled={disabled || !notes.length ||
           (blocked && (movement || draft.transition!=='normal'||e.legato))}>Apply</button>
       </footer>

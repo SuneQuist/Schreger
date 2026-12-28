@@ -25,7 +25,7 @@ export function isTextEntry(target: EventTarget | null): boolean {
 
   // Choosing an instrument closes its search but leaves the input focused.
   // In that state Space belongs to the transport, not the inactive search.
-  if (input.matches('[role="combobox"][aria-expanded="false"]'))
+  if (input.type !== 'search' && input.matches('[role="combobox"][aria-expanded="false"]'))
     return false;
 
   return TEXT_INPUT_TYPES.has(input.type);

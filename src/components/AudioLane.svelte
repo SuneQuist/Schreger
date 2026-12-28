@@ -6,6 +6,7 @@
   import type { EditorTool } from '../core/timeline';
   import type { TempoMap } from '../core/tempo';
   import type { TimelineContext } from '../ui/context-menu';
+  import { formatNumber, readPreciseNumber } from '../ui/numbers';
   import ContextMenu from './ContextMenu.svelte';
   import AudioWaveform from './AudioWaveform.svelte';
 
@@ -109,12 +110,11 @@
       }} />
     <button class="mini" aria-label={`Mute audio ${track.name}`} aria-pressed={track.muted} {disabled} onclick={() => change({ muted:!track.muted })}>M</button>
     <button class="mini" aria-label={`Solo audio ${track.name}`} aria-pressed={track.solo} {disabled} onclick={() => change({ solo:!track.solo })}>S</button>
-    <label>Vol <input aria-label={`Volume for ${track.name}`} type="number" min="0" max="200" value={track.volume} {disabled}
+    <label>Vol <input aria-label={`Volume for ${track.name}`} type="number" min="0" max="200" step="any"
+      value={formatNumber(track.volume)} {disabled}
       onchange={e => {
-        const v = e.currentTarget.valueAsNumber;
-        const volume = Number.isFinite(v) ? clamp(Math.round(v),0,200) : track.volume;
-        e.currentTarget.value = String(volume);
-        if (volume !== track.volume) change({volume});
+        const volume = readPreciseNumber(e.currentTarget, track.volume);
+        if (volume !== track.volume) change({ volume });
       }} />%</label>
     <button disabled={disabled || !active || !inside(active,position)} onclick={() => active && split(active,position)} title="Split selected clip at marker (C)">Split</button>
     <button disabled={disabled || !active} onclick={() => active && remove(active)} title="Remove selected clip">Delete clip</button>

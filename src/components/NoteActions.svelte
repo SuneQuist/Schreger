@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { readInteger } from '../ui/numbers';
   import GridDivisions from './GridDivisions.svelte';
   import { PPQ, type Note, type Patch } from '../core/project';
   import { canSplitNote, canTransposeOctave, canCloseNoteGaps, type NoteAdjustment } from '../core/composition';
@@ -119,9 +120,15 @@
         </select>
       </label>
       {#if editMode === 'set-velocity'}
-        <label>Velocity (0 = silent) <input type="number" min="0" max="127" bind:value={velocity} /></label>
+        <label>Velocity (0 = silent)
+          <input type="number" min="0" max="127" bind:value={velocity}
+            onchange={event => velocity = readInteger(event.currentTarget, notes[0].velocity)} />
+        </label>
       {:else if editMode === 'adjust-velocity'}
-        <label>Change by (MIDI units) <input type="number" min="-126" max="126" bind:value={relative} /></label>
+        <label>Change by (MIDI units)
+          <input type="number" min="-126" max="126" bind:value={relative}
+            onchange={event => relative = readInteger(event.currentTarget, 0)} />
+        </label>
         <small>Preserves relative dynamics except when a value reaches 1 or 127.</small>
       {:else if editMode === 'quantize'}
         <label>Snap

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fingeringPatch } from '../core/modelling';
+  import { readInteger } from '../ui/numbers';
   import { onMount, tick, untrack } from 'svelte';
   import { ARTICULATIONS, actionLabel } from '../core/articulation';
   import { PPQ, clamp, makeNote, DEFAULT_NOTE_VELOCITY, patchId, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../core/project';
@@ -1137,7 +1138,7 @@
         max="24"
         value={fret}
         disabled={disabled}
-        onchange={(event) => fret = clamp(Math.round(Number(event.currentTarget.value) || 0), 0, 24)}
+        onchange={(event) => fret = readInteger(event.currentTarget, 0)}
       />
     </label>
   {/if}

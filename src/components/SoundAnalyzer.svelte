@@ -9,6 +9,9 @@
 
   let { monitor, master = false, status = '', reading }: { master?: boolean; reading?: MeterReading; monitor?: OutputMonitor; status?: string } = $props();
   let mode = $state<'spectrum' | 'waveform' | 'harmonics'>('spectrum');
+  export function showView(view: typeof mode) {
+    mode = view;
+  }
   let fundamental = $state(41.2);
 
   const metering = [

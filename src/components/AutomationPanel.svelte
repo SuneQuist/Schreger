@@ -1,6 +1,6 @@
 <script lang="ts">
   import { soundHelp } from '../ui/sound-help';
-  import { formatNumber, readDisplayedNumber } from '../ui/numbers';
+  import { formatNumber, readDisplayedNumber, readInteger } from '../ui/numbers';
   import { onMount, untrack } from 'svelte';
   import { AUTOMATION_PARAMETERS, baseValue, isSwitchParameter, lanePoints, limitValue, moveAutomationPoints, parameters, sortedPoints, transitionValue, valueAt, type AutomationParameter, type AutomationPoint, type Curve } from '../core/automation';
   import { barBoundaries, boundaryIndex, clamp, PPQ, songTicks, type Project, type Track } from '../core/project';
@@ -77,7 +77,7 @@
     selectTicks([point.tick], [point]);
   }
 
-  function chooseParameter(next: AutomationParameter) {
+  export function chooseParameter(next: AutomationParameter) {
     drag = undefined;
     parameter = next;
     curve = isSwitchParameter(next) ? 'step' : 'linear';
@@ -397,7 +397,14 @@
     <small>Bars {boundaryIndex(boundaries, left)+1}–{boundaryIndex(boundaries, Math.max(left,right-.001))+1}</small>
   </div>
   <div class="automation-edit">
-    <label>Tick <input aria-label="Automation tick" type="number" min="0" max={total-1} step="1" value={tickField} disabled={disabled || selectedTicks.length > 1} oninput={event => tickField = event.currentTarget.valueAsNumber}/></label>
+    <label>Tick
+      <input aria-label="Automation tick" type="number" min="0" max={total-1} step="1"
+        value={tickField} disabled={disabled || selectedTicks.length > 1}
+        oninput={event => tickField = event.currentTarget.valueAsNumber}
+        onchange={event => {
+          if (Number.isFinite(tickField)) tickField = readInteger(event.currentTarget, tickField);
+        }} />
+    </label>
     {#if switched}
       <label>Value <select aria-label="Automation switch value" value={valueField} disabled={disabled || selectedTicks.length > 1}
         onchange={event => valueField = Number(event.currentTarget.value)}><option value={0}>Off</option><option value={100}>On</option></select></label>

@@ -9,6 +9,14 @@ import { clamp, PPQ, type Project, type Track } from '../core/project';
 import { isFretted } from '../core/families';
 
 // Reference audio stays in memory. All processing is confined to the selected window.
+export interface ReferenceRecording {
+  buffer: AudioBuffer;
+  name: string;
+  overview: number[];
+  from: number;
+  length: number;
+}
+
 export type Clip = {left:Float32Array;right:Float32Array;rate:number};
 export function cut(buffer:AudioBuffer, start:number, seconds:number):Clip {
   const rate=buffer.sampleRate;

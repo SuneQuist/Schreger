@@ -106,6 +106,7 @@ test('text entry, open instrument search and modal dialogs retain their own keys
     const fields = [
       new ElementFixture('input', { type: 'text' }),
       new ElementFixture('input', { type: 'search' }),
+      new ElementFixture('input', { type: 'search', closedPicker: true }),
       new ElementFixture('textarea'),
       new ElementFixture('div', { isContentEditable: true })
     ];

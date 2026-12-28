@@ -1,3 +1,4 @@
+import { formatNumber } from '../ui/numbers';
 import { isSustained } from './sustained';
 import { readExpression, type Expression } from './expression';
 
@@ -107,13 +108,14 @@ export function actionLabel(a: NoteActions, short = false) {
   const technique = ARTICULATIONS.find(v => v.id === a.strike)!;
   const mute = short ? { none:'', palm:'PM', heavy:'HM', light:'LM', dead:'X' } :
     { none:'', palm:'Palm mute', heavy:'Heavy mute', light:'Light mute', dead:'Dead note' };
-  const bend = (a.bend > 0 ? '+' : '') + a.bend;
+  const semitones = formatNumber(a.bend);
+  const bend = (Number(semitones) > 0 ? '+' : '') + semitones;
   const link = a.transition === 'bend' ? (short ? 'B' + bend : 'Bend ' + bend + ' st') :
     ARTICULATIONS.find(v => v.id === a.transition)?.[short ? 'short' : 'label'];
   const e=a.expression;
   const labels={natural:'',ring:'Let ring',gradual:'Gradual mute',choke:'Choke',finger:'Finger release'};
   return [e?.attack ? short ? e.attack.slice(0,3) : e.attack : short ? technique.short : technique.label,
-    e?.fingerMute?'Finger mute':mute[a.mute], e?.delay && !short && ('after '+e.delay+' ms'),
+    e?.fingerMute?'Finger mute':mute[a.mute], e?.delay && !short && ('after ' + formatNumber(e.delay) + ' ms'),
     a.transition !== 'normal' && link, e?.legato && 'Legato', e?.vibrato && (short?'V':'Vibrato'),
     e?.tremolo && (short?'Tr':'Tremolo'),e?.harmonic && (short?'Harm':'Harmonic'),e?.growl && (short?'Gr':'Growl'),
     e?.release && labels[e.release]]

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatNumber } from '../ui/numbers';
+  import { formatNumber, readInteger } from '../ui/numbers';
   import { onMount, onDestroy, tick } from 'svelte';
   import { limitValue, type AutomationParameter } from '../core/automation';
   import type { AudioEngine } from '../audio/engine';
@@ -428,7 +428,7 @@
     {/if}
     <span class="performance-clock">{arming ? '…' : countdown > 0 ? `−${Math.min(countIn ? countInSeconds : countdown, countdown).toFixed(1)}s` : formatDuration(capture ? elapsed : recordedSeconds)}</span>
     <label>Velocity <input type="number" min="1" max="127" value={velocity} disabled={reviewing}
-      onchange={(event) => velocity = Math.max(1, Math.min(127, Math.round(event.currentTarget.valueAsNumber || 100)))} /></label>
+      onchange={(event) => velocity = readInteger(event.currentTarget, 100)} /></label>
     <button class:engaged={midiEnabled} aria-pressed={midiEnabled} disabled={midiConnecting || recordBusy || reviewing} title="Connect MIDI input: notes, sustain, pitch wheel, expression and modulation"
       onclick={() => void connectMidi()}>{midiConnecting ? 'MIDI…' : midiEnabled ? `MIDI · ${midiCount}` : 'Connect MIDI'}</button>
     <small>Insert at source bar {measureAt(project, marker).bar + 1} · {formatNumber(localBpm)} BPM at recording start</small>

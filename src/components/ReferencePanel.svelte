@@ -9,10 +9,12 @@
   import { TempoMap } from '../core/tempo';
   import type { AudioEngine } from '../audio/engine';
   import { importAudioFiles } from '../storage/audio-project';
+  import { formatNumber as fmt, readInteger, readPreciseNumber } from '../ui/numbers';
   import { cut, waveform, analyse, matchTarget, colour, applyColour, suggestion, phases, partials,
-    auditionProject, type Excerpt, type Colour, type Reading } from '../audio/reference';
+    auditionProject, type Excerpt, type Colour, type Reading, type ReferenceRecording } from '../audio/reference';
 
-  let {score,track,engine,selection,initialKey,playing,disabled,testing=$bindable(false),onPerformance}:{
+  let {score,track,engine,selection,initialKey,playing,disabled,reference=$bindable(),testing=$bindable(false),onPerformance}:{
+    reference?: ReferenceRecording;
     score:Project;track:Track;engine?:AudioEngine;selection:readonly string[];initialKey?:number;
     playing:boolean;disabled:boolean;testing:boolean;onPerformance:(next:Project)=>void;
   }=$props();
@@ -27,11 +29,10 @@
   let draft=$state.raw<Colour>({});
   let sliders=$derived({...origin,...draft});
   let modified=$derived(profile.fields.some(f=>sliders[f.id]!==f.value));
-  let file=$state.raw<AudioBuffer>();
-  let fileName=$state('');
   let inputFile:HTMLInputElement;
-  let overview=$state.raw<number[]>([]);
-  let from=$state(0),length=$state(1);
+  let file = $derived(reference?.buffer);
+  let from = $derived(reference?.from ?? 0);
+  let length = $derived(reference?.length ?? 1);
   let mode=$state<Excerpt['mode']>(untrack(()=>selection.length ? 'notes':'pitch'));
   let key=$state(untrack(()=>initialKey??source.notes[0]?.key??60));
   let velocity=$state(100);
@@ -50,7 +51,6 @@
   const blocked=$derived(playing||disabled||!!progress);
   const title=['A · Reference','B · Instrument','C · Adjusted'];
   const ink=['#89d9ca','#ebbd7a','#bcb7fc'];
-  const fmt=(n:number)=>String(Number(n.toFixed(2)));
   let request:AbortController|undefined;
   let play:AudioBufferSourceNode|undefined;
 
@@ -130,16 +130,31 @@
       if(job.signal.aborted)return;
       const buffer=audio[MEDIA]!.buffer;
       if(buffer.duration<.04)throw Error('Choose a recording at least 40 ms long.');
-      file=buffer;
-      fileName=value.name;
-      from=0; length=Math.min(1,buffer.duration);
-      overview=waveform(cut(buffer,0,buffer.duration),520);
+      // Only replace the previous recording after the new one is ready.
+      reference = {
+        buffer,
+        name: value.name,
+        from: 0,
+        length: Math.min(1, buffer.duration),
+        overview: waveform(cut(buffer, 0, buffer.duration), 520)
+      };
       invalidate(true);
     }catch(e){report(e,job);}
   }
-  function trim(n:number,d=length){
-    length=clamp(Number.isFinite(d)?d:1,.04,Math.min(12,file?.duration??12));
-    from=clamp(Number.isFinite(n)?n:0,0,(file?.duration??length)-length);
+  function clearRecording() {
+    invalidate(true);
+    reference = undefined;
+  }
+
+  function trim(startSeconds: number, duration = length) {
+    if (!reference) return;
+
+    const total = reference.buffer.duration;
+    const nextLength = clamp(duration, .04, Math.min(12, total));
+    const nextStart = clamp(startSeconds, 0, total - nextLength);
+    if (nextStart === from && nextLength === length) return;
+
+    reference = { ...reference, from: nextStart, length: nextLength };
     invalidate(true);
   }
   function readRef(){
@@ -236,25 +251,29 @@
       <strong style="--ink:#89d9ca">A · Reference</strong>
       <input hidden aria-label="Reference recording" bind:this={inputFile} type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" disabled={blocked}
         onchange={e=>load(e.currentTarget)}/>
-      <button disabled={blocked} onclick={()=>inputFile.click()}>{file?'Replace recording':'Choose a WAV or MP3'}</button>
-      {#if file}
-        <small>{fileName} · {fmt(file.duration)} s</small>
+      <div class="row">
+        <button disabled={blocked} onclick={()=>inputFile.click()}>{file?'Replace recording':'Choose a WAV or MP3'}</button>
+        {#if reference}
+          <button disabled={blocked} onclick={clearRecording}>Clear recording</button>
+        {/if}
+      </div>
+      {#if reference && file}
+        <small>{reference.name} · {fmt(file.duration)} s</small>
         <div class="overview">
-          {@render wave(overview,'Reference overview',ink[0])}
+          {@render wave(reference.overview,'Reference overview',ink[0])}
           <div class="window" style:left={100*from/file.duration+'%'} style:width={100*length/file.duration+'%'}></div>
           <input type="range" min="0" max={maxTime} step=".001" value={from} disabled={blocked}
             aria-label="Scroll reference selection" oninput={e=>trim(+e.currentTarget.value)}/>
         </div>
         <div class="row">
-          <label>Start · s<input type="number" min="0" max={maxTime} step=".001" value={Number(from.toFixed(3))} disabled={blocked}
-            onchange={e=>trim(e.currentTarget.valueAsNumber)} /></label>
-          <label>Length · s<input type="number" min=".04" max={Math.min(12,file.duration)} step=".01" value={Number(length.toFixed(3))}
-            disabled={blocked} onchange={e=>trim(from,e.currentTarget.valueAsNumber)} /></label>
+          <label>Start · s<input type="number" min="0" max={maxTime} step=".01" value={fmt(from)} disabled={blocked}
+            onchange={e=>trim(readPreciseNumber(e.currentTarget, from))} /></label>
+          <label>Length · s<input type="number" min=".04" max={Math.min(12,file.duration)} step=".01" value={fmt(length)}
+            disabled={blocked} onchange={e=>trim(from, readPreciseNumber(e.currentTarget, length))} /></label>
         </div>
         <small>Drag the highlighted window or enter seconds. Both sides use the same length, up to 12 seconds.</small>
-      {:else}
-        <small>The recording stays on this device. Closing this panel clears it.</small>
       {/if}
+      <small>The clip and trim stay in this tab until you clear them or refresh the page.</small>
     </div>
     <div>
       <strong style="--ink:#ebbd7a">B · {source.name}</strong>
@@ -271,11 +290,11 @@
             {#each Array.from({length:128},(_,i)=>i) as k}<option value={k}>{noteName(k)}</option>{/each}
           </select></label>
           <label>Velocity<input type="number" min="1" max="127" step="1" value={velocity} disabled={blocked}
-            onchange={e=>{velocity=clamp(Math.round(+e.currentTarget.value),1,127);invalidate();}}/></label>
+            onchange={e=>{velocity=readInteger(e.currentTarget,velocity);invalidate();}}/></label>
         </div>
       {:else if mode==='passage'}
-        <label>Source start · s<input type="number" step=".001" min="0" value={Number(start.toFixed(3))} disabled={blocked}
-          onchange={e=>{start=Math.max(0,+e.currentTarget.value);invalidate();}}/></label>
+        <label>Source start · s<input type="number" step=".01" min="0" value={fmt(start)} disabled={blocked}
+          onchange={e=>{start=readPreciseNumber(e.currentTarget,start);invalidate();}}/></label>
       {:else}
         <small>Starts at the first selected note. Includes its written playing techniques.</small>
       {/if}
@@ -319,7 +338,7 @@
       <div class="row">
         <span>Overtones · 1–{partials}</span>
         <label class="inline">Partial<input aria-label="Partial" type="number" min="1" max={partials} value={partial}
-          onchange={e=>partial=clamp(Math.round(+e.currentTarget.value),1,partials)} /></label>
+          onchange={e=>partial=readInteger(e.currentTarget,partial)} /></label>
       </div>
       <svg role="img" aria-label="Overlaid harmonic levels" viewBox="0 0 600 100" preserveAspectRatio="none">
         <path d="M0 33H600M0 66H600" stroke="#444"/>

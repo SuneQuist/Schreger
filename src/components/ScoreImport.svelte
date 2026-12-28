@@ -3,7 +3,7 @@
   import { onMount, onDestroy, untrack } from 'svelte';
   import {
     measureAt, copyPatch, MAX_PROJECT_BARS, MAX_PROJECT_TICKS, PPQ,
-    type Patch, type Project, type Track
+    type Note, type Patch, type Project, type Track
   } from '../core/project';
   import { initialImportChoices, type ImportChoice, type InstrumentOption } from '../core/catalog';
   import InstrumentPicker from './InstrumentPicker.svelte';
@@ -149,18 +149,15 @@
     previewOffset = 0;
   }
 
-  function updateNote(noteId: string, field: 'key' | 'start' | 'duration' | 'velocity', rawValue: number) {
-    if (applying || !score || !preview || !Number.isInteger(rawValue))
+  function updateNote(original: Note, field: 'key' | 'start' | 'duration' | 'velocity', fieldInput: HTMLInputElement) {
+    const rawValue = fieldInput.valueAsNumber;
+    if (applying || !score || !preview || !Number.isInteger(rawValue) || !fieldInput.validity.valid || rawValue === original[field]) {
+      fieldInput.value = String(original[field]);
       return;
-
-    const minimum = field === 'key' || field === 'start' ? 0 : 1;
-    const maximum = field === 'key' || field === 'velocity' ? 127 : MAX_PROJECT_TICKS;
-
-    if (rawValue < minimum || rawValue > maximum)
-      return;
+    }
 
     const notes = preview.notes.map(note => {
-      if (note.id !== noteId)
+      if (note.id !== original.id)
         return note;
 
       const changed = { ...note, [field]: rawValue };
@@ -445,7 +442,7 @@
                         <input type="number" step="1" aria-label={`${field} for note ${noteName(note.key)}`}
                           value={note[property]} min={field === 'key' || field === 'start' ? 0 : 1}
                           max={field === 'key' || field === 'velocity' ? 127 : MAX_PROJECT_TICKS}
-                          onchange={(event) => updateNote(note.id, property, event.currentTarget.valueAsNumber)} />
+                          onchange={(event) => updateNote(note, property, event.currentTarget)} />
                       </td>
                     {/each}
                     <td><button onclick={() => removeNote(note.id)} aria-label={`Remove note ${noteName(note.key)}`}>Remove</button></td>

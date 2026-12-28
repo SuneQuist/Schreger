@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import { formatNumber } from '../ui/numbers';
   import { soundHelp } from '../ui/sound-help';
   import { backgrounds } from '../audio/ambience';
   import type { Project } from '../core/project';
@@ -107,7 +108,7 @@
 
 {#snippet slider(label:string,value:number,set:(n:number)=>RecordingSpace,min=0,max=100,step=1,unit='%')}
   <label class="meter">
-    <span>{label}</span><output>{Number(value.toFixed(2))}{unit}</output>
+    <span>{label}</span><output>{formatNumber(value)}{unit}</output>
     <input type="range" aria-label={label} {disabled} {value} {min} {max} {step}
       oninput={e=>preview(set(e.currentTarget.valueAsNumber))} onchange={commit} onblur={commit}
       onpointercancel={()=>finish()} />
@@ -135,7 +136,7 @@
   <p>Environment sets the room for the whole mix. Perspective changes where you hear it from. Move points during playback to hear them live.</p>
   <div class="stage">
     <div class="diagram">
-      <div class="legend"><span>{s.width} × {s.length} m</span><strong>STAGE</strong><span>{usesSpace(s)?'LIVE ROOM':'BYPASS'}</span></div>
+      <div class="legend"><span>{formatNumber(s.width)} × {formatNumber(s.length)} m</span><strong>STAGE</strong><span>{usesSpace(s)?'LIVE ROOM':'BYPASS'}</span></div>
       <div class={["surface",{bypass:!usesSpace(s)}]}>
         <div class="floor" bind:this={floor} style:--gx={100/Math.min(32,Math.ceil(s.width))+'%'} style:--gy={100/Math.min(28,Math.ceil(s.length))+'%'}>
           <svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">

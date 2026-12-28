@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { formatNumber } from '../ui/numbers';
+  import { formatNumber, readInteger } from '../ui/numbers';
   import { onMount, untrack } from 'svelte';
   import { instrumentFamily, noteName, tuning } from '../core/instruments';
   import { PPQ, measureAt, type Project, type Patch, type Track } from '../core/project';
@@ -149,7 +149,8 @@
           </select>
         </label>
         <label>Bars
-          <input type="number" min="1" max="32" bind:value={beatBars} />
+          <input type="number" min="1" max="32" bind:value={beatBars}
+            onchange={event => beatBars = readInteger(event.currentTarget, 1)} />
         </label>
       </div>
     {/if}
@@ -222,7 +223,8 @@
         </label>
       {/if}
       <label>Velocity
-        <input type="number" min="1" max="127" bind:value={velocity} />
+        <input type="number" min="1" max="127" bind:value={velocity}
+          onchange={event => velocity = readInteger(event.currentTarget, 100)} />
       </label>
     </div>
     <fieldset class="harmony-targets">
@@ -247,7 +249,8 @@
             </select>
             <label class="target-octave">Octave
               <input aria-label={`Octave for ${track.name}`} type="number" min="0" max="8"
-                disabled={!targetOptions[track.id].enabled} bind:value={targetOptions[track.id].octave} />
+                disabled={!targetOptions[track.id].enabled} bind:value={targetOptions[track.id].octave}
+                onchange={event => targetOptions[track.id].octave = readInteger(event.currentTarget, harmonyOctave(track.instrument))} />
             </label>
           {/if}
         </div>

@@ -8,7 +8,8 @@
   import type { Articulation, ArticulationSettings } from './core/articulation';
   import { applyRealism, applySuggested, type PresetId } from './core/realism-presets';
   import { MAX_VOLUME, hasEffects, type MixEffects } from './core/mix';
-  import { formatNumber, readDisplayedNumber, gainLabel } from './ui/numbers';
+  import { formatNumber, readDisplayedNumber, readInteger, gainLabel } from './ui/numbers';
+  import type { ReferenceRecording } from './audio/reference';
   import { canApplySoundHistory } from './ui/sound-history';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { MAX_AUTOMATION_POINTS, soundControlParameters, baseValue, sortedPoints, type AutomationPoint } from './core/automation';
@@ -247,6 +248,9 @@
   let noteContext = $state.raw<TimelineContext | null>(null);
   let trackContext = $state.raw<{ trackId: string; point: ContextPoint } | null>(null);
   let soundboardOpen = $state(false);
+  // Share one reference across instruments and panel mounts for this page only.
+  // Keep the decoded buffer outside project history, autosave and exports.
+  let reference = $state.raw<ReferenceRecording>();
   let performanceOpen = $state(false);
   // Playing-keyboard octave belongs to the session, not the instrument dialog.
   let performanceOctave = $state(4);
@@ -2826,7 +2830,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.26">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.27">Schreger</div>
 
       <input
         class="project-name"
@@ -2934,7 +2938,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.26">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.27">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3471,7 +3475,7 @@
         {#if selectedLayout === 'tablature' || selectedLayout === 'strings'}
           <label>{selectedLayout === 'tablature' ? 'Fret' : 'Semitones above open string'}
             <input type="number" min="0" max="24" value={gridFret} disabled={busy}
-              onchange={(event) => gridFret = clamp(Math.round(event.currentTarget.valueAsNumber || 0), 0, 24)} />
+              onchange={(event) => gridFret = readInteger(event.currentTarget, 0)} />
           </label>
         {/if}
       {:else}
@@ -3528,7 +3532,7 @@
 {/if}
 
 {#if soundboardOpen}
-  <Soundboard score={project} {selection} onPerformance={next=>{engine?.stopPreview();commit(next);}} onSpace={changeSpace} {presets} onImpact={changeImpact} onSustained={changeSustained} initialKey={selectedNotes[0]?.key}
+  <Soundboard score={project} {selection} bind:reference onPerformance={next=>{engine?.stopPreview();commit(next);}} onSpace={changeSpace} {presets} onImpact={changeImpact} onSustained={changeSustained} initialKey={selectedNotes[0]?.key}
     onFamily={family=>{ engine?.stopPreview(); changeTrack(selected.id,t=>changeFamily(t,family)); }}
     onArticulation={changeArticulation} initialArticulation={selectedNotes[0]?.articulation} onPreset={changeRealism} onMaster={changeMaster} onEffects={changeEffects}
     onFeel={feel => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, feel })); }}

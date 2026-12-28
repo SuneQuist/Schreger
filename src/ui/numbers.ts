@@ -17,23 +17,36 @@ export function formatZoom(value: number): string {
   return value > 0 && value < .01 ? '<0.01%' : `${formatNumber(value)}%`;
 }
 
-// A numeric field displays a rounded view of the original value. Accepting
-// that same view must not quantize imported tempo or automation data.
-// Normalize explicit edits on change/blur, not during every keystroke.
-export function readDisplayedNumber(input: HTMLInputElement, original: number): number {
-  const entered = input.valueAsNumber;
-  const rounded = Number(formatNumber(entered));
-  const displayed = Number(formatNumber(original));
-  let value = original;
-
-  if (Number.isFinite(rounded) && rounded !== displayed) {
-    const minimum = input.min === '' ? -Infinity : Number(input.min);
-    const maximum = input.max === '' ? Infinity : Number(input.max);
-    value = Math.max(minimum, Math.min(maximum, rounded));
-  }
-
+function commitNumber(input: HTMLInputElement, entered: number, fallback: number): number {
+  const minimum = input.min === '' ? -Infinity : Number(input.min);
+  const maximum = input.max === '' ? Infinity : Number(input.max);
+  const value = Number.isFinite(entered) ? Math.max(minimum, Math.min(maximum, entered)) : fallback;
   input.value = formatNumber(value);
   return value;
+}
+
+// Accepting a displayed value must not quantize the original. Some controls
+// edit hundredths, while timings and gestures also accept higher precision.
+function readDecimal(input: HTMLInputElement, original: number, precise: boolean): number {
+  const entered = precise ? input.valueAsNumber : Number(formatNumber(input.valueAsNumber));
+  const display = formatNumber(original);
+  if (entered === Number(display)) {
+    input.value = display;
+    return original;
+  }
+  return commitNumber(input, entered, original);
+}
+
+export function readDisplayedNumber(input: HTMLInputElement, original: number): number {
+  return readDecimal(input, original, false);
+}
+
+export function readPreciseNumber(input: HTMLInputElement, original: number): number {
+  return readDecimal(input, original, true);
+}
+
+export function readInteger(input: HTMLInputElement, fallback: number): number {
+  return commitNumber(input, Math.round(input.valueAsNumber), fallback);
 }
 
 // Relative fader gain, independent of sample level and peak compression.

@@ -19,28 +19,63 @@ function signal(){
 (async()=>{
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
   try {
-    const page=await browser.newPage({viewport:{width:1366,height:935}});
+    const desktop={width:1366,height:935};
+    const page=await browser.newPage({viewport:desktop});
     page.setDefaultTimeout(30000);
     const errors=[];
     page.on('pageerror',err=>{errors.push(err.message);console.error(err.message);});
     await page.goto(process.argv[2]||'http://127.0.0.1:5173');
-    await page.locator('[title="Ctrl+Right"]').waitFor();
-    await page.keyboard.press('Control+ArrowRight');
-    await page.locator('.instrument-soundboard:visible, button:visible:text-is("Soundboard")').first().click();
     const board=page.locator('dialog.soundboard');
     const control=(role,name)=>board.getByRole(role,{name,exact:true});
     const button=name=>control('button',name);
     const click=name=>button(name).click();
     const scope=board.locator('[aria-label="Reference comparison"]');
     const file=scope.locator('input[type=file]');
-    await click('Reference');
+    const openReference=async()=>{
+      await page.locator('.instrument-soundboard:visible, button:visible:text-is("Soundboard")').first().click();
+      await click('Reference');
+    };
+    const enterEditor=async()=>{
+      await page.locator('[title="Ctrl+Right"]').waitFor();
+      await page.keyboard.press('Control+ArrowRight');
+    };
+    await enterEditor();
+    await openReference();
     assert.equal(await scope.locator('details[open]').count(),0);
     await click('Enable audio');
     await button('Audition note').waitFor();
-    await file.setInputFiles({name:'tone.wav',mimeType:'audio/wav',buffer:signal()});
+    const recording={name:'tone.wav',mimeType:'audio/wav',buffer:signal()};
+    await file.setInputFiles(recording);
     const start=control('spinbutton','Start · s');
-    await start.fill('0.4');
+    const length=control('spinbutton','Length · s');
+    const selection=control('slider','Scroll reference selection');
+    async function checkTrimStart(){
+      assert.equal(await start.inputValue(),'0.42');
+      assert.equal(await selection.inputValue(),'0.417');
+    }
+    await start.fill('0.417');
     await start.press('Tab');
+    await checkTrimStart();
+    await length.fill('1.25');
+    await length.press('Tab');
+    const overview=control('img','Reference overview');
+    const waveform=()=>overview.locator('path').last().getAttribute('d');
+    const originalWave=await waveform();
+    assert.ok(originalWave);
+    async function checkRecording(){
+      assert.ok(await scope.getByText(recording.name).isVisible());
+      assert.ok(await overview.isVisible());
+      assert.ok(await waveform()===originalWave,'The reference waveform changed');
+      await checkTrimStart();
+      assert.equal(await length.inputValue(),'1.25');
+      assert.ok(await button('Play A').isEnabled());
+    }
+    async function checkEmpty(){
+      assert.ok(await button('Choose a WAV or MP3').isVisible());
+      assert.equal(await overview.count(),0);
+      assert.equal(await button('Play A').count(),0);
+      assert.ok(await button('Compare audio').isDisabled());
+    }
     await click('Compare audio');
     await button('Play B').waitFor({timeout:60000});
     await scope.getByText('Measurements · whole clip').click();
@@ -79,12 +114,40 @@ function signal(){
     await page.waitForTimeout(100);
     assert.ok(await scope.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     await click('Velocity test');
+    await scope.waitFor({state:'hidden'});
     await click('Reference');
-    assert.equal(await button('Play A').count(),0);
+    await checkRecording();
     await scope.getByText('Try a change',{exact:false}).click();
     await click('Load Warm');
     await click('Remove Warm');
-    assert.deepEqual(errors,[]);
     console.log('Preview C, preset recall, undo, isolated model and mobile layout passed');
+    await page.setViewportSize(desktop);
+    await click('Close Soundboard');
+    await board.waitFor({state:'detached'});
+    await openReference();
+    await checkRecording();
+    await click('Play A');
+    await board.getByRole('button',{name:'Play A',exact:true,pressed:true}).waitFor();
+    await click('Stop comparison');
+    await click('Close Soundboard');
+    await board.waitFor({state:'detached'});
+    await page.getByRole('button',{name:'Add track',exact:true}).first().click();
+    await openReference();
+    await checkRecording();
+    assert.equal(await button('Play B').count(),0);
+    console.log('Reference waveform and trim survived panel, dialog and track changes, with playback after reopening');
+
+    await page.reload();
+    await enterEditor();
+    await openReference();
+    await checkEmpty();
+    await file.setInputFiles(recording);
+    await click('Clear recording');
+    await checkEmpty();
+    await click('Velocity test');
+    await click('Reference');
+    await checkEmpty();
+    assert.deepEqual(errors,[]);
+    console.log('Page reload and manual clear both removed the reference');
   } finally {await browser.close();}
 })().catch(err=>{console.error(err);process.exitCode=1;});
