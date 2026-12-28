@@ -41,7 +41,7 @@ test('shared labels lead to separate instrument and master controls', () => {
   const index = indexes.piano;
   const thresholds = searchSettings(index, 'Threshold').filter(item => item.label === 'Threshold');
   assert.deepEqual(new Set(thresholds.map(item => item.path)),
-    new Set(['Dynamics', 'Master · Compressor', 'Master · Limiter']));
+    new Set(['Dynamics', 'Advanced · Master · Compressor', 'Advanced · Master · Limiter']));
   for (const [query, label, panel, stage] of [
     ['track compressor attack', 'Attack', 'compressor'],
     ['attack master', 'Attack', 'master', 'compressor'],
@@ -52,6 +52,17 @@ test('shared labels lead to separate instrument and master controls', () => {
   ]) {
     const [best] = searchSettings(index, query);
     assert.deepEqual([best?.label, best?.panel, best?.stage], [label, panel, stage], query);
+  }
+});
+
+test('Advanced lists its three pages first and indexes Signal inspection in Reference', () => {
+  for (const [family, index] of Object.entries(indexes)) {
+    const pages = searchSettings(index, 'advanced').slice(0, 3);
+    assert.deepEqual(pages.map(item => item.panel), ['test', 'reference', 'master'], family);
+    assert.ok(pages.every(item => item.path === 'Advanced' && item.pageOnly));
+    const [target] = searchSettings(index, 'signal inspection');
+    assert.equal(target?.path, 'Advanced · Reference');
+    assert.ok(target.summary);
   }
 });
 

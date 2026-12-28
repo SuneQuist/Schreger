@@ -36,7 +36,7 @@
   import type { AutomationPoint } from '../core/automation';
   import SoundAnalyzer from './SoundAnalyzer.svelte';
   import SoundSearch from './SoundSearch.svelte';
-  import { panelNames, type Page, type Stage, type SearchResult } from '../ui/sound-search';
+  import { advancedPages, panelNames, type Page, type Stage, type SearchResult } from '../ui/sound-search';
   import { revealSetting } from '../ui/reveal-setting';
 
   let { score, selection, onSpace, onPerformance, name, presets, initialKey, onSustained, onImpact, onFamily, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
@@ -107,6 +107,13 @@
   let automation: ReturnType<typeof AutomationPanel>;
   let analyzer: ReturnType<typeof SoundAnalyzer>;
   let searchHint = $state('');
+  const tunablePages: readonly Page[] = [
+    'sound', 'shaping', 'automation', 'impact', 'sustain', 'articulation', 'material', 'strings', 'effects', 'compressor'
+  ];
+  const workspacePages: readonly Page[] = ['model', 'musicians', 'eq', 'space'];
+  const advancedId = $props.id();
+  let advancedOpen = $state(false);
+  let previousMain: Page = 'sound';
   let panel = $state<Page>('sound');
   let stage = $state<Stage>('effects');
   let reading = $state.raw<MeterReading>();
@@ -203,6 +210,7 @@
   }
 
   function selectPanel(next: Page, sub: Stage = 'effects') {
+    if (!names[next]) return;
     searchHint = '';
     compareDry = false;
     stage = sub;
@@ -211,19 +219,26 @@
       engine?.setMaster(project.masterVolume);
     }
     if (onInsert) engine?.setInstrumentEffects(track.id, track.mixEffects);
-    if (physical && (next==='strings' || next==='material' || next==='articulation') && !isFretted(family)) return;
     if (physical) engine?.setArticulation(track.id, track.articulation);
     const impact = activeImpact(track);
     if(panel==='sustain') engine?.setSustained(track.id,activeSustained(track));
     if (panel==='impact' && impact) engine?.setImpact(track.id,impact);
+    // Direct links from Model and search follow the same route as the buttons.
+    advancedOpen = advancedPages.includes(next);
+    if (advancedOpen && !advancedPages.includes(panel)) previousMain = panel;
     panel = next;
     boardScroll.scrollTop = 0;
   }
 
+  function toggleAdvanced() {
+    // Simply revealing the extra choices keeps the current editor intact.
+    if (advancedPages.includes(panel)) selectPanel(names[previousMain] ? previousMain : 'model');
+    else advancedOpen = !advancedOpen;
+  }
+
   // Undo can change the active model while its old page is still visible.
-  $effect(()=>{
-    if (panel==='sustain' && !isSustained(family) || panel==='impact' && !isStruck(family) ||
-       ['strings','material','articulation'].includes(panel) && !isFretted(family)) panel='model';
+  $effect(() => {
+    if (!names[panel]) panel = 'model';
   });
 
   async function jumpToSetting(item: SearchResult) {
@@ -321,28 +336,31 @@
       {:else}
         <div class="board-scope"><small>Master controls affect all instruments and sections.</small></div>
       {/if}
+      {#snippet panelButton(page: Page)}
+        <button class={panel === page ? 'primary' : ''} aria-pressed={panel === page} onclick={() => selectPanel(page)}>
+          {names[page]}{page === 'automation' && track.automation?.length ? ` · ${track.automation.length}` : ''}
+        </button>
+      {/snippet}
       <div class="board-tabs" role="group" aria-label="Soundboard panel">
-        <button class:primary={panel === 'sound'} aria-pressed={panel === 'sound'} onclick={() => selectPanel('sound')}>Sound</button>
-        <button class:primary={panel === 'shaping'} aria-pressed={panel === 'shaping'} onclick={() => selectPanel('shaping')}>Shaping</button>
-        <button class:primary={panel === 'automation'} aria-pressed={panel === 'automation'} onclick={() => selectPanel('automation')}>Automation{track.automation?.length ? ` · ${track.automation.length}` : ''}</button>
-        <button class={panel==='model'?'primary':''} aria-pressed={panel==='model'} onclick={()=>selectPanel('model')}>Model</button>
-        {#if isStruck(family)}
-          <button class={panel==='impact'?'primary':''} aria-pressed={panel==='impact'} onclick={()=>selectPanel('impact')}>{names.impact}</button>
-        {:else if isSustained(family)}
-          <button class={panel==='sustain'?'primary':''} aria-pressed={panel==='sustain'} onclick={()=>selectPanel('sustain')}>{names.sustain}</button>
-        {:else if isFretted(family)}
-          <button class={panel === 'articulation' ? 'primary' : ''} aria-pressed={panel === 'articulation'} onclick={() => selectPanel('articulation')}>Articulation</button>
-          <button class={panel === 'material' ? 'primary' : ''} aria-pressed={panel === 'material'} onclick={() => selectPanel('material')}>Material</button>
-          <button class={panel === 'strings' ? 'primary' : ''} aria-pressed={panel === 'strings'} onclick={() => selectPanel('strings')}>Strings</button>
-        {/if}
-        <button class={panel==='musicians'?'primary':''} aria-pressed={panel==='musicians'} onclick={()=>selectPanel('musicians')}>Musicians</button>
-        <button class={panel==='test'?'primary':''} aria-pressed={panel==='test'} onclick={()=>selectPanel('test')}>Velocity test</button>
-        <button class={panel==='reference'?'primary':''} aria-pressed={panel==='reference'} onclick={()=>selectPanel('reference')}>Reference</button>
-        <button class={panel === 'effects' ? 'primary' : ''} aria-pressed={panel === 'effects'} onclick={() => selectPanel('effects')}>Effects</button>
-        <button class={panel === 'eq' ? 'primary' : ''} aria-pressed={panel === 'eq'} onclick={() => selectPanel('eq')}>EQ</button>
-        <button class={panel === 'compressor' ? 'primary' : ''} aria-pressed={panel === 'compressor'} onclick={() => selectPanel('compressor')}>Dynamics</button>
-        <button class={panel==='space'?'primary':''} aria-pressed={panel==='space'} onclick={()=>selectPanel('space')}>Recording Space</button>
-        <button class={master ? 'primary' : ''} aria-pressed={master} onclick={() => selectPanel('master')}>Master</button>
+        <div class={['tunable-tabs', { fretted: isFretted(family) }]}>
+          {#each tunablePages as page}
+            {#if names[page]}{@render panelButton(page)}{/if}
+          {/each}
+        </div>
+        <div class="workspace-tabs">
+          {#each workspacePages as page}
+            {@render panelButton(page)}
+          {/each}
+          <button class="advanced" aria-expanded={advancedOpen} aria-controls={advancedId}
+            title="Velocity test, Reference and Master" onclick={toggleAdvanced}>Advanced</button>
+        </div>
+        <div class="advanced-tabs" role="group" aria-label="Advanced panels" id={advancedId} hidden={!advancedOpen}>
+          {#if advancedOpen}
+            {#each advancedPages as page}
+              {@render panelButton(page)}
+            {/each}
+          {/if}
+        </div>
       </div>
       {#if searchHint}
         <div class="search-hint">
@@ -551,17 +569,20 @@
   .compare small { font-size:12px; color:#bcbcbc; margin-left:6px; }
   .compare button[aria-pressed=true] { border-color:#78bbce; background:#243843; }
   .compare button[aria-pressed=true]:disabled { background:#272727; border-color:#555; }
-  @media (min-width: 861px) {
-    .board-tabs { display:grid; grid-template-columns: repeat(6,minmax(0,1fr)); }
-    .board-tabs:has(> button:nth-child(13)) { grid-template-columns:repeat(7,minmax(0,1fr)); }
-    .board-tabs:has(> button:nth-child(15)) { grid-template-columns:repeat(8,minmax(0,1fr)); }
-    .board-tabs:has(> button:nth-child(13):last-child) button:nth-last-child(2),
-    .board-tabs:has(> button:nth-child(15):last-child) button:nth-last-child(2) { grid-column:span 2; }
-    .board-tabs button { padding-inline:2px; }
+  .board-tabs { flex-direction:column; }
+  .board-tabs > div:not([hidden]) { display:flex; gap:4px; }
+  .board-tabs button { flex:1 1 0; min-width:min-content; padding-inline:3px; white-space:normal; }
+  .advanced { background:#554d39; color:#f9f9f9; border-color:#72664d; }
+  .advanced:hover:not(:disabled), .advanced[aria-expanded=true] { background:#665b44; border-color:#a99469; }
+  .advanced::after {
+    content:""; display:inline-block; width:6px; height:6px; margin-left:8px;
+    border-right:1px solid currentColor; border-bottom:1px solid currentColor;
+    transform:translateY(-3px) rotate(45deg);
   }
-  @media (max-width: 860px) {
-    .board-tabs { display:grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
-    .board-tabs button { padding-inline: 3px; }
+  .advanced[aria-expanded=true]::after { transform:rotate(225deg); }
+  .advanced-tabs button:not(.primary) { border-color:#72664d; }
+  @media (min-width: 561px) and (max-width: 650px) {
+    .board-tabs button { font-size:12px; padding-inline:2px; }
   }
   @media (max-width: 560px) {
     .master-pages { display:grid; grid-template-columns: repeat(2, 1fr); }
@@ -570,8 +591,6 @@
     .compare small { flex: 1 1 100%; margin:0; }
     .board-scope { font-size:12px; }
   }
-  .board-tabs { flex-wrap:wrap; }
-  .board-tabs button { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
   .board-panels { display:grid; min-width:0; }
   .board-pane { grid-area:1/1; display:flex; flex-direction:column; gap:7px; min-width:0; }
   .board-pane.inactive { display:none; }
@@ -589,19 +608,21 @@
   .board-play { min-width: 116px; }
   .board-transport small { flex: 1; text-align: right; line-height: 1.5; }
   .board-notice { margin: 0; color: #f0b2aa; font-size: 13px; }
-  @media (max-height: 440px) {
-    .board-header { padding: 2px 4px; }
-    .board-transport small { display: none; }
-  }
-  @media (max-width: 560px) {
+  @media (max-width: 560px), (max-height: 480px) {
     .soundboard { width: calc(100vw - 12px); height: calc(100dvh - 12px); max-height: calc(100dvh - 12px); }
     .soundboard-frame { padding: 6px; }
     .soundboard-face { padding: 7px; }
+  }
+  @media (max-width: 560px) {
     .board-header { gap:8px; }
     .board-title h2 { font-size:18px; }
     .board-history button { padding:5px 7px; min-height:44px; }
     .board-close { width:44px; height:44px; }
-    .board-tabs button { min-height:44px; font-size:14px; padding-inline:4px; }
+    .tunable-tabs, .workspace-tabs { flex-wrap:wrap; }
+    .board-tabs button { min-height:44px; font-size:13px; }
+    .tunable-tabs button, .workspace-tabs button { flex:1 1 27%; }
+    .tunable-tabs.fretted button { flex-basis:20%; }
+    .workspace-tabs button:nth-last-child(-n+2) { flex-basis:40%; }
     .board-transport { gap:4px; }
     .board-play { min-width:0; }
     .board-transport small { flex-basis: 100%; text-align: left; }
@@ -613,16 +634,19 @@
   @media (pointer: coarse) {
     .soundboard { max-height: calc(100dvh - 12px - 2 * max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px))); }
   }
-  @media (max-width: 560px) {
-    .board-tabs { display:flex; flex-wrap:wrap; }
-    .board-tabs button { flex:1 1 27%; font-size:13px; }
-    .board-tabs button:nth-child(n+7) { flex:1 1 auto; }
+  @media (max-height: 620px) {
+    /* If the fixed controls fill the viewport, keep the editor reachable. */
+    .soundboard-face { overflow-y:auto; }
+    .board-scroll { min-height:min(120px, 22dvh); overscroll-behavior:auto; }
+  }
+  @media (max-width: 560px) and (max-height: 620px), (max-height: 480px) {
+    .board-transport small { display:none; }
   }
   @media (max-height: 480px) {
+    .board-header { padding:2px 4px; }
     .board-scope small { display:none; }
     .board-scope { padding-block:0; }
     .board-tabs button { min-height:30px; }
-    .board-transport small { display:none; }
     .soundboard-face { gap:3px; }
   }
   @media (max-width: 360px) {

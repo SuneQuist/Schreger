@@ -55,6 +55,7 @@ async function run() {
     assert.equal(await slider('Noise level').inputValue(), '14');
     await slider('Noise level').press('ArrowUp');
     await board.getByText('Active · Custom').waitFor();
+    await button('Advanced').click();
     await button('Master').click();
     await board.getByText('Recording texture',{exact:true}).click();
     await slider('Wow').press('PageUp');
@@ -81,6 +82,7 @@ async function run() {
     for (const file of [midi,xml]) {
       await open();
       await button('Clear').click();
+      await button('Advanced').click();
       await button('Master').click();
       await button('Reset effects').click();
       await close();
@@ -96,6 +98,7 @@ async function run() {
       await open();
       assert.equal(await slider('Noise level').inputValue(),'15');
       assert.equal(await slider('Timing').inputValue(),'6');
+      await button('Advanced').click();
       await button('Master').click();
       await board.getByText('Recording texture',{exact:true}).click();
       assert.equal(await slider('Wow').inputValue(),'10');

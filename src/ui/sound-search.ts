@@ -14,6 +14,7 @@ const commonPages = {
 const stages = { effects: 'Level & FX', eq: 'Master EQ', compressor: 'Compressor', limiter: 'Limiter' };
 
 export type Page = keyof typeof commonPages | 'impact' | 'sustain' | 'strings' | 'material' | 'articulation';
+export const advancedPages: readonly Page[] = ['test', 'reference', 'master'];
 export type Stage = keyof typeof stages;
 export type AnalyzerView = 'spectrum' | 'waveform' | 'harmonics';
 
@@ -24,6 +25,8 @@ export interface Setting {
   group?: string;
   keywords?: string;
   target?: string;
+  // Focus the disclosure summary for a section rather than activating a control.
+  summary?: string;
   // A dependent control can be absent until the user enables its parent.
   requires?: string;
   hint?: string;
@@ -87,6 +90,8 @@ const controls: Setting[] = [
   { panel: 'reference', label: 'Source start', target: 'Source start · s', keywords: 'passage',
     requires: 'Compare with', hint: 'Choose Source passage under Compare with.' },
   { panel: 'reference', label: 'Compare audio', keywords: 'analyze analyse reference spectrum waves' },
+  { panel: 'reference', label: 'Signal inspection', summary: 'details[data-inspection] > summary',
+    keywords: 'inspect waveform spectrum harmonics frequency analysis compare time window band expected pitch partial spectrogram overlay onset trace' },
   { panel: 'reference', label: 'Match RMS level', keywords: 'loudness compare volume' },
   { panel: 'reference', label: 'Spectrum window', requires: 'Compare audio', hint: 'Compare audio to inspect the spectrum.' },
   { panel: 'reference', label: 'Inspect partial', requires: 'Compare audio', hint: 'Compare audio to inspect harmonics.' },
@@ -115,7 +120,8 @@ export function settingIndex(family: Family) {
   return items.filter(item => names[item.panel]).map(item => {
     const page = item.analyzer ? 'Analyzer' : names[item.panel];
     const stage = item.stage === 'eq' ? 'EQ' : item.stage && stages[item.stage];
-    const path = item.pageOnly ? 'Panel' : [page, stage, item.group].filter(Boolean).join(' · ');
+    const advanced = advancedPages.includes(item.panel) ? 'Advanced' : undefined;
+    const path = item.pageOnly ? advanced ?? 'Panel' : [advanced, page, stage, item.group].filter(Boolean).join(' · ');
     const title = normalize(item.label);
     const location = normalize(path);
     const description = item.analyzer || item.pageOnly || item.parameter ? '' : soundHelp(item.label);

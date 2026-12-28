@@ -39,6 +39,8 @@ export class ProcessingStage {
     if (this.monitor) this.attach();
   }
 
+  get inspectionNode() { return this.node; }
+
   private send(m: ProcessingMessage) { this.node?.port.postMessage(m); }
 
   private attach() {

@@ -1,3 +1,4 @@
+import { SynthTrace, finishProbe, pair, type ProbeRequest, type DynamicsProbe, type Pair } from './probe';
 import './space-dsp';
 import './voice-input';
 // Built as a standalone AudioWorklet by prepare-audio. Keep the public
@@ -15,8 +16,8 @@ import type { MixEffects } from '../core/mix';
 
 declare const sampleRate: number;
 declare class AudioWorkletProcessor { readonly port: MessagePort }
-declare function registerProcessor(name: string, processor: typeof StudioProcessor | typeof StudioBus | typeof ProcessingBus): void;
-type Route = { type: 'instrumentOutput'; channel: number; slot: number }
+declare function registerProcessor(name: string, processor: typeof ProbeBus | typeof StudioProcessor | typeof StudioBus | typeof ProcessingBus): void;
+type Route = ProbeRequest | { type: 'instrumentOutput'; channel: number; slot: number }
   | { type: 'mechanics'; slot: number; settings?: MixEffects }
   | { type: 'attackShape'; id: number; shape: AttackShape; time?: number }
   | { type: 'flush'; port: MessagePort }
@@ -27,6 +28,7 @@ class StudioCore extends BasicSynthesizerCore {
   private active = new Set<number>();
   private targets: Float32Array[][] = [];
   private discard = [new Float32Array(128), new Float32Array(128)];
+  private trace?: SynthTrace;
   private stopped = false;
   private mechanics = new Map<number, Mechanics>();
   private strings = new BassModel(sampleRate);
@@ -73,12 +75,13 @@ class StudioCore extends BasicSynthesizerCore {
           } else if (stroke.struck) {
             if (activeStroke(stroke) && !stroke.sampleOnly)
               (this.struck ??= new StruckModel(sampleRate)).press(channel,key,velocity,stroke,shape?.touch);
-          } else this.strings.press(channel, key, velocity, stroke, shape?.touch);
+          } else this.strings.press(channel, key, velocity, stroke, shape?.touch, this.trace?.data);
         }
         if (activeStroke(stroke)) {
           // Modelled attacks supply their own contact, including hybrid notes.
           if (replacesSample(stroke)) return;
         } else if (slot && !shape?.companion) this.mechanics.get(slot)?.press(id, velocity, shape?.touch?.seed ?? 0);
+        if(this.trace) this.trace.data.sampleAttacks++;
         on(channel, key, velocity);
       } finally { shape = undefined; }
     };
@@ -97,6 +100,10 @@ class StudioCore extends BasicSynthesizerCore {
     void this.synthesizer.ready.then(() => {
       this.installTouch();
       port.onmessage = ({ data }: MessageEvent<BasicSynthesizerMessage | Route>) => {
+        if (data.type === 'inspect') {
+          this.trace=new SynthTrace(data);
+          return;
+        }
         if (data.type === 'flush') {
           data.port.postMessage(true);
           data.port.close();
@@ -161,6 +168,7 @@ class StudioCore extends BasicSynthesizerCore {
         ? Math.min(frames - start, Math.max(1, Math.ceil((this.boundaries[0] - now) * sampleRate)))
         : frames - start;
       this.synthesizer.process(left, right, start, count, this.slots.size ? this.targets : undefined);
+      this.trace?.soundfont(outputs[0],currentFrame,start,count);
       // The bank output already includes the dry signals. Remove each routed
       // stem exactly once, leaving the shared synth effect returns intact.
       for (const slot of this.active) {
@@ -171,13 +179,19 @@ class StudioCore extends BasicSynthesizerCore {
         }
         this.mechanics.get(slot)?.process(stem[0], stem[1], start, count);
       }
+      this.trace?.sum(outputs,this.active,currentFrame,start,count,false);
       if(this.continuous?.size) this.continuous.render(this.synthesizer.midiChannels,
         this.synthesizer.systemParameters.gain, this.slots, outputs, start, count);
       if (this.struck?.size) this.struck.render(this.synthesizer.midiChannels,
         this.synthesizer.systemParameters.gain, this.slots, outputs, start, count);
       if (this.strings.size) this.strings.render(this.synthesizer.midiChannels,
-        this.synthesizer.systemParameters.gain, this.slots, outputs, start, count);
+        this.synthesizer.systemParameters.gain, this.slots, outputs, start, count, this.trace?.data, currentFrame);
+      this.trace?.sum(outputs,this.active,currentFrame,start,count,true);
       start += count;
+    }
+    if(this.trace && currentFrame+frames>=this.trace.request.end){
+      finishProbe(this.trace.request,this.trace.data);
+      this.trace=undefined;
     }
     this.finishBlock();
     return true;
@@ -226,6 +240,7 @@ import { StereoProcessor } from './processing';
 import type { ProcessingMessage } from './processing-stage';
 
 class ProcessingBus extends AudioWorkletProcessor {
+  private probe?:{request:ProbeRequest;data:DynamicsProbe};
   private processor = new StereoProcessor(sampleRate);
   private tick = 0;
   private resetAt = Infinity;
@@ -233,8 +248,9 @@ class ProcessingBus extends AudioWorkletProcessor {
   private silence = new Float32Array(128);
   constructor() {
     super();
-    this.port.onmessage = ({ data }: MessageEvent<ProcessingMessage>) => {
+    this.port.onmessage = ({ data }: MessageEvent<ProcessingMessage | ProbeRequest>) => {
       switch (data.type) {
+        case 'inspect': this.probe={request:data,data:{eq:pair(data.end),compressor:pair(data.end)}}; break;
         case 'close': this.closed = true; break;
         case 'settings': this.processor.set(data.value); break;
         case 'monitor': this.processor.monitoring = data.value; break;
@@ -253,7 +269,11 @@ class ProcessingBus extends AudioWorkletProcessor {
       this.tick = 0;
     }
     const a = inputs[0][0] ?? this.silence, dry = inputs[1][0] ?? this.silence;
-    this.processor.process(a, inputs[0][1] ?? a, l, r, dry, inputs[1][1] ?? dry);
+    this.processor.process(a, inputs[0][1] ?? a, l, r, dry, inputs[1][1] ?? dry, this.probe?.data, currentFrame);
+    if(this.probe && currentFrame+l.length>=this.probe.request.end){
+      finishProbe(this.probe.request,this.probe.data);
+      this.probe=undefined;
+    }
     if (this.processor.monitoring && (this.tick += l.length) >= sampleRate / 10) {
       this.tick = 0;
       this.port.postMessage(this.processor.meters());
@@ -262,3 +282,31 @@ class ProcessingBus extends AudioWorkletProcessor {
   }
 }
 registerProcessor('schreger-processing', ProcessingBus);
+
+// A silent, parallel observer. Creating it leaves the original stereo
+// destination, channel layout, processing and gains exactly as they were.
+class ProbeBus extends AudioWorkletProcessor {
+  private stages:Pair[];
+  private end:number;
+  constructor(options:{processorOptions:{end:number;count:number}}) {
+    super();
+    this.end=options.processorOptions.end;
+    this.stages=Array.from({length:options.processorOptions.count},()=>pair(this.end));
+  }
+  process(inputs:Pair[], outputs:Pair[]) {
+    if(currentFrame>=this.end)return false;
+    for(let i=0;i<inputs.length;i++){
+      const channel=inputs[i];
+      if(!channel.length) continue;
+      const remaining=this.end-currentFrame;
+      for(let ch=0;ch<2;ch++){
+        const samples=channel[ch]??channel[0];
+        this.stages[i][ch].set(remaining<samples.length?samples.subarray(0,remaining):samples,currentFrame);
+      }
+    }
+    if(currentFrame+outputs[0][0].length<this.end)return true;
+    finishProbe({type:'inspect',end:this.end,port:this.port},this.stages);
+    return false;
+  }
+}
+registerProcessor('schreger-inspection', ProbeBus);

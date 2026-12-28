@@ -111,3 +111,61 @@ test('isolated SoundFont reference removes simulated strikes and preserves writt
   assert.equal(model.notes[0].actions.mute,'dead');
   assert.equal(t.notes[0].articulation,'slap');
 });
+test('model-only selected Pop keeps its written string, variation and preview while excluding every sampled course',()=>{
+  const {auditionInfo,auditionSource,previewVibration}=load('audio/reference');
+  const {buildPlan}=load('audio/plan');
+  const score=createProject(),t=makeTrack(gm(36,'Slap Bass 1'));
+  t.modelling={override:'bass'};
+  const p=frettedPreset('bass');
+  p.companion={...p.companion,enabled:true,alternate:{name:'Second voice',bankMSB:0,bankLSB:0,program:34}};
+  t.articulation={...DEFAULT_ARTICULATION,blend:100,variation:17,physical:p};
+  t.notes=[{...makeNote(43,PPQ*3,430,98),actions:{strike:'pop',mute:'none',transition:'normal',bend:2},
+    fingering:{string:0},articulation:'pop'}];
+  score.tracks=[t];
+  const snapshot=JSON.stringify(score);
+  const q={mode:'notes',selection:[t.notes[0].id],seconds:.224,start:0,path:'model'};
+  const base=auditionSource(t,'model');
+  const c=previewVibration(applyColour(base,{harmonics:100,decay:0,pickup:10,hardness:85}),true);
+  const b=auditionProject(score,t,q),preview=auditionProject(score,c,q);
+  for(const session of [b,preview]){
+    const info=auditionInfo(session),plan=buildPlan(session);
+    assert.deepEqual([info.key,info.velocity,info.open,info.fret,info.technique,info.blend],[43,98,43,0,'Pop',100]);
+    assert.ok(!info.sampledPartner&&!plan.events.some(e=>e.companion));
+    assert.equal(plan.events.find(e=>e.on).stroke.settings.variation,17);
+  }
+  assert.ok(auditionInfo(auditionProject(score,t,{...q,path:'current'})).sampledPartner);
+  assert.equal(auditionInfo(auditionProject(score,t,{...q,path:'sample'})).blend,0);
+  assert.equal(auditionInfo(preview).vibration,'Evolving harmonics');
+  assert.equal(auditionInfo(b).vibration,'Classic harmonics');
+  assert.equal(preview.tracks[0].articulation.physical.material.harmonics,100);
+  assert.equal(JSON.stringify(score),snapshot);
+});
+test('C preview does not enable a disabled instrument model and preserves master bypass by default',()=>{
+  const {auditionInfo,auditionSource}=load('audio/reference');
+  const score=createProject(),t=makeTrack(gm(36,'Slap Bass 1'));
+  score.mixEffects={model:'amp',drive:21,blend:57,body:0};score.masterVolume=81;
+  const q={mode:'pitch',key:43,velocity:98,seconds:.224,path:'model'};
+  const b=auditionProject(score,t,q),c=auditionProject(score,t,{...q,master:true});
+  assert.equal(auditionInfo(b).blend,100);
+  assert.equal(b.masterVolume,65);assert.ok(!b.mixEffects);
+  assert.equal(c.masterVolume,81);assert.match(auditionInfo(c).stages,/master amp/);
+  assert.notEqual(colour(auditionSource(t,'model')).id,colour(t).id);
+  assert.equal(t.articulation,undefined);
+});
+test('an isolated onset contributes to whole-clip power and a short last bin cannot imply a decay',()=>{
+  const rate=48000;
+  const hit=analyse(clip(t=>t<.003?.85*sine(3900,t):.04*sine(100,t),rate,.224));
+  assert.ok(hit.frames[0].high>-2);
+  assert.equal(hit.attack,0); assert.equal(hit.blockMs,5);
+  const steady=analyse(clip(t=>.2*sine(400,t),rate,.2001));
+  assert.equal(steady.decay,null);
+});
+test('a change in pickup position alone keeps a named material intact',()=>{
+  const t=makeTrack(gm(36,'Slap Bass 1'));
+  t.articulation={...DEFAULT_ARTICULATION,physical:frettedPreset('bass')};
+  const patch=Object.fromEntries(colour(t).fields.map(f=>[f.id,f.value]));
+  const v=applyColour(t,{...patch,pickup:14});
+  assert.equal(v.articulation.physical.strings.pickup,14);
+  assert.equal(v.articulation.physical.material,t.articulation.physical.material);
+  assert.equal(v.articulation.physical.material.preset,'plated');
+});

@@ -70,6 +70,7 @@ const assert = require('node:assert/strict');
     assert.equal(await field('Q').inputValue(), '2.34');
     console.log('EQ drag, keyboard adjustment, band bypass, undo/redo and independent reset passed');
 
+    await click('Advanced');
     await click('Master');
     await click('Master EQ');
     assert.ok(!(await check('Enable EQ').isChecked()));
@@ -102,6 +103,7 @@ const assert = require('node:assert/strict');
       await hasPeak();
       await click('B · Matched dry');
       assert.equal(await control('button', 'B · Matched dry').getAttribute('aria-pressed'), 'true');
+      await click('Advanced');
       await click('Master');
       assert.equal(await control('button', 'A · Processed').getAttribute('aria-pressed'), 'true');
       await click('Limiter');
@@ -115,6 +117,7 @@ const assert = require('node:assert/strict');
     for (const [width, height] of [[1366,900], [880,700], [670,375], [375,812], [320,700]]) {
       await page.setViewportSize({width,height});
       for (const name of ['Master', 'Limiter', 'Dynamics', 'EQ']) {
+        if (name === 'Master' && !await control('button', name).isVisible()) await click('Advanced');
         await click(name);
         const overflow = await board.locator('.board-scroll, .board-tabs, .board-tabs button, .parameters').evaluateAll(elements =>
           elements.filter(e => e.scrollWidth > e.clientWidth+1).map(e => e.tagName + '.' + e.className + ' by ' + (e.scrollWidth-e.clientWidth)));

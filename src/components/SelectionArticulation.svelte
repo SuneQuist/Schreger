@@ -247,7 +247,7 @@
           {/if}
           {@render amount('tremolo','Tremolo (%)','Pulses the loudness of this note.')}
           {#if stringsOnly || family==='bowed'}
-            {@render amount('harmonic','Harmonic (%)','Light contact favours the octave over the low note.')}
+            {@render amount('harmonic','Harmonic touch (%)','Light contact favours the octave over the low note.')}
           {/if}
           {#if family==='brass'||family==='reed'||family==='voice'}
             {@render amount('growl','Growl (%)','Adds a rough flutter to the sustained tone.')}

@@ -35,7 +35,7 @@ const aliases: Partial<Record<string, string>> = {
   'Fret buzz': 'rattle',
   'Playing position': 'pluck neck bridge',
   'Friction': 'slide noise',
-  'Harmonics': 'overtones',
+  'Upper harmonics': 'overtones',
   'Gauge': 'thickness',
   'Sympathy': 'sympathetic resonance',
   'Winding': 'roundwound flatwound half-round plain',
@@ -97,7 +97,7 @@ export function modelSettings(family: Family): Setting[] {
     add('strings', ['Physical model', 'Quality', `Load ${name} model`]);
     if (family === 'bass') add('strings', ['Eight-string bass']);
     add('material', [
-      'Material', 'Simulation blend', 'Material damping', 'Harmonics', 'Harmonic decay', 'Stiffness',
+      'Material', 'Simulation blend', 'Material damping', 'Upper harmonics', 'Harmonic decay', 'Stiffness',
       'Density', 'Roughness', 'Impact hardness', 'Inharmonicity', 'Resonance'
     ]);
 

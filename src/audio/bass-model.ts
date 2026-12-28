@@ -1,10 +1,12 @@
 import { companionVelocity } from '../core/physical';
 import { StringBridge, StringCircuit } from './string-circuit';
 import { StringHand } from './string-hand';
+import { StringProbe, type BassProbe, type StringExcitation } from './string-probe';
 import { FretContact } from './fret-contact';
 import { physicalResponse } from './physical-response';
 import { activeStroke, replacesSample, type Stroke } from './articulation';
 import type { Touch } from './feel';
+export type { BassProbe, StringExcitation } from './string-probe';
 
 // Modal approximation of a stiff, damped string. Each pair is displacement
 // and quadrature velocity. Moving the fret changes the rotation rate of the
@@ -13,6 +15,16 @@ const MODES = 18;
 const TAU = 2 * Math.PI;
 const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
+
+// A fixed count of harmonics gives the lowest strings very little bandwidth.
+// Allocate contiguous modes for a nominal bandwidth, with a CPU ceiling for
+// low notes and a floor for treble. Actual frequencies include dispersion and
+// are culled again in tune() for pitch changes at the current sample rate.
+function evolvingModes(quality: 'eco' | 'standard' | 'high', fundamental: number) {
+  if (quality === 'eco') return 16;
+  return quality === 'high' ? clamp(Math.ceil(7000 / fundamental), 52, 112)
+    : clamp(Math.ceil(3500 / fundamental), 36, 80);
+}
 
 // Pitched energy, brightness, extra loss per second, contact, collision,
 // excitation rise (ms), centre of contact spectrum (Hz).
@@ -39,6 +51,7 @@ export interface StringChannel {
 }
 
 class Resonator {
+  private observer?: StringProbe;
   private playerVibrato: number;
   private hand?: StringHand;
   private circuit?: StringCircuit;
@@ -109,7 +122,7 @@ class Resonator {
   readonly id: number;
   readonly stringId: string;
   constructor(private rate: number, public channel: number, public key: number,
-    velocity: number, stroke: Stroke, touch?: Touch, old?: Resonator, readonly course = 0) {
+    velocity: number, stroke: Stroke, touch?: Touch, old?: Resonator, readonly course = 0, probe?: BassProbe) {
     this.id = channel * 128 + key;
     this.stringId = stroke.stringId;
     const { kind, settings: s, from } = stroke;
@@ -122,7 +135,8 @@ class Resonator {
     if (e) this.hand=new StringHand(e,stroke.mute,rate,touch?.release ?? 0);
     if (circuit && s.physical)
       this.circuit=new StringCircuit(circuit,rate,s.physical.strings.pickup,stroke.open,Math.min(24,stroke.fret));
-    this.modes = v ? s.physical?.quality==='eco'?16:s.physical?.quality==='high'?52:36 : physical?.modes ?? MODES;
+    this.modes = v && physical && s.physical
+      ? evolvingModes(s.physical.quality, hz(key + physical.interval)) : physical?.modes ?? MODES;
     this.harmonics = new Float64Array(this.modes);
     this.contactModel=!!frets;
     if (frets || v || circuit) this.pickup = new Float64Array(this.modes);
@@ -218,6 +232,13 @@ class Resonator {
     const attackMs = rise * (physical?.rise ?? 1) * contactTime + (b ? 65 * (b.attack / 100) ** 2 : 0);
     this.rise = 1 - Math.exp(-1000 / (rate * attackMs * (1 + (touch?.attack ?? 0) / 100)));
     const residual = (stroke.fromVelocity ?? velocity) / 127 * Math.exp(-damping * (stroke.fromAge ?? 0));
+    // The string moves toward the frets on the positive axis. Lift a popped
+    // string away from them and let it go from rest. Finger and pick release
+    // with some initial motion, while a thumb slap is a velocity impulse.
+    // Rotate only the new excitation, conserving its modal energy. A connected
+    // string keeps its previous phase and can still be hit while vibrating.
+    const liftAxis = !v ? 0 : gesture === 'pop' ? -1 : gesture === 'finger' ? -.8 : gesture === 'pick' ? -.4 : 0;
+    const speedAxis = Math.sqrt(1 - liftAxis * liftAxis);
     // The original model reserves three sparse upper modes. In the
     // extended bank the contiguous harmonics keep their phase and respond
     // to the same contact force throughout impact, sustain and release.
@@ -274,8 +295,8 @@ class Resonator {
       // quality or the extended bank changed between successive notes.
       const k=old && (old.harmonics[i]===n ? i : old.harmonics.indexOf(n));
       const carry=old && k!==undefined && k>=0;
-      this.y[i] = attack + energy * (carry ? old.y[k] : .041 * residual * shape / n);
-      this.x[i] = carry ? energy * old.x[k] : 0;
+      this.y[i] = attack * speedAxis + energy * (carry ? old.y[k] : .041 * residual * shape / n);
+      this.x[i] = attack * liftAxis + (carry ? energy * old.x[k] : 0);
     }
     if ((frets || v || circuit) && physical && s.physical) {
       // Limit total modal energy, including that retained through unusually
@@ -331,6 +352,19 @@ class Resonator {
       this.envelope = retain * old.envelope;
       this.filter = old.filter * old.release * retain;
     }
+    if (probe) {
+      // Bound the detailed records on long passages. The signal taps keep
+      // operating for all notes, including companion strings.
+      let report: StringExcitation | undefined;
+      if (probe.excitation.length < 128) {
+        report = { key, open: stroke.open, fret: stroke.fret, course, velocity, gesture, position,
+          riseMs: attackMs * (1 + (touch?.attack ?? 0) / 100), displacement: 0, speed: 0,
+          modes: this.modes, highestHz: 0, impacts: 0, partials: [],
+          evolving: !!v, frets: !!this.contact, spatial: !!this.pickup, electronics: !!this.circuit };
+        probe.excitation.push(report);
+      }
+      this.observer = new StringProbe(this.x, this.y, report);
+    }
   }
   get coupled() { return !!this.pickup; }
   couple(clock:number) {
@@ -379,15 +413,20 @@ class Resonator {
     let audible = this.modes;
     for (let n = 0; n <= this.modes; n++) {
       const w = TAU * freq * this.ratios[n] / this.rate;
+      if (w >= .94 * Math.PI) {
+        // Silence the rotation too, so state transferred by a finger lift
+        // between two control ticks cannot restart an out-of-band mode.
+        this.x[n] = this.y[n] = 0;
+        this.re[n] = this.im[n] = 0;
+        audible = Math.min(audible,n);
+        continue;
+      }
       const r = this.decay[n];
       this.re[n] = Math.cos(w) * r;
       this.im[n] = Math.sin(w) * r;
-      if (w >= .94 * Math.PI) {
-        this.x[n] = this.y[n] = 0;
-        audible = Math.min(audible,n);
-      }
     }
     this.contact?.tune(TAU * freq / this.rate, audible);
+    this.observer?.tune(freq, audible, this.rate, this.harmonics, this.ratios, this.decay, this.pickup);
     if (this.bridge) {
       const limit=this.rate*.32/bridgeInterval(this.rate);
       this.bridgeModes=0;
@@ -395,7 +434,8 @@ class Resonator {
       this.sympathetic=!!audible && freq*this.ratios[this.modes]<limit;
     }
   }
-  render(ch: StringChannel, master: number, [left, right]: Float32Array[], start: number, count: number) {
+  render(ch: StringChannel, master: number, [left, right]: Float32Array[], start: number, count: number,
+    probe?: BassProbe, offset = 0) {
     const cc = ch.midiControllers, param = ch.midiParameters, system = ch.systemParameters;
     const bend = (param.pitchWheel - 8192) * param.pitchWheelRange / 8192;
     const target = this.fundamental * 2 ** ((bend + system.fineTune / 100) / 12);
@@ -460,12 +500,17 @@ class Resonator {
       this.scrape *= this.scrapeDecay;
       this.envelope += this.rise * (1 - this.envelope);
       this.release *= this.releaseRate;
+      if (probe) this.observer?.sample(probe, offset+i, re, im, x, wave, this.release, l, r, this.contact?.impacts ?? 0);
       this.filter += tone * (sound - this.filter);
       let value = this.filter * this.envelope * this.release;
       if (this.hand) value*=this.hand.modulation;
       if (this.residualWeight > .00001) {
         value += (this.prior - value) * this.residualWeight;
         this.residualWeight *= this.residualStep;
+      }
+      if (probe?.circuitIn) {
+        probe.circuitIn[0][offset+i] += l * value;
+        probe.circuitIn[1][offset+i] += r * value;
       }
       if (this.circuit) value=this.circuit.process(value);
       // Pickups compress very large excursions. Keep the low-level region
@@ -500,7 +545,7 @@ export class BassModel {
   private clock=0;
   constructor(private rate: number) {}
   get size() { return this.voices.length; }
-  press(channel: number, key: number, velocity: number, stroke: Stroke, touch?: Touch) {
+  press(channel: number, key: number, velocity: number, stroke: Stroke, touch?: Touch, probe?: BassProbe) {
     if (stroke.struck || stroke.sustained || stroke.sampleOnly || !stroke.settings.enabled || !stroke.settings.blend || !velocity) return;
     if (!this.voices.length) this.clock=0;
     const physical = stroke.settings.physical;
@@ -528,7 +573,7 @@ export class BassModel {
     if (!activeStroke(stroke)) return;
     for (let course = 0; course <= count; course++) {
       if (this.voices.length >= 96) this.voices.shift();
-      const string=new Resonator(this.rate, channel, key, velocity, stroke, touch, previous[course], course);
+      const string=new Resonator(this.rate, channel, key, velocity, stroke, touch, previous[course], course, probe);
       string.bridge=bridge;
       this.voices.push(string);
     }
@@ -541,7 +586,7 @@ export class BassModel {
       if (this.voices[i].channel === channel) this.voices.splice(i, 1);
   }
   render(channels: readonly StringChannel[], master: number, slots: Map<number, number>,
-    outputs: Float32Array[][], start: number, frames: number) {
+    outputs: Float32Array[][], start: number, frames: number, probe?: BassProbe, offset = 0) {
     const period=bridgeInterval(this.rate);
     let coupled=false;
     for (let i=0;i<this.voices.length;i++) if (this.voices[i].bridge) { coupled=true; break; }
@@ -549,7 +594,7 @@ export class BassModel {
       const length=coupled ? Math.min(frames,period-this.clock%period) : frames;
       for (let i=this.voices.length-1; i>=0; i--) {
         const voice=this.voices[i], channel=channels[voice.channel];
-        if (!channel || !voice.render(channel,master,outputs[slots.get(voice.channel) ?? 0],start,length))
+        if (!channel || !voice.render(channel,master,outputs[slots.get(voice.channel) ?? 0],start,length,probe,offset))
           this.voices.splice(i,1);
         else if (voice.bridge && (this.clock+length)%period===0) voice.couple(this.clock+length);
       }

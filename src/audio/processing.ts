@@ -1,3 +1,4 @@
+import type { DynamicsProbe } from './probe';
 import { coefficients, defaultProcessing, eqCompensation, type EqBand, type ProcessingSettings,
   type MeterReading } from '../core/processing';
 import { Compressor, Limiter } from './dynamics';
@@ -141,7 +142,7 @@ export class StereoProcessor {
   // The optional dry pair can be tapped ahead of other instrument processing.
   // A/B is local monitoring. Both paths share the final limiter.
   process(left: Float32Array, right: Float32Array, outL: Float32Array, outR: Float32Array,
-    dryL?: Float32Array, dryR?: Float32Array) {
+    dryL?: Float32Array, dryR?: Float32Array, probe?:DynamicsProbe, frame=0) {
     this.initial = false;
     const bands = this.bands;
     const dryTarget = this.dry ? 1 : 0;
@@ -162,9 +163,11 @@ export class StereoProcessor {
       this.gain += (this.target - this.gain) * this.smooth;
       l *= this.gain; r *= this.gain;
       if (this.observe) this.compressorInput = Math.max(this.compressorInput, Math.abs(l), Math.abs(r));
+      if(probe){probe.eq[0][frame+i]=l;probe.eq[1][frame+i]=r;}
       const gain = this.compressor.gain(l, r);
       l *= gain; r *= gain;
       if (this.observe) this.compressorOutput = Math.max(this.compressorOutput, Math.abs(l), Math.abs(r));
+      if(probe){probe.compressor[0][frame+i]=l;probe.compressor[1][frame+i]=r;}
       this.dryEnergy += (this.dryWeight.power(rawL, rawR) - this.dryEnergy) * this.energyStep;
       this.wetEnergy += (this.wetWeight.power(l, r) - this.wetEnergy) * this.energyStep;
       this.match += (this.dryMatch - this.match) * this.matchStep;

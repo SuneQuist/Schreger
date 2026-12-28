@@ -33,6 +33,7 @@ function signal(){
     const file=scope.locator('input[type=file]');
     const openReference=async()=>{
       await page.locator('.instrument-soundboard:visible, button:visible:text-is("Soundboard")').first().click();
+      await click('Advanced');
       await click('Reference');
     };
     const enterEditor=async()=>{

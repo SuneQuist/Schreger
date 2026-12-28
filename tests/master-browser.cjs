@@ -31,6 +31,7 @@ const assert = require('node:assert/strict');
     assert.equal(await slider('Body').inputValue(), '0');
     await button('Redo').click();
     assert.equal(await slider('Body').inputValue(), '100');
+    await button('Advanced').click();
     await button('Master').click();
     assert.equal(await button('Clean').getAttribute('aria-pressed'), 'true');
     assert.equal(await slider('Body').inputValue(), '0');
@@ -43,6 +44,7 @@ const assert = require('node:assert/strict');
     await alternate.selectOption({ index: 1 });
     await board.getByRole('combobox', { name: 'Switching', exact: true }).selectOption('velocity');
     await board.getByRole('slider', { name: /Alternate from velocity/ }).press('End');
+    await button('Advanced').click();
     await button('Master').click();
     assert.equal(await slider('Master').inputValue(), '200');
     await button('Tape').click();
@@ -60,9 +62,11 @@ const assert = require('node:assert/strict');
     console.log('Live output', await board.locator('.analyzer-readouts').innerText());
     await page.setViewportSize({ width: 375, height: 812 });
     for (const name of ['Effects', 'Master', 'Shaping', 'Sound', 'Automation']) {
+      if (name === 'Master') await button('Advanced').click();
       await button(name).click();
       assert.equal(await board.locator('.board-scroll').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true, name);
     }
+    await button('Advanced').click();
     await button('Master').click();
     await button('Reset effects').click();
     assert.equal(await button('Clean').getAttribute('aria-pressed'), 'true');

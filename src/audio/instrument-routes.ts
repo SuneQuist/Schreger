@@ -20,6 +20,12 @@ export class InstrumentRoutes {
   private comparing = new Set<string>();
   constructor(private node: AudioWorkletNode, private destination: AudioNode, private monitor = false) {}
 
+  inspectionNodes(id:string){
+    const insert=this.inserts.get(id);
+    return { synth:this.node, insert:insert && { ...insert.effects.inspectionNodes,
+      input:insert.effects.input, output:insert.returnNode } };
+  }
+
   reading(id: string) { return this.inserts.get(id)?.effects.stage.reading; }
 
   compare(id: string, dry: boolean) {

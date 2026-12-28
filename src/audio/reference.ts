@@ -1,9 +1,16 @@
+import { spectrumFrames } from './spectrum';
+import { defaultVibration } from '../core/physical';
+import { ARTICULATIONS, DEFAULT_ARTICULATION } from '../core/articulation';
+import { activeStroke, replacesSample } from './articulation';
+import { attackVelocity, buildPlan } from './plan';
+import { usesSpace } from '../core/space';
+import { hasStudioFX, type MixEffects } from '../core/mix';
 import { sliceAutomation,hasAutomation } from '../core/automation';
 import { notesForWindow } from '../core/arrangement-render';
-import { velocityProject,type TestSource } from './velocity-test';
-import { isSustained, withSustained } from '../core/sustained';
-import { familyOf, activeImpact, withImpact } from '../core/modelling';
-import { impactControls } from '../core/struck';
+import type { TestSource } from './velocity-test';
+import { defaultSustained, isSustained, withSustained } from '../core/sustained';
+import { isStruck, familyOf, frettedPreset, activeImpact, withImpact } from '../core/modelling';
+import { defaultStruck, impactControls } from '../core/struck';
 import { TempoMap } from '../core/tempo';
 import { clamp, PPQ, type Project, type Track } from '../core/project';
 import { isFretted } from '../core/families';
@@ -70,44 +77,18 @@ function period(samples:Float32Array,rate:number) {
   return {f:0,clarity:0};
 }
 
-// Short-time FFT. Average powers for L and R, so wide and anti-phase sources survive.
-function frameMeter(size:number) {
-  const re=new Float64Array(size),im=new Float64Array(size);
-  const cos=new Float64Array(size/2),sin=new Float64Array(size/2),idx=new Uint32Array(size);
-  for(let i=0;i<size;i++){
-    idx[i]=(idx[i>>1]>>1)|((i&1)*(size>>1));
-    if(i<size/2){ cos[i]=Math.cos(-2*Math.PI*i/size); sin[i]=Math.sin(-2*Math.PI*i/size); }
-  }
-  return (left:Float32Array,right:Float32Array)=>{
-    const power=new Float64Array(size/2);
-    for(const samples of [left,right]){
-      re.fill(0); im.fill(0);
-      for(let i=0;i<samples.length;i++) re[idx[i]]=samples[i]*(.5-.5*Math.cos(2*Math.PI*i/samples.length));
-      for(let width=2;width<=size;width*=2){
-        const half=width/2;
-        for(let base=0;base<size;base+=width) for(let j=0;j<half;j++){
-          const a=base+j,b=a+half,w=j*size/width;
-          const x=re[b]*cos[w]-im[b]*sin[w], y=im[b]*cos[w]+re[b]*sin[w];
-          re[b]=re[a]-x; im[b]=im[a]-y;
-          re[a]+=x; im[a]+=y;
-        }
-      }
-      for(let i=1;i<power.length;i++) power[i]+=re[i]*re[i]+im[i]*im[i];
-    }
-    return power;
-  };
-}
-
 function bands(power:Float64Array,step:number,hz:number) {
   const spectrum=new Float64Array(columns), harmonics=new Float64Array(partials);
   let total=0, centroid=0,high=0,stray=0;
   for(let i=1;i<power.length;i++){
-    const f=i*step,p=power[i];
-    if(f<20 || f>20000) continue;
-    const bin=Math.min(columns-1,Math.floor(columns*Math.log10(f/20)/3));
+    const f=i*step;
+    const span=(lo:number)=>Math.max(0,Math.min(i+.5,20000/step)-Math.max(i-.5,lo/step));
+    const p=power[i]*span(20);
+    if(!p) continue;
+    const bin=clamp(Math.floor(columns*Math.log10(f/20)/3),0,columns-1);
     spectrum[bin]+=p;
     total+=p; centroid+=p*f;
-    if(f>=1000) high+=p;
+    high+=power[i]*span(1000);
     if(!hz) continue;
     const k=Math.round(f/hz);
     const tolerance=Math.min(.41*hz,Math.max(3*step,13,.013*f));
@@ -124,14 +105,14 @@ export function analyse(clip:Clip){
   const {left,right,rate}=clip,n=left.length;
   if(!Number.isFinite(rate)||rate<8000||rate>192000||right.length!==n||n<.04*rate||n>rate*12+1)
     throw Error('Choose a window between 40 ms and 12 seconds.');
-  const chunk=Math.round(rate*chunkSeconds),envelope=new Float64Array(Math.ceil(n/chunk));
+  const chunk=Math.round(rate*chunkSeconds),envelope=new Float64Array(Math.floor(n/chunk));
   let peak=0,total=0,side=0;
   for(let i=0;i<n;i++){
     const a=left[i],b=right[i],energy=(a*a+b*b)*.5;
     peak=Math.max(peak,Math.abs(a),Math.abs(b));
     total+=energy;
     side+=((a-b)*.5)**2;
-    envelope[Math.floor(i/chunk)]+=energy;
+    if(i<envelope.length*chunk) envelope[Math.floor(i/chunk)]+=energy;
   }
   if(!Number.isFinite(total)||!(peak>1e-6)) throw Error('This window is silent or invalid. Choose an audible passage.');
   const rms=Math.sqrt(total/n);
@@ -142,12 +123,10 @@ export function analyse(clip:Clip){
   // Overlap short windows, then bound the work on a long phrase. Include
   // the loudest frame even when sparse events lie between sampled windows.
   const length=Math.min(Math.round(rate*.120),n);
-  const size=2**Math.ceil(Math.log2(length*2));
-  const measure=frameMeter(size);
   const starts=new Set<number>([clamp(index*chunk-Math.round(length*.22),0,n-length)]);
   const windows=Math.min(18,Math.ceil((n-length)/(.45*length)));
   for(let k=0;k<=windows;k++) starts.add(Math.round((n-length)*k/(windows||1)));
-  const powers=phases.map(()=>new Float64Array(size/2));
+
   const pitches:{f:number; clarity:number;energy:number}[]=[];
   let sum=0;
   for(const s of starts){
@@ -158,24 +137,27 @@ export function analyse(clip:Clip){
     if(energy<top*.02) continue;
     const peakPitch=period(a>=b?l:r,rate);
     pitches.push({...peakPitch,energy}); sum+=energy;
-    const p=measure(l,r);
-    const part=s<=onset*chunk+length*.4 ? 1 : s+length*.5<.7*n?2:3;
-    for(let i=0;i<p.length;i++){
-      powers[0][i]+=p[i];
-      powers[part][i]+=p[i];
-    }
   }
+  // Estimate periods on a bounded sample of frames. Measure spectral power
+  // on every frame, with full coverage of the first attack and clip edges.
+  const parts:Float64Array[]=[];
+  const {step,power}=spectrumFrames(left,right,rate,(p,centreMs)=>{
+    const centre=centreMs*rate/1000;
+    const part=centre<=onset*chunk+length*.6 ? 1 : centre<.7*n?2:3;
+    const target=parts[part]??=new Float64Array(p.length);
+    for(let i=1;i<p.length;i++) target[i]+=p[i];
+  });
   // Weighted median and agreement downweight noise bursts, chord mixtures and changing notes.
   const valid=pitches.filter(x=>x.f>0).sort((a,b)=>a.f-b.f);
   let weight=valid.reduce((sum,p)=>sum+p.energy,0)/2;
   const hz=valid.find(p=>(weight-=p.energy)<=0)?.f||0;
   const periodic=valid.reduce((sum,p)=>sum+(Math.abs(p.f/hz-1)<.037?p.clarity*p.energy:0),0)/(sum||1);
-  const frames=powers.map(p=>bands(p,rate/size,hz));
+  const frames=phases.map((_,i)=>bands(i===0?power:parts[i]??new Float64Array(power.length),step,hz));
   // Two unrelated notes often imply a shared period with no actual fundamental.
   const evidence=clamp((frames[0].harmonics[0]+34)/18,0,1);
   const confidence=clamp(periodic*evidence*(1-.8*frames[0].offGrid)*Math.min(1,hz*length/rate/4),0,1);
   return {clip,rms,peak,level:db(rms),crest:db(peak/rms),width:100*Math.sqrt(side/total),hz,confidence,frames,
-    attack:1000*(rise-onset)*chunk/rate,decay:fall<0?null:1000*(fall-index)*chunk/rate,wave:waveform(clip)};
+    blockMs:1000*chunk/rate,attack:top>0?1000*(rise-onset)*chunk/rate:0,decay:!top||fall<0?null:1000*(fall-index)*chunk/rate,wave:waveform(clip)};
 }
 
 // The common target must leave headroom for the largest transient in every audition.
@@ -183,7 +165,63 @@ export function matchTarget(rows:Reading[]){
   return Math.min(.09,...rows.map(r=>.88*r.rms/r.peak));
 }
 
-export type Excerpt = {path?:TestSource;mode:'pitch'|'notes'|'passage'; key:number;velocity:number;selection:readonly string[]; start:number;seconds:number; room:boolean};
+export type Excerpt = {path?:TestSource; master?:boolean;mode:'pitch'|'notes'|'passage'; key:number;velocity:number;selection:readonly string[]; start:number;seconds:number; room:boolean};
+
+// Keep written gestures, controllers, expression and the track's fixed-seed
+// variation. The test-source projection only changes which voices may sound.
+export function auditionSource(track:Track,path:TestSource='current'):Track {
+  if(path==='current')return track;
+  const family=familyOf(track);
+  if(!isFretted(family)&&!isStruck(family)&&!isSustained(family))throw Error('Choose an instrument model first.');
+  if(path==='sample')return {...track,articulation:undefined,modelling:{override:family}};
+  if(isFretted(family)){
+    const a=track.articulation??DEFAULT_ARTICULATION;
+    const p=a.physical??frettedPreset(family);
+    // An explicit alternate partner is a sample even at a 100% main blend.
+    return {...track,modelling:{override:family},articulation:{...a,enabled:true,blend:100,
+      physical:{...p,enabled:true,companion:{...p.companion,alternate:undefined}}}};
+  }
+  if(isSustained(family))return withSustained(track,{...(track.modelling?.sustained?.[family]??defaultSustained(family)),enabled:true,blend:100});
+  if(isStruck(family))return withImpact(track,{...(activeImpact(track)??defaultStruck(family)),enabled:true,blend:100});
+  return track;
+}
+
+export function previewVibration(t:Track,enabled?:boolean):Track{
+  const a=t.articulation,p=a?.physical;
+  if(!p||enabled===undefined||enabled===!!p.vibration?.enabled)return t;
+  return {...t,articulation:{...a,physical:{...p,vibration:{...(p.vibration??defaultVibration()),enabled}}}};
+}
+
+function processingNames(fx?:MixEffects) {
+  if(!fx)return [];
+  const s=fx.processing;
+  return [fx.model!=='clean'&&fx.blend&&fx.model,fx.body&&'body',fx.noise&&'mechanics',
+    fx.cabinet&&'cabinet',fx.harmonics&&'harmonic saturation',fx.room&&'reflections',
+    hasStudioFX(fx)&&(fx.wow||fx.flutter||fx.mic||fx.crosstalk||fx.hiss)&&'recording colour',
+    s?.eq.enabled&&'EQ',s?.compressor.enabled&&'compressor',s?.limiter?.enabled&&'limiter'].filter(Boolean);
+}
+
+// Read the actual scheduled first strike, including assignments inferred by
+// the planner and gestures that replace a sample even in a blended part.
+export function auditionInfo(session:Project){
+  const events=buildPlan(session).events;
+  const event=events.find(e=>e.on && !e.companion && attackVelocity(e)>0);
+  if(!event)throw Error('No audible notes in this source window.');
+  const s=event.stroke;
+  const model=activeStroke(s);
+  const blend=!model?0:replacesSample(s)?100:(s.struck??s.sustained??s.settings).blend;
+  const string=model&&!s.struck&&!s.sustained?s:undefined;
+  const physical=string?.settings.physical;
+  const gesture=s?.expression?.attack || ARTICULATIONS.find(a=>a.id===(s?.strike??s?.kind))?.label;
+  const stages=processingNames(session.tracks[0].mixEffects);
+  if(usesSpace(session.space)) stages.push('Recording Space');
+  stages.push(...processingNames(session.mixEffects).map(name=>'master '+name),'output safety');
+  return {key:event.key,velocity:attackVelocity(event),blend,
+    technique:!model?'SoundFont':[gesture??'Normal',s.mute,s.transition].filter(Boolean).join(' · '),
+    open:string?.open,fret:string?.fret,sampledPartner:!!s?.companionSample,
+    vibration:physical?.enabled?(physical.vibration?.enabled?'Evolving harmonics':'Classic harmonics'):undefined,
+    stages:stages.join(' → ')};
+}
 
 // Isolate the source part using the same offline worklet as the song. Slice
 // tempo and automation, rather than rendering a long silent lead-in.
@@ -198,9 +236,8 @@ export function auditionProject(score:Project,track:Track,q:Excerpt):Project {
   const end=first+length;
   const bpm=tempo.points.filter(p=>p.tick<=first).at(-1)!.bpm;
   const tempoChanges=tempo.points.filter(p=>p.tick>first&&p.tick<end).map(p=>({tick:p.tick-first,bpm:p.bpm}));
-  const projection=q.path && q.path!=='current'
-    ? velocityProject(track,q.key,'normal',q.path,false,score.seed).tracks[0] : track;
-  const part:Track={...track,articulation:projection.articulation,modelling:projection.modelling,
+  const projection=auditionSource(track,q.path);
+  const part:Track={...projection,
     sections:undefined,solo:false,muted:false,
     automation:solo?undefined:sliceAutomation(track,first,end),
     notes:solo ? [{id:'reference',start:0,key:q.key,velocity:q.velocity,duration:Math.round(length*.79)}]
@@ -210,7 +247,7 @@ export function auditionProject(score:Project,track:Track,q:Excerpt):Project {
   if(!part.notes.some(n=>n.velocity)) throw Error('No audible notes in this source window.');
   const space=q.room&&score.space ? {...score.space,ambience:undefined}:undefined;
   return {...score,bpm,tempoChanges,bars:Math.ceil(length/PPQ),timeSignature:[1,4],meterChanges:undefined,
-    tracks:[part],patterns:undefined,audioTracks:undefined,space,ensemble:undefined,mixEffects:undefined,masterVolume:65};
+    tracks:[part],patterns:undefined,audioTracks:undefined,space,ensemble:undefined,mixEffects:q.master?score.mixEffects:undefined,masterVolume:q.master?score.masterVolume:65};
 }
 
 // A patch contains only scoped scalar colour controls. Validate against the
@@ -220,11 +257,11 @@ export function colour(t:Track) {
   const a=t.articulation,p=a?.physical,hit=activeImpact(t),key=familyOf(t);
   if(isFretted(key)&&a?.enabled&&a.blend&&p?.enabled)
     return {id:key+':material',fields:[
-      {id:'harmonics',label:'Upper harmonics',hint:'Higher values bring out brighter string overtones.',value:p.material.harmonics},
+      {id:'harmonics',label:'Upper harmonics',hint:'Changes the initial string overtones. Fret rebound and pickup position also shape the result.',value:p.material.harmonics},
       {id:'decay',label:'Harmonic decay',hint:'Lower values keep the bright edge ringing longer.',value:p.material.decay},
       {id:'hardness',label:'Contact hardness',hint:'Harder contact gives a sharper attack.',value:p.contact.hardness},
       {id:'pickup',label:key==='bass'||key==='electric'?'Pickup position':'Listening point',
-        hint:'Move towards the bridge for a brighter edge.',value:p.strings.pickup}
+        hint:'Lower values move towards the bridge. Different positions cancel different overtones.',value:p.strings.pickup}
     ]};
   const sustaining=isSustained(key)?t.modelling?.sustained?.[key]:undefined;
   if(sustaining?.enabled&&sustaining.blend)
@@ -247,7 +284,8 @@ export function applyColour(t:Track,values:Colour):Track{
     return {...t,articulation:{...a,physical:{...p,
       strings:{...p.strings,pickup:values.pickup},
       contact:{...p.contact,hardness:values.hardness},
-      material:{...p.material,preset:'custom',harmonics:values.harmonics,decay:values.decay}}}};
+      material:values.harmonics===p.material.harmonics && values.decay===p.material.decay
+        ? p.material : {...p.material,preset:'custom',harmonics:values.harmonics,decay:values.decay}}}};
   }
   const family=familyOf(t);
   if(id.endsWith(':sustained') && isSustained(family)) return withSustained(t,{
@@ -262,7 +300,10 @@ export function suggestion(a:Reading,b:Reading,t:Track) {
   const params=colour(t);
   const lever=params.fields[0];
   if(!lever) return;
-  if(params.id.endsWith(':material') && a.frames[3].present&&b.frames[3].present){
+  // Decay needs a measurable upper band on both sides. A clipped window
+  // of a pure sine can show a large relative change in negligible leakage.
+  if(params.id.endsWith(':material') && [a,b].every(row=>[1,3].every(i=>
+    row.frames[i].present && row.frames[i].high > -40))){
     const lateA=a.frames[3].high-a.frames[1].high,lateB=b.frames[3].high-b.frames[1].high;
     const decay=params.fields.find(f=>f.id==='decay')!;
     const value=clamp(Math.round(decay.value-clamp((lateA-lateB)*1.5,-14,14)),0,100);

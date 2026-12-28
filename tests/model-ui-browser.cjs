@@ -78,6 +78,7 @@ const assert=require('node:assert/strict');
     await board.getByText('Advanced fret contact',{exact:true}).click();
     assert.equal(await knob('Residual energy').inputValue(),'29');
     console.log('Auto piano, electric piano, kit overrides, family presets and independent string profiles passed');
+    await click('Advanced');
     await click('Velocity test');
     assert.equal(await field('Test note').inputValue(),'33');
     await click('Enable audio');
@@ -94,6 +95,7 @@ const assert=require('node:assert/strict');
     for(const width of [375,320]){
       await page.setViewportSize({width,height:820});
       for (const tab of ['Model','Strings','Velocity test']){
+        if (tab === 'Velocity test') await click('Advanced');
         await click(tab);
         const overflow=await board.locator('.board-scroll').evaluate(el=>el.scrollWidth-el.clientWidth);
         assert.ok(overflow<=1,tab+' overflow by '+overflow);

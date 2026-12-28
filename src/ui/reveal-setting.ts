@@ -15,6 +15,7 @@ function controlName(element: HTMLElement) {
 }
 
 export function locateControl(root: HTMLElement, item: Setting) {
+  if (item.summary) return { field: root.querySelector<HTMLElement>(item.summary), hint: undefined };
   const controls = Array.from(root.querySelectorAll<HTMLElement>(
     'input:not([hidden]), select, button:not(.knob-value)'
   ));

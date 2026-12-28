@@ -67,6 +67,7 @@ const assert = require('node:assert/strict');
       ['Compressor','Threshold','Knee'], ['Limiter','Ceiling','Lookahead'],
       ['Musicians',undefined,'Eighth swing'], ['Recording Space']
     ]) {
+      if (tab === 'Master') await click('Advanced');
       await click(tab);
       if (tab==='Shaping' && await field('Alternate preset').locator('option').count()>1) {
         await field('Alternate preset').selectOption({index:1});

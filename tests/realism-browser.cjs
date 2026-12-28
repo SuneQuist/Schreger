@@ -30,6 +30,7 @@ const assert = require('node:assert/strict');
     await slider('Noise level').press('PageUp');
     await board.getByText('Harmonics, cabinet and room',{exact:true}).click();
     await slider('Cabinet').press('PageUp');
+    await button('Advanced').click();
     await button('Master').click();
     await board.getByText('Recording texture',{exact:true}).click();
     await slider('Wow').press('PageUp');
@@ -40,6 +41,7 @@ const assert = require('node:assert/strict');
     assert.equal(await board.getByLabel('Noise source').inputValue(), 'bow');
     await page.setViewportSize({width:375,height:812});
     for (const name of ['Effects','Master']) {
+      if (name === 'Master') await button('Advanced').click();
       await button(name).click();
       assert.ok(await board.locator('.board-scroll').evaluate(el => el.scrollWidth <= el.clientWidth + 1), name);
     }

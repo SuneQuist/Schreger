@@ -1,3 +1,4 @@
+import { RenderInspection, type TraceRequest } from './inspect-render';
 import { SpaceBus } from './space';
 import { AmbienceLayer } from './ambience';
 import { spacePreset, spaceTail, usesSpace, type RecordingSpace } from '../core/space';
@@ -1199,7 +1200,7 @@ export class AudioEngine {
   // A separate offline graph uses the identical worklet, instrument inserts,
   // master bus, decoded clips and controller path. Feed bounded batches while
   // its clock is suspended so dense scores cannot outrun the scheduler.
-  async renderWav(project: Project, signal: AbortSignal, progress: (fraction: number) => void, take?: VoiceTake) {
+  async renderWav(project: Project, signal: AbortSignal, progress: (fraction: number) => void, take?: VoiceTake, trace?:TraceRequest) {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before exporting audio.');
     signal.throwIfAborted();
@@ -1217,6 +1218,7 @@ export class AudioEngine {
     const context = new OfflineAudioContext(2, frames + lead, rate);
     const limiter = outputLimiter(context);
     const renderer = new AudioEngine(context, limiter);
+    const inspection=trace ? new RenderInspection() : undefined;
     this.recording = true;
     const players: VoicePlayer[] = [];
     const cancel = new AbortController();
@@ -1249,6 +1251,13 @@ export class AudioEngine {
         renderer.configure(bank, channel, lane.track, lane.voice);
       });
       const region = { start: 0, loop: false, loopStart: 0, end: plan.end };
+      let collect:((result:AudioBuffer)=>Promise<void>)|undefined;
+      if(inspection && trace){
+        const routes=channels[0]?.bank.routes;
+        if(!routes || banks.size!==1 || project.tracks.length!==1 || take || audio.length)
+          throw Error('Inspect one instrument from a single SoundFont at a time.');
+        collect=inspection.attach(context,lead,trace,project,plan,routes,renderer.effects);
+      }
       const input = renderer.effects.input;
       if (take?.enabled) players.push(new VoicePlayer(context, room?.input('voice-take') ?? input, take, project, region, start));
       for (const lane of audio) {
@@ -1281,6 +1290,10 @@ export class AudioEngine {
       }
       const result = await abortable(done!, stop);
       stop.throwIfAborted();
+      if(collect){
+        const timeout=window.setTimeout(()=>cancel.abort(Error('The inspection taps did not respond.')),10000);
+        try { await abortable(collect(result),stop); } finally { clearTimeout(timeout); }
+      }
       const blob = stereoWav(result, lead);
       progress(1);
       return blob;
@@ -1289,6 +1302,7 @@ export class AudioEngine {
       this.recordingError = undefined;
       this.recording = false;
       for (const player of players) player.stop();
+      inspection?.close();
       renderer.dispose();
     }
   }

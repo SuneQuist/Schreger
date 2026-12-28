@@ -40,6 +40,10 @@ export class MasterEffects {
     this.stage = new ProcessingStage(this.output, this.input, destination, mode);
   }
 
+  get inspectionNodes() {
+    return { colour:this.sum, studio:this.output, dynamics:this.stage.inspectionNode };
+  }
+
   start(start: number, seed: number, volume: number) {
     this.stage.start(start);
     this.transport = { start, seed, volume: volume / 100 };

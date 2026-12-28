@@ -26,7 +26,7 @@
   ];
   const studio: [StudioControl, string][] = [['hiss', 'Tape hiss'], ['wow', 'Wow'], ['flutter', 'Flutter'],
     ['crosstalk', 'Crosstalk'], ['mic', 'Microphone'], ['room', 'Room']];
-  const colour: [StudioControl, string][] = [['harmonics', 'Harmonics'], ['cabinet', 'Cabinet'], ['room', 'Room']];
+  const colour: [StudioControl, string][] = [['harmonics', 'Harmonic saturation'], ['cabinet', 'Cabinet'], ['room', 'Room']];
   const noise: [StudioControl, string][] = [['noise', 'Noise level'], ['brightness', 'Brightness'], ['tail', 'Noise tail']];
   const names = { pick: 'Guitar · pick', hammer: 'Piano · hammer', breath: 'Flute · breath', bow: 'Strings · bow' };
   const initial = (key: StudioControl) => key === 'brightness' || key === 'tail' ? 50 : 0;

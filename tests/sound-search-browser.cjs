@@ -23,6 +23,33 @@ const assert = require('node:assert/strict');
     const shot = async name => {
       if (process.env.SEARCH_IMAGE) await board.screenshot({path: process.env.SEARCH_IMAGE + name + '.png'});
     };
+    const advanced = button('Advanced');
+    const extra = ['Velocity test', 'Reference', 'Master'];
+    const checkAdvanced = async expanded => {
+      assert.equal(await advanced.getAttribute('aria-expanded'), String(expanded));
+      const links = board.getByRole('group', { name: 'Advanced panels' }).getByRole('button');
+      assert.deepEqual(await links.allInnerTexts(), expanded ? extra : []);
+    };
+    await checkAdvanced(false);
+    await button('Shaping').click();
+    await advanced.press('Enter');
+    await checkAdvanced(true);
+    assert.equal(await button('Shaping').getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('Tab');
+    assert.ok(await button('Velocity test').evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Enter');
+    await button('Master').click();
+    await button('Limiter').click();
+    await advanced.click();
+    await checkAdvanced(false);
+    assert.equal(await button('Shaping').getAttribute('aria-pressed'), 'true');
+    await button('Model').click();
+    await button('Test velocity').click();
+    await checkAdvanced(true);
+    assert.equal(await button('Velocity test').getAttribute('aria-pressed'), 'true');
+    await button('Sound').click();
+    await checkAdvanced(false);
+    assert.ok(await button('Undo').isDisabled());
 
     // Exercise every family against real controls. A conditional result may
     // resolve to its prerequisite, but never to the wrong pane.
@@ -48,7 +75,14 @@ const assert = require('node:assert/strict');
         await frame();
         const index = settingIndex(id);
         const names = panelNames(id);
+        const main = ['Sound', 'Shaping', 'Automation', names.impact, names.sustain, names.articulation,
+          names.material, names.strings, 'Effects', 'Dynamics', 'Model', 'Musicians', 'EQ', 'Recording Space', 'Advanced']
+          .filter(Boolean);
+        const visible = [...root.querySelectorAll('.board-tabs button')].map(el => el.textContent.trim());
+        if (main.join() !== visible.join()) throw Error(id + ' has unexpected tab order ' + visible.join());
         for (const [panel, text] of Object.entries(names)) {
+          if (['test', 'reference', 'master'].includes(panel) && root.querySelector('.board-tabs [aria-expanded=false]'))
+            await show('.board-tabs button', 'Advanced');
           await show('.board-tabs button', text);
           for (const stage of panel === 'master' ? Object.keys(stages) : [undefined]) {
             if (stage) await show('.master-pages button', stages[stage]);
@@ -75,11 +109,30 @@ const assert = require('node:assert/strict');
     await button('Sound').click();
     const before = await snapshot();
 
+    for (const name of extra) {
+      await checkAdvanced(false);
+      await field.fill(name);
+      await field.press('Enter');
+      await checkAdvanced(true);
+      assert.equal(await button(name).getAttribute('aria-pressed'), 'true');
+      await button('Sound').click();
+    }
+    await field.fill('signal inspection');
+    await field.press('Enter');
+    await checkAdvanced(true);
+    assert.equal(await button('Reference').getAttribute('aria-pressed'), 'true');
+    assert.ok(await board.locator('details[data-inspection][open] > summary').evaluate(el => el === document.activeElement));
+    await button('Sound').click();
+    await checkAdvanced(false);
+    assert.equal(await snapshot(), before);
+    console.log('Advanced disclosure, family ordering, keyboard navigation, search and Signal inspection passed');
+
     await page.keyboard.press('Control+k');
     await page.keyboard.type('master attack');
     assert.equal(await field.inputValue(), 'master attack');
     await field.press('Enter');
     assert.equal(await active(), 'Attack');
+    await checkAdvanced(true);
     assert.equal(await button('Compressor').getAttribute('aria-pressed'), 'true');
     await field.fill('threshold');
     const selected = () => results.getByRole('option', { selected:true }).innerText();
@@ -127,6 +180,16 @@ const assert = require('node:assert/strict');
     assert.ok(await board.locator('details[open] input[aria-label="Pickup angle"]').isVisible());
     assert.ok(await board.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await shot('jump');
+    await advanced.tap();
+    await checkAdvanced(true);
+    await button('Reference').tap();
+    const badTabs = await board.locator('.board-tabs button').evaluateAll(tabs => tabs
+      .filter(el => el.offsetHeight < 44 || el.scrollWidth > el.clientWidth + 1)
+      .map(el => el.textContent));
+    assert.deepEqual(badTabs, []);
+    await advanced.tap();
+    await checkAdvanced(false);
+    assert.equal(await button('Strings').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(errors, []);
     console.log('Conditional controls, touch search, selection and 320 px layout passed');
   } finally { await browser.close(); }

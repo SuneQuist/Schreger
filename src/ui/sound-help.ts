@@ -25,7 +25,7 @@ const descriptions: Record<string, string> = {
   'Material damping': 'Higher values make vibrations fade faster.',
   Roughness: 'Adds more scrape during contact and release.',
   'Impact hardness': 'A harder surface makes the attack brighter.',
-  Harmonics: 'Emphasises upper tones for a brighter attack.',
+  'Upper harmonics': 'Sets the overtones excited when the string is struck.',
   'Harmonic decay': 'Lower values let high tones ring longer.',
   Inharmonicity: 'Spreads overtones away from exact pitch multiples.',
   Gauge: 'Thicker strings are heavier and harder to move.',

@@ -47,7 +47,7 @@
   }
   const easyMaterial = new Set(['harmonics','decay','damping']);
   const material = [['stiffness','Stiffness'],['density','Density'],['damping','Material damping'],['roughness','Roughness'],
-    ['hardness','Impact hardness'],['harmonics','Harmonics'],['decay','Harmonic decay'],['inharmonicity','Inharmonicity'],['resonance','Resonance']] as const;
+    ['hardness','Impact hardness'],['harmonics','Upper harmonics'],['decay','Harmonic decay'],['inharmonicity','Inharmonicity'],['resonance','Resonance']] as const;
   const strings = [['gauge','Gauge'],['tension','Tension'],['action','Action height'],['sympathy','Sympathy'],['pickup','Pickup position']] as const;
   const shared = [['position','Playing position'],['buzz','Fret buzz'],['damping','String damping']] as const;
   const contacts = [['hardness','Contact hardness'],['duration','Contact duration'],['displacement','Displacement'],['impact','Fret impact'],
@@ -131,7 +131,7 @@
       {/if}
     </div>
     {#if mode === 'material'}
-      <small>Choose a material to set the attack and ringing tone. Blend at 100% replaces the main SoundFont voice.</small>
+      <small>Choose a material to set the attack and ringing tone. Blend at 100% replaces the main SoundFont voice.{#if c.enabled && c.alternate} The companion still uses its own sample. Choose Model only in Reference to isolate the strings.{/if}</small>
       <div class="physical-knobs">
         {@render knob('Simulation blend',base.blend,DEFAULT_ARTICULATION.blend,(v,live)=>
           (live ? onPreview : onChange)?.({...base,enabled:true,physical:{...p,enabled:true},blend:v}))}

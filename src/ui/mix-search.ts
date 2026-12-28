@@ -126,7 +126,7 @@ const colour = group('Analogue colour', [
 const effects: Control[] = [
   { label: 'Realism preset', keywords: Object.values(realismPresets).map(preset => preset.name).join(' ') },
   ...colour,
-  { label: 'Harmonics', keywords: 'overtones' },
+  { label: 'Harmonic saturation', keywords: 'harmonics overtones' },
   { label: 'Cabinet', keywords: 'speaker amp' },
   { label: 'Room', keywords: 'reverb ambience' },
   ...group('Mechanical noise', [
