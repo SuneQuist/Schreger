@@ -29,7 +29,7 @@ export class FretContact {
   impacts = 0;
 
   constructor(settings: FretSettings, rate: number, ratios: Float64Array, openClearance: number,
-    fret: number, direction: number, pressure: number, hardness: number, roughness: number) {
+    fret: number, direction: number, pressure: number, hardness: number, roughness: number, contiguous = false) {
     const [elasticity, rebound, texture] = surfaces[settings.material];
     const rigid = (.45 + settings.hardness / 105) * elasticity * hardness;
     const axis = Math.max(.07, direction);
@@ -46,7 +46,7 @@ export class FretContact {
     this.position = new Float64Array(count);
     const point = Math.PI * (.84 + .0013 * fret);
     for (let i=0; i<count; i++) {
-      const n = i + 1 + 3 * Math.max(0, i - count + 4) ** 2;
+      const n = i + 1 + (contiguous ? 0 : 3 * Math.max(0, i - count + 4) ** 2);
       const weight = Math.sin(n * point) / (1 + (n / (9 + 12 * rigid)) ** 2);
       this.weights[i] = weight;
       this.position[i] = weight / ratios[i];

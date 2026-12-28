@@ -13,7 +13,7 @@ export function appendCompanions(lanes: Lane[], events: Event[]) {
   for (let n = 0; n < length; n++) {
     const event = events[n];
     const parent = event.stroke;
-    if (!event.on || !activeStroke(parent) || parent.companionSample || parent.kind === 'dead' ||
+    if (!event.on || !activeStroke(parent) || parent.companionSample || parent.expression?.delay || parent.expression?.fade || parent.kind === 'dead' ||
         parent.from !== undefined || parent.transition === 'bend') continue;
     const physical = parent.settings.physical;
     const c = physical?.companion;

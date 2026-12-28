@@ -17,19 +17,25 @@ const assert = require('node:assert/strict');
     const slider = name => board.getByRole('slider', { name, exact: true });
     await button('Effects').click();
     await button('Natural').click();
+    assert.equal(await slider('Timing').count(),0);
+    await board.getByText('Advanced variation ranges',{exact:true}).click();
     for (const [label, expected] of [['Timing',5],['Detune',3],['Velocity spread',5],['Attack spread',5],['Decay spread',8],['Release spread',8],['Tone spread',5]]) {
       assert.equal(await slider(label).inputValue(), String(expected));
     }
     await button('Undo').click();
     assert.equal(await slider('Timing').inputValue(), '0');
     await button('Redo').click();
+    await board.getByText('Mechanical noise',{exact:true}).click();
     await board.getByLabel('Noise source').selectOption('bow');
     await slider('Noise level').press('PageUp');
+    await board.getByText('Harmonics, cabinet and room',{exact:true}).click();
     await slider('Cabinet').press('PageUp');
     await button('Master').click();
+    await board.getByText('Recording texture',{exact:true}).click();
     await slider('Wow').press('PageUp');
     await slider('Tape hiss').press('PageUp');
     await button('Effects').click();
+    await board.getByText('Mechanical noise',{exact:true}).click();
     assert.equal(await slider('Noise level').inputValue(), '10');
     assert.equal(await board.getByLabel('Noise source').inputValue(), 'bow');
     await page.setViewportSize({width:375,height:812});

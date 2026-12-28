@@ -1,3 +1,5 @@
+import type { Expression } from '../core/expression';
+import { isSustained, type Sustained } from '../core/sustained';
 import { fallbackTechnique, type NoteActions, DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from '../core/articulation';
 import type { Note, Track } from '../core/project';
 import type { TempoMap } from '../core/tempo';
@@ -11,6 +13,8 @@ import { random01 } from './feel';
 // notes, projects, controller curves or presets in a resonating string.
 export interface Stroke {
   struck?: StruckSettings;
+  sustained?: Sustained;
+  expression?: Expression;
   kind: Articulation;
   strike?: NoteActions['strike'];
   mute?: Exclude<NoteActions['mute'], 'none'>;
@@ -32,11 +36,16 @@ export interface Stroke {
 }
 
 export function activeStroke(stroke?: Stroke): stroke is Stroke {
+  if (stroke?.sustained) return stroke.sustained.enabled && stroke.sustained.blend > 0;
   if (stroke?.struck) return stroke.struck.enabled && stroke.struck.blend > 0;
   return !!stroke && (stroke.kind !== 'normal' || !!stroke.settings.physical?.enabled) && stroke.settings.enabled && stroke.settings.blend > 0;
 }
 
 export function replacesSample(stroke: Stroke) {
+  // A sampled attack cannot follow a moving string or stop partway
+  // through a held key. Use one model voice for these gestures.
+  if(stroke.sustained) return stroke.sustained.blend===100 || stroke.from!==undefined || stroke.transition==='bend' || !!stroke.expression?.delay;
+  if(stroke.expression?.delay || stroke.expression?.fade || (stroke.struck && stroke.expression?.release==='choke')) return true;
   if (stroke.struck) return stroke.struck.blend === 100;
   return stroke.settings.blend === 100 || stroke.kind === 'dead' || stroke.mute === 'dead' || stroke.transition === 'bend' || stroke.from !== undefined;
 }
@@ -46,11 +55,12 @@ export function strokeFor(track: Track, note: Note, voice: number, position: Str
   const { open, fret, string, from } = position;
   const tuning = modelTuning(track);
   const neighbour = tuning[string + 1] ?? tuning[string - 1];
-  const a = note.actions;
+  const a = note.actions?.expression?.family ? undefined : note.actions;
   const kind = a ? fallbackTechnique(a) : note.articulation ?? 'normal';
   return {
     kind, settings, open, fret, neighbour, duration,
     ...(a && { strike: a.strike }),
+    ...(a?.expression && {expression:a.expression}),
     ...(a && a.mute !== 'none' && { mute: a.mute }),
     ...(a && a.transition !== 'normal' && { transition: a.transition }),
     ...(a?.transition === 'bend' && { bend: a.bend }),
@@ -61,15 +71,33 @@ export function strokeFor(track: Track, note: Note, voice: number, position: Str
   };
 }
 
+export function sustainedStroke(track:Track,note:Note,voice:number,sustained:Sustained,seed:number,duration:number,from?:Note):Stroke {
+  const a=note.actions?.expression?.family===sustained.family ? note.actions : undefined;
+  return { kind:'normal', sustained, duration, settings:DEFAULT_ARTICULATION, open:note.key,fret:0,
+    stringId:track.id+'/'+voice, expression:a?.expression,
+    ...(a?.transition==='bend' && {transition:'bend',bend:a.bend}),
+    ...(a?.transition==='slide' && {transition:'slide'}),
+    ...(from && {from:from.key,fromVelocity:from.velocity}),
+    seed:Math.floor(random01(seed,track.id+'/'+note.id+'/'+note.start,voice)*4294967296) };
+}
+
 export function impactStroke(track:Track, note:Note, voice:number, struck:StruckSettings, seed:number, duration:number):Stroke {
-  return { kind:'normal', struck, duration, settings:DEFAULT_ARTICULATION, open:note.key, fret:0,
+  const expression=note.actions?.expression;
+  return { kind:'normal', struck, ...(expression?.family===struck.family && {expression}), duration, settings:DEFAULT_ARTICULATION, open:note.key, fret:0,
     stringId:track.id + '/' + voice,
     seed:Math.floor(random01(seed, track.id + '/' + note.id + '/' + note.start, voice) * 4294967296) };
 }
 
 export function auditionStroke(track: Track, key: number, velocity: number, kind?: Articulation, index?: number, actions?: NoteActions) {
+  const family=familyOf(track);
+  const target={id:'preview',key,velocity,start:0,duration:1,actions};
+  if(isSustained(family)) {
+    const s=track.modelling?.sustained?.[family];
+    if (s?.enabled && s.blend) return sustainedStroke(track,target,0,s,0,.35);
+  }
   const struck = activeImpact(track);
-  if (struck?.enabled && struck.blend) return impactStroke(track,{id:'preview',key,velocity,start:0,duration:1},0,struck,0,.35);
+  if (struck?.enabled && struck.blend) return impactStroke(track,target,0,struck,0,.35);
+  if (actions?.expression?.family) return;
   if ((track.modelling ? !isFretted(familyOf(track)) : track.instrument.isDrum) || ((!kind || kind === 'normal') && !actions && !track.articulation?.physical?.enabled)) return;
   const strings = modelTuning(track);
   const first = strings.findIndex(open => key >= open && key <= open + 24);

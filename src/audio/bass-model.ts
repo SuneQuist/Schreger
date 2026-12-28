@@ -1,4 +1,6 @@
 import { companionVelocity } from '../core/physical';
+import { StringBridge, StringCircuit } from './string-circuit';
+import { StringHand } from './string-hand';
 import { FretContact } from './fret-contact';
 import { physicalResponse } from './physical-response';
 import { activeStroke, replacesSample, type Stroke } from './articulation';
@@ -38,6 +40,17 @@ export interface StringChannel {
 
 class Resonator {
   private playerVibrato: number;
+  private hand?: StringHand;
+  private circuit?: StringCircuit;
+  private harmonics: Float64Array;
+  private contactModel=false;
+  private bridgeModes=0;
+  private couplingSin=0;
+  private couplingCos=1;
+  private sympathetic=false;
+  private sympathySin=0;
+  private sympathyCos=1;
+  bridge?: StringBridge;
   private x: Float64Array;
   private contact?: FretContact;
   private pickup?: Float64Array;
@@ -103,8 +116,16 @@ class Resonator {
     const physical = s.physical?.enabled ? physicalResponse(s.physical, course) : undefined;
     const b = physical?.b;
     const frets = physical && s.physical?.frets?.enabled ? s.physical.frets : undefined;
-    this.modes = physical?.modes ?? MODES;
-    if (frets) this.pickup = new Float64Array(this.modes);
+    const v = physical && s.physical?.vibration?.enabled ? s.physical.vibration : undefined;
+    const circuit = physical && s.physical?.electronics;
+    const e=stroke.expression;
+    if (e) this.hand=new StringHand(e,stroke.mute,rate,touch?.release ?? 0);
+    if (circuit && s.physical)
+      this.circuit=new StringCircuit(circuit,rate,s.physical.strings.pickup,stroke.open,Math.min(24,stroke.fret));
+    this.modes = v ? s.physical?.quality==='eco'?16:s.physical?.quality==='high'?52:36 : physical?.modes ?? MODES;
+    this.harmonics = new Float64Array(this.modes);
+    this.contactModel=!!frets;
+    if (frets || v || circuit) this.pickup = new Float64Array(this.modes);
     const size = this.modes + 1;
     const data = new Float64Array(6 * size);
     this.x = data.subarray(0, size);
@@ -116,10 +137,11 @@ class Resonator {
 
     // Damping is applied to the vibration, independently of how aggressively
     // the note was played. A hard dead strike still has a strong impact.
-    const muted = stroke.mute ?? (kind === 'palmMute' ? 'palm' : kind === 'dead' ? 'dead' : undefined);
+    const muted = this.hand?.damped ? undefined : stroke.mute ?? (kind === 'palmMute' ? 'palm' : kind === 'dead' ? 'dead' : undefined);
     const dead = muted === 'dead';
     const transition = stroke.transition ?? kind;
-    const gesture = b && b.strike !== 'shared' ? b.strike : stroke.strike ?? (kind === 'normal' ? 'finger' : kind);
+    const gesture = b && b.strike !== 'shared' ? b.strike : stroke.strike ??
+      (kind === 'normal' || (this.hand?.damped && kind==='dead') ? 'finger' : kind);
     const [level, bright, loss, contact, buzz, rise, centre] = profiles[gesture];
     const dampingLoss = dead ? 48 : muted === 'heavy' ? 21 : muted === 'palm' ? 8.5 : muted === 'light' ? 2.4 : 0;
     const highMute = dead && (physical || stroke.mute) ? 1 : muted === 'heavy' ? .92 : muted === 'palm' ? .74 : muted === 'light' ? .22 : 0;
@@ -148,27 +170,32 @@ class Resonator {
     // initial energy in the contact noise.
     const load = Math.sqrt(impulse * displacement);
     const contactTime = frets ? clamp((.78 / load) ** 1.12, .43, 2.4) : 1;
-    const angle = frets ? this.white() * s.variation / 100 : 0;
+    const movement = v && touch ? clamp(((touch.velocity ?? 0)-(touch.attack ?? 0)*.8)/44,-1,1) : 0;
+    const angle = (frets ? this.white() * s.variation / 100 : 0)+movement*.32;
     this.force = impulse;
     this.clearance = (physical?.clearance ?? .026) / (.56 + this.force);
     this.enhanced = !!physical;
     const fret = Math.min(24, stroke.fret);
     const gauge = clamp(2 ** ((36 - stroke.open) / 19), .48, 1.78);
     const tension = gauge ** 2 * 2 ** ((stroke.open - 36) / 6);
-    const stiffness = (.000018 + .00045 * (s.stiffness / 100) ** 2) *
+    const stiffness = (v ? .24 : 1) * (.000018 + .00045 * (s.stiffness / 100) ** 2) *
       gauge ** 2 * 2 ** (fret / 8) / clamp(tension, .62, 1.65) * (physical?.dispersion ?? 1);
     const position = .049 + .386 * s.position / 100 + .022 * angle;
     const colour = clamp(.15 + bright * .6 + .34 * impulse + (touch?.tone ?? 0) * .007 +
       (physical?.brightness ?? 0), .1, 1.35);
     const stringDamping = b?.damping ?? s.damping;
-    const baseLoss = .46 + .25 * gauge + stringDamping ** 2 * .00045;
+    // An open string loses less energy at the fixed nut than at a finger.
+    const magnetic = this.circuit?.pull ?? 0;
+    const baseLoss = (.46 + .25 * gauge + stringDamping ** 2 * .00045)*(v && !fret ? .82 : 1) + magnetic*.19;
     const damping = physical ? baseLoss * physical.damping + physical.internalLoss + Math.max(loss, dampingLoss)
       : baseLoss + Math.max(loss, dampingLoss);
     const linked = from !== undefined && !dead;
-    const restrike = !!(frets && old && !linked && !dead);
-    const retain = linked ? s.legato / 100 : restrike ? frets.residual * .007 / (1 + .4 * load) : 0;
+    const restrike = !!((frets || v) && old && !linked && !dead);
+    const residualTransfer=v && old ? (old.key===key ? .009 : .0055) : .007;
+    const retain = linked ? s.legato / 100 : restrike ? (frets?.residual ?? 32)*residualTransfer / (1 + .4 * load) : 0;
     this.playerVibrato = touch?.vibrato ? 2 ** (touch.vibrato / 1200) - 1 : 0;
     this.fundamental = hz(key + (physical?.interval ?? 0) + ((touch?.pitch ?? 0) + (physical?.detune ?? 0)) / 100);
+    if (magnetic) this.fundamental *= 2 ** (-magnetic * 2.8 / 1200);
     this.sourceInterval = linked ? (from - key) / 12 : 0;
     this.glide = rate * (transition === 'slide' && linked ? Math.min(.19, stroke.duration * .7, .042 + .011 * Math.abs(from - key)) :
       linked ? .003 : 0);
@@ -191,12 +218,13 @@ class Resonator {
     const attackMs = rise * (physical?.rise ?? 1) * contactTime + (b ? 65 * (b.attack / 100) ** 2 : 0);
     this.rise = 1 - Math.exp(-1000 / (rate * attackMs * (1 + (touch?.attack ?? 0) / 100)));
     const residual = (stroke.fromVelocity ?? velocity) / 127 * Math.exp(-damping * (stroke.fromAge ?? 0));
-    // Preserve the fundamental at the requested pitch. Upper partials spread
-    // with stiffness. In the enhanced model, reserve three sparse modes to
-    // cover the metallic upper register without summing every partial.
+    // The original model reserves three sparse upper modes. In the
+    // extended bank the contiguous harmonics keep their phase and respond
+    // to the same contact force throughout impact, sustain and release.
     for (let i = 0; i < this.modes; i++) {
-      const sparse = physical ? Math.max(0, i - this.modes + 4) : 0;
+      const sparse = physical && !v ? Math.max(0, i - this.modes + 4) : 0;
       const n = i + 1 + 3 * sparse * sparse;
+      this.harmonics[i]=n;
       this.ratios[i] = n * Math.sqrt((1 + stiffness * n * n) / (1 + stiffness));
       let lossRate = damping * (1 + (n - 1) * (.095 + stringDamping * .0024 + highMute)) +
         n * n * .046 / colour + .18 * impulse;
@@ -204,31 +232,52 @@ class Resonator {
         const overtoneLoss = damping * (n - 1) * (.095 + stringDamping * .0024) + (n * n - 1) * .046;
         lossRate = damping * (1 + highMute * (n - 1)) + physical.highLoss * overtoneLoss + .18 * impulse;
         if (frets) lossRate += .55 * load * load * (1 + .12 * (n - 1));
+        if (v) {
+          // A string loses energy through bending, winding and internal
+          // drag. The upper register of a stiff bright wire can survive
+          // much longer than the initial contact, even at a soft level.
+          const flex = physical.highLoss*(.094*(n-1)+.0048*(n*n-1))*(.64+stringDamping*.006);
+          lossRate=damping*(1+highMute*(n-1))+flex+.15*impulse+.29*load*load;
+        }
       }
       this.decay[i] = Math.exp(-lossRate / (rate * (1 + (touch?.decay ?? 0) / 100)));
       const pluck = Math.sin(n * position * Math.PI) / Math.sin(position * Math.PI);
       let shape = pluck / n ** (2.12 - colour * .43) * Math.exp(-(n - 1) * .07 / colour);
-      if (this.pickup) this.pickup[i] = 1;
+      if (this.pickup) this.pickup[i] = this.circuit?.weight(n) ?? 1;
       if (physical && n > 1) {
         // A pickup samples modal displacement at one point of the string.
         // Preserve the fundamental while moving its harmonic nulls.
         const pickup = Math.sin(n * physical.pickup) / Math.max(.45, Math.sin(physical.pickup));
         const overtone = .055 * bright * impulse * Math.sin(n * position * Math.PI) / Math.sqrt(n);
         if (this.pickup) {
-          this.pickup[i] = pickup;
+          if (!this.circuit) this.pickup[i] = pickup;
           const aperture = (n - 1) * .032 * contactTime * physical.rise;
           shape = (shape + overtone / contactTime) * physical.partialGain / (1 + aperture * aperture);
+          if (v) {
+            // The higher modes are excited by a sharp displacement at the
+            // pluck position and by the distributed collision solver. Both
+            // feed the existing modal bank, never a delayed metallic layer.
+            const patch=n*.021*physical.rise*contactTime;
+            const attackColour=bright**1.65*(.24+.76*impulse)*physical.partialGain;
+            const gradient=Math.sin(n*position*Math.PI+angle*.09);
+            const sharp=(gesture==='pop' ? .32 : gesture==='slap' ? .24 : .086)*attackColour;
+            shape=shape*.64+gradient*sharp*(.12+.88*n/(n+5))/(n**.44*(1+patch*patch));
+          }
         } else shape = (shape + overtone) * physical.partialGain * pickup;
       }
+      if (e?.harmonic && !e.onset && n===2) shape+=.49*e.harmonic/100;
       const hit = dead && gesture !== 'dead' ? .43 : 1;
       const attack = .045 * level * displacement * hit * shape *
-        (linked ? (transition === 'slide' ? .04 : .34) * (1 - retain * .55) : 1);
+        (linked ? (e?.legato ? .025 : transition === 'slide' ? .04 : .34) * (1 - retain * .55) : 1);
       const energy = retain * (old?.release ?? 1);
-      const carry = old && i < old.modes;
-      this.y[i] = attack + energy * (carry ? old.y[i] : .041 * residual * shape / n);
-      this.x[i] = carry ? energy * old.x[i] : 0;
+      // Never map an old sparse harmonic into a different mode when
+      // quality or the extended bank changed between successive notes.
+      const k=old && (old.harmonics[i]===n ? i : old.harmonics.indexOf(n));
+      const carry=old && k!==undefined && k>=0;
+      this.y[i] = attack + energy * (carry ? old.y[k] : .041 * residual * shape / n);
+      this.x[i] = carry ? energy * old.x[k] : 0;
     }
-    if (frets && physical && s.physical) {
+    if ((frets || v || circuit) && physical && s.physical) {
       // Limit total modal energy, including that retained through unusually
       // dense legato runs. The solver can exchange this energy but cannot
       // add to it. A sympathetic mode is computed separately below.
@@ -239,9 +288,9 @@ class Resonator {
         for (let i=0; i<this.modes; i++) { this.x[i] *= trim; this.y[i] *= trim; }
       }
       const pressure = s.physical.contact.impact / 50;
-      if (pressure) this.contact = new FretContact(frets, rate, this.ratios, physical.clearance, fret,
+      if (frets && pressure) this.contact = new FretContact(frets, rate, this.ratios, physical.clearance, fret,
         (.28 + frets.direction / 100 + angle * .12) * (.44 + .48 * buzz),
-        pressure, 1 / Math.sqrt(physical.rise), physical.roughness);
+        pressure*(1+movement*.12), 1 / Math.sqrt(physical.rise), physical.roughness, !!v);
       if (restrike) {
         this.prior = old.filter * old.release * old.envelope;
         this.residualWeight = 1;
@@ -252,7 +301,19 @@ class Resonator {
     const partial = clamp(Math.round(1 / ratio), 1, 4);
     this.ratios[this.modes] = ratio;
     this.decay[this.modes] = Math.exp(-(.92 + damping * .75) / rate);
-    this.y[this.modes] = .0023 * impulse * Math.exp(-14 * Math.abs(1 - ratio * partial)) * (physical?.sympathy ?? 1);
+    if (v && physical) {
+      // The uncoupled neighbour starts at rest. Its response is driven
+      // only by the actual string displacement and bridge transfer.
+      const sympathy=.0025*physical.sympathy;
+      const time=bridgeInterval(rate)/rate;
+      const exchange=time*(.4+physical.sympathy*.65)*16*v.coupling*.01;
+      this.couplingSin=Math.sin(exchange);
+      this.couplingCos=Math.cos(exchange);
+      this.sympathySin=Math.sin(sympathy*time*1700);
+      this.sympathyCos=Math.cos(sympathy*time*1700);
+    }
+    this.hand?.prepare(this.decay,this.harmonics);
+    this.y[this.modes] = v ? 0 : .0023 * impulse * Math.exp(-14 * Math.abs(1 - ratio * partial)) * (physical?.sympathy ?? 1);
     this.impact = .075 * (dead && gesture !== 'dead' ? contact + .8 : contact) * impulse * s.contact / 100 *
       (physical?.contact ?? 1) / contactTime;
     this.releaseContact = dead ? 0 : .055 * impulse * (physical?.release ?? 0);
@@ -272,6 +333,17 @@ class Resonator {
     }
   }
   get coupled() { return !!this.pickup; }
+  couple(clock:number) {
+    if (this.bridgeModes && this.bridge && this.release>.001 && this.couplingSin) {
+      const damp=this.release;
+      this.bridge.connect(clock,this.y,this.bridgeModes,this.couplingSin*damp,1-(1-this.couplingCos)*damp);
+    }
+    if (this.sympathetic && this.sympathySin) {
+      const y=this.y[this.modes];
+      this.y[this.modes]=this.sympathyCos*y+this.sympathySin*this.y[0];
+      this.y[0]=this.sympathyCos*this.y[0]-this.sympathySin*y;
+    }
+  }
   private white() {
     let v = this.rng;
     v ^= v << 13; v ^= v >>> 17; v ^= v << 5;
@@ -279,20 +351,30 @@ class Resonator {
     return v / 2147483648;
   }
   releaseKey(fast = false) {
-    if (!fast && this.releaseRate === 1 && this.releaseContact) {
+    const action=this.hand?.release;
+    if (!fast && action==='ring') return;
+    if (!fast && this.releaseRate === 1 && action==='finger') {
+      const contact=Math.min(1,26*Math.hypot(this.x[0],this.y[0]));
+      this.scrape+=.022*contact;
+      this.scrapeDecay=Math.exp(-1/(.016*this.rate));
+      this.y[1]+=this.x[0]*.1;
+      this.x[0]*=.9;
+    }
+    if (!fast && action!=='choke' && this.releaseRate === 1 && this.releaseContact) {
       // The lifting finger interrupts the remaining motion. Even a silent
       // string can make a small key-up sound, but a ringing string scrapes.
       const moving = this.pickup ? .24 + Math.min(1, 24 * Math.hypot(this.x[0], this.y[0])) : 1;
       this.impact += moving * this.releaseContact / (1 + this.age / this.rate);
     }
-    this.releaseRate = Math.min(this.releaseRate, fast ? Math.exp(-1 / (.0018 * this.rate)) : this.liftRate);
+    const releaseRate=this.hand && action && action!=='natural'?this.hand.rateAtLift:this.liftRate;
+    this.releaseRate = Math.min(this.releaseRate, fast ? Math.exp(-1 / (.0018 * this.rate)) : releaseRate);
     if (this.enhanced) {
       const remaining = Math.ceil(Math.log(.00008 / this.release) / Math.log(this.releaseRate));
       this.retire = Math.min(this.retire, this.age + Math.max(0, remaining) + (this.delay?.length ?? 0));
     }
   }
   private tune(freq: number) {
-    if (Math.abs(freq - this.lastFrequency) < .00004) return;
+    if (Math.abs(freq - this.lastFrequency) < .00004 && !this.hand?.changed) return;
     this.lastFrequency = freq;
     let audible = this.modes;
     for (let n = 0; n <= this.modes; n++) {
@@ -306,6 +388,12 @@ class Resonator {
       }
     }
     this.contact?.tune(TAU * freq / this.rate, audible);
+    if (this.bridge) {
+      const limit=this.rate*.32/bridgeInterval(this.rate);
+      this.bridgeModes=0;
+      while (this.bridgeModes<Math.min(4,audible) && freq*this.ratios[this.bridgeModes]<limit) this.bridgeModes++;
+      this.sympathetic=!!audible && freq*this.ratios[this.modes]<limit;
+    }
   }
   render(ch: StringChannel, master: number, [left, right]: Float32Array[], start: number, count: number) {
     const cc = ch.midiControllers, param = ch.midiParameters, system = ch.systemParameters;
@@ -323,13 +411,15 @@ class Resonator {
       if (this.age >= this.retire) return false;
       if (this.age === this.gate) this.releaseKey();
       if (!(this.age % 16)) {
+        this.hand?.step(this.age,this.decay);
         const t = this.age < this.glide ? this.age / this.glide : 1;
-        const slide = 1 - t * t * (3 - 2 * t);
+        const slide = this.hand && this.glide ? 1-this.hand.travel(this.glide) : 1 - t * t * (3 - 2 * t);
         const depth = this.playerVibrato
           ? mod + this.playerVibrato * Math.min(1,this.age / (.26 * this.rate)) : mod;
         const vibrato = depth ? depth * Math.sin(this.age * TAU * 5.3 / this.rate) : 0;
         const u = Math.min(1, this.age / this.bendTime);
-        this.tune(target * 2 ** (this.sourceInterval * slide + this.bend * u * u * (3 - 2 * u)) * (1 + this.stretch + vibrato));
+        const bendPitch=this.hand ? this.bend*this.hand.travel(this.bendTime)+this.hand.bend : this.bend * u * u * (3 - 2 * u);
+        this.tune(target * 2 ** (this.sourceInterval * slide + bendPitch) * (1 + this.stretch + vibrato));
       }
       this.stretch *= this.strikeDecay;
       let wave = 0;
@@ -343,7 +433,7 @@ class Resonator {
       this.noise += this.noiseCut * (noise - this.noise);
       this.low += this.response * .46 * (noise - this.low);
       const band = this.noise - this.low;
-      if (pickup) {
+      if (this.contactModel) {
         this.collision = this.contact?.scatter(x,y,this.release,band) ?? 0;
       } else {
         // One-sided nonlinear contact at the fret. Differentiate displacement
@@ -363,19 +453,21 @@ class Resonator {
         this.collision += this.response * (edge * 16 - this.collision);
       }
       this.body += this.response * (this.low - this.body);
-      const sound = wave + this.buzz * (pickup ? 4 * this.collision : this.collision + .014 * band) +
+      const sound = wave + this.buzz * (this.contactModel ? 4 * this.collision : this.collision + .014 * band) +
         this.impact * (band + .62 * this.body) + this.scrape * band;
-      if (!pickup) this.buzz *= this.buzzDecay;
+      if (!this.contactModel) this.buzz *= this.buzzDecay;
       this.impact *= this.contactDecay;
       this.scrape *= this.scrapeDecay;
       this.envelope += this.rise * (1 - this.envelope);
       this.release *= this.releaseRate;
       this.filter += tone * (sound - this.filter);
       let value = this.filter * this.envelope * this.release;
+      if (this.hand) value*=this.hand.modulation;
       if (this.residualWeight > .00001) {
         value += (this.prior - value) * this.residualWeight;
         this.residualWeight *= this.residualStep;
       }
+      if (this.circuit) value=this.circuit.process(value);
       // Pickups compress very large excursions. Keep the low-level region
       // linear and the slope continuous at the knee, including on release.
       if (pickup && Math.abs(value) > .14) {
@@ -397,19 +489,32 @@ class Resonator {
   }
 }
 
+// Exchange only the lowest partials at the bridge, below its control
+// Nyquist limit, and use an instrument clock independent of block length.
+const bridgeInterval = (rate:number) => Math.max(1,Math.floor(rate/4000));
+
 // Bounded polyphony, keyed by physical string, independent of channel leases.
 // The same engine is used for audition, transport, analyzer and WAV capture.
 export class BassModel {
   private voices: Resonator[] = [];
+  private clock=0;
   constructor(private rate: number) {}
   get size() { return this.voices.length; }
   press(channel: number, key: number, velocity: number, stroke: Stroke, touch?: Touch) {
-    if (stroke.struck || stroke.sampleOnly || !stroke.settings.enabled || !stroke.settings.blend || !velocity) return;
+    if (stroke.struck || stroke.sustained || stroke.sampleOnly || !stroke.settings.enabled || !stroke.settings.blend || !velocity) return;
+    if (!this.voices.length) this.clock=0;
     const physical = stroke.settings.physical;
     const c = physical?.enabled && !stroke.companionSample ? physical.companion : undefined;
-    const dead = stroke.kind === 'dead' || stroke.mute === 'dead';
+    const dead = (stroke.kind === 'dead' || stroke.mute === 'dead') &&
+      !stroke.expression?.delay && !stroke.expression?.fade && stroke.expression?.pressure!==0;
     const count = c?.enabled && c.volume && !dead ? c.count : 0;
-    const restrike = physical?.enabled && physical.frets?.enabled && physical.frets.residual > 0;
+    const v=physical?.enabled && physical.vibration?.enabled ? physical.vibration : undefined;
+    const restrike = physical?.enabled && (physical.frets?.enabled ? physical.frets.residual > 0 : !!v);
+    let bridge: StringBridge | undefined;
+    if (v) {
+      const id=stroke.stringId.slice(0,Math.max(0,stroke.stringId.lastIndexOf('/')))+'#'+v.body;
+      bridge=this.voices.find(v=>v.bridge?.id===id)?.bridge ?? new StringBridge(id,this.rate,bridgeInterval(this.rate),v);
+    }
     const previous: Resonator[] = [];
     for (let i = this.voices.length - 1; i >= 0; i--) {
       const other = this.voices[i];
@@ -423,7 +528,9 @@ export class BassModel {
     if (!activeStroke(stroke)) return;
     for (let course = 0; course <= count; course++) {
       if (this.voices.length >= 96) this.voices.shift();
-      this.voices.push(new Resonator(this.rate, channel, key, velocity, stroke, touch, previous[course], course));
+      const string=new Resonator(this.rate, channel, key, velocity, stroke, touch, previous[course], course);
+      string.bridge=bridge;
+      this.voices.push(string);
     }
   }
   lift(channel: number, key: number) {
@@ -435,11 +542,20 @@ export class BassModel {
   }
   render(channels: readonly StringChannel[], master: number, slots: Map<number, number>,
     outputs: Float32Array[][], start: number, frames: number) {
-    for (let i = this.voices.length - 1; i >= 0; i--) {
-      const voice = this.voices[i];
-      const channel = channels[voice.channel];
-      if (!channel || !voice.render(channel, master, outputs[slots.get(voice.channel) ?? 0], start, frames))
-        this.voices.splice(i, 1);
+    const period=bridgeInterval(this.rate);
+    let coupled=false;
+    for (let i=0;i<this.voices.length;i++) if (this.voices[i].bridge) { coupled=true; break; }
+    while (frames>0) {
+      const length=coupled ? Math.min(frames,period-this.clock%period) : frames;
+      for (let i=this.voices.length-1; i>=0; i--) {
+        const voice=this.voices[i], channel=channels[voice.channel];
+        if (!channel || !voice.render(channel,master,outputs[slots.get(voice.channel) ?? 0],start,length))
+          this.voices.splice(i,1);
+        else if (voice.bridge && (this.clock+length)%period===0) voice.couple(this.clock+length);
+      }
+      this.clock+=length;
+      start+=length;
+      frames-=length;
     }
   }
 }

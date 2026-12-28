@@ -12,11 +12,14 @@
   import RealismPicker from './RealismPicker.svelte';
   import type { PresetId } from '../core/realism-presets';
   import { FAMILIES, isFretted, type Family } from '../core/families';
-  import { activeImpact, familyOf, isStruck } from '../core/modelling';
+  import { activeImpact, activeSustained, familyOf, isStruck } from '../core/modelling';
   import type { StruckSettings } from '../core/struck';
   import MusicianPanel from './MusicianPanel.svelte';
   import SpacePanel from './SpacePanel.svelte';
   import type { RecordingSpace } from '../core/space';
+  import SustainedPanel from './SustainedPanel.svelte';
+  import {isSustained, type Sustained} from '../core/sustained';
+  import ReferencePanel from './ReferencePanel.svelte';
   import ModelPanel from './ModelPanel.svelte';
   import ImpactPanel from './ImpactPanel.svelte';
   import VelocityTest from './VelocityTest.svelte';
@@ -32,7 +35,7 @@
   import type { AutomationPoint } from '../core/automation';
   import SoundAnalyzer from './SoundAnalyzer.svelte';
 
-  let { score, selection, onSpace, onPerformance, name, presets, initialKey, onImpact, onFamily, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
+  let { score, selection, onSpace, onPerformance, name, presets, initialKey, onSustained, onImpact, onFamily, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
     notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized }: {
     score:Project;
     selection:readonly string[];
@@ -41,6 +44,7 @@
     presets: Patch[];
     initialKey?: number;
     onFamily:(family?:Family)=>void;
+    onSustained:(settings:Sustained)=>void;
     onImpact:(settings:StruckSettings)=>void;
     onArticulation: (value: ArticulationSettings) => void;
     initialArticulation?: Articulation;
@@ -93,7 +97,7 @@
   let technique = $state<Articulation>(untrack(() =>
     initialArticulation && initialArticulation !== 'normal' ? initialArticulation : 'slap'));
   let backdropPress = false;
-  type Page = 'musicians' | 'space' | 'model' | 'impact' | 'test' | 'sound' | 'shaping' | 'automation' | 'articulation' | 'material' | 'strings' | 'effects' | 'eq' | 'compressor' | 'master';
+  type Page = 'sustain' | 'reference' | 'musicians' | 'space' | 'model' | 'impact' | 'test' | 'sound' | 'shaping' | 'automation' | 'articulation' | 'material' | 'strings' | 'effects' | 'eq' | 'compressor' | 'master';
   type Stage = 'effects' | 'eq' | 'compressor' | 'limiter';
   let panel = $state<Page>('sound');
   let stage = $state<Stage>('effects');
@@ -103,7 +107,7 @@
   let family=$derived(familyOf(track));
   let drumKey=$state(untrack(()=>initialKey ?? 38));
   let testing=$state(false);
-  let physical = $derived(panel==='model' || panel==='impact' || panel==='test' || panel === 'articulation' || panel === 'material' || panel === 'strings');
+  let physical = $derived(panel==='reference' || panel==='sustain' || panel==='model' || panel==='impact' || panel==='test' || panel === 'articulation' || panel === 'material' || panel === 'strings');
   let master = $derived(panel === 'master');
   let globalMix = $derived(master || panel==='space');
   // Memoize the primitive ID: the parent track object changes for every saved
@@ -200,6 +204,7 @@
     if (physical && (next==='strings' || next==='material' || next==='articulation') && !isFretted(family)) return;
     if (physical) engine?.setArticulation(track.id, track.articulation);
     const impact = activeImpact(track);
+    if(panel==='sustain') engine?.setSustained(track.id,activeSustained(track));
     if (panel==='impact' && impact) engine?.setImpact(track.id,impact);
     panel = next;
     boardScroll.scrollTop = 0;
@@ -207,7 +212,7 @@
 
   // Undo can change the active model while its old page is still visible.
   $effect(()=>{
-    if (panel==='impact' && !isStruck(family) ||
+    if (panel==='sustain' && !isSustained(family) || panel==='impact' && !isStruck(family) ||
        ['strings','material','articulation'].includes(panel) && !isFretted(family)) panel='model';
   });
 
@@ -287,6 +292,8 @@
         <button class={panel==='model'?'primary':''} aria-pressed={panel==='model'} onclick={()=>selectPanel('model')}>Model</button>
         {#if isStruck(family)}
           <button class={panel==='impact'?'primary':''} aria-pressed={panel==='impact'} onclick={()=>selectPanel('impact')}>{family==='drums'?'Kit':family==='metal'?'Metal':'Hammer'}</button>
+        {:else if isSustained(family)}
+          <button class={panel==='sustain'?'primary':''} aria-pressed={panel==='sustain'} onclick={()=>selectPanel('sustain')}>{family==='bowed'?'Bow':family==='voice'?'Voice':family==='synth'?'Oscillator':family==='freeReed'?'Bellows':'Breath'}</button>
         {:else if isFretted(family)}
           <button class={panel === 'articulation' ? 'primary' : ''} aria-pressed={panel === 'articulation'} onclick={() => selectPanel('articulation')}>Articulation</button>
           <button class={panel === 'material' ? 'primary' : ''} aria-pressed={panel === 'material'} onclick={() => selectPanel('material')}>Material</button>
@@ -294,6 +301,7 @@
         {/if}
         <button class={panel==='musicians'?'primary':''} aria-pressed={panel==='musicians'} onclick={()=>selectPanel('musicians')}>Musicians</button>
         <button class={panel==='test'?'primary':''} aria-pressed={panel==='test'} onclick={()=>selectPanel('test')}>Velocity test</button>
+        <button class={panel==='reference'?'primary':''} aria-pressed={panel==='reference'} onclick={()=>selectPanel('reference')}>Reference</button>
         <button class={panel === 'effects' ? 'primary' : ''} aria-pressed={panel === 'effects'} onclick={() => selectPanel('effects')}>Effects</button>
         <button class={panel === 'eq' ? 'primary' : ''} aria-pressed={panel === 'eq'} onclick={() => selectPanel('eq')}>EQ</button>
         <button class={panel === 'compressor' ? 'primary' : ''} aria-pressed={panel === 'compressor'} onclick={() => selectPanel('compressor')}>Dynamics</button>
@@ -348,6 +356,15 @@
             <div class="board-pane">
               <ImpactPanel {family} settings={activeImpact(track)} {playing} {disabled} bind:selectedKey={drumKey}
                 onPreview={s=>engine?.setImpact(track.id,s)} onChange={onImpact}/>
+            </div>
+          {:else if panel === 'sustain' && isSustained(family)}
+            <div class="board-pane">
+              <SustainedPanel {family} settings={activeSustained(track)} {disabled} {playing}
+                onPreview={s=>engine?.setSustained(track.id,s)} onChange={onSustained}/>
+            </div>
+          {:else if panel === 'reference'}
+            <div class="board-pane">
+              <ReferencePanel {track} {engine} {disabled} {playing} bind:testing {selection} {score} {initialKey} {onPerformance}/>
             </div>
           {:else if panel === 'test'}
             <div class="board-pane">
@@ -408,6 +425,8 @@
         {/if}
         <small>{#if panel==='musicians'}Pause to edit · Play the song to hear timing and phrasing
           {:else if panel==='space'}Drag to place a source · Use Play song for the complete room mix
+          {:else if panel==='reference'}Compare a passage with instrument defaults · Render C to preview adjustments
+          {:else if panel==='sustain'}Changes affect new notes · Use Audition note to listen
           {:else}Drag knobs to hear changes live · Shift for fine adjustment · Double-click a value to reset{/if}</small>
       </div>
       {#if notice}<p class="board-notice" role="status">{notice}</p>{/if}
@@ -492,8 +511,10 @@
   .compare button[aria-pressed=true]:disabled { background:#272727; border-color:#555; }
   @media (min-width: 861px) {
     .board-tabs { display:grid; grid-template-columns: repeat(6,minmax(0,1fr)); }
-    .board-tabs:has(> button:nth-child(14)) { grid-template-columns:repeat(7,minmax(0,1fr)); }
-    .board-tabs:has(> button:nth-child(11):last-child) button:nth-last-child(2) { grid-column:span 2; }
+    .board-tabs:has(> button:nth-child(13)) { grid-template-columns:repeat(7,minmax(0,1fr)); }
+    .board-tabs:has(> button:nth-child(15)) { grid-template-columns:repeat(8,minmax(0,1fr)); }
+    .board-tabs:has(> button:nth-child(13):last-child) button:nth-last-child(2),
+    .board-tabs:has(> button:nth-child(15):last-child) button:nth-last-child(2) { grid-column:span 2; }
     .board-tabs button { padding-inline:2px; }
   }
   @media (max-width: 860px) {

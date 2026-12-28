@@ -2,6 +2,7 @@ import { SpaceBus } from './space';
 import { AmbienceLayer } from './ambience';
 import { spacePreset, spaceTail, usesSpace, type RecordingSpace } from '../core/space';
 import { companionVelocity } from '../core/physical';
+import { expressionTail } from './plan';
 import { activeStroke, auditionStroke, type Stroke } from './articulation';
 import { DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from '../core/articulation';
 import { MEDIA } from '../core/project';
@@ -76,6 +77,7 @@ interface Session {
   clicks: WindowCursor<Click>;
   window: PlaybackWindow;
   tailSeconds: number;
+  ringSeconds: number;
   keepPerformance: boolean;
   lastSent: number;
   timer: number;
@@ -516,11 +518,16 @@ export class AudioEngine {
       });
       session.audio.forEach((player,i)=>player.route(room.input(session.audioIds[i])));
     }
-    session.tailSeconds=Math.max(.8,spaceTail(settings));
+    session.tailSeconds=Math.max(.8,spaceTail(settings)+session.ringSeconds);
     const {window:w}=session;
     this.startBackground(project,settings,session.start,w.start,w.loop ? Infinity : w.end-w.start);
   }
 
+
+  setSustained(id:string, settings?:import('../core/sustained').Sustained) {
+    const cell=this.session?.plan.sustained?.get(id);
+    if(cell && !this.recording && cell.family===settings?.family) Object.assign(cell,settings);
+  }
 
   setImpact(id:string, settings:import('../core/struck').StruckSettings) {
     const cell = this.session?.plan.impacts?.get(id);
@@ -968,6 +975,7 @@ export class AudioEngine {
         plan = buildPlan(project);
       }
       const liveSound = new LiveSoundState(project, plan);
+      const ringSeconds=expressionTail(plan);
       const region = playbackWindow(project, options, plan.end);
       const clicks = options.metronome ? buildClicks(project) : [];
       const firstEvents = windowEvents(plan.events, region.start, region.end);
@@ -1025,7 +1033,7 @@ export class AudioEngine {
         cursor: new WindowCursor(firstEvents, loopEvents, region),
         clicks: new WindowCursor(firstClicks, loopClicks, region),
         window: region,
-        tailSeconds: options.tailSeconds ?? Math.max(.8,spaceTail(project.space)),
+        ringSeconds, tailSeconds: options.tailSeconds ?? Math.max(.8,spaceTail(project.space)+ringSeconds),
         keepPerformance: Boolean(options.keepPerformance),
         lastSent: start,
         timer: 0,
@@ -1200,7 +1208,7 @@ export class AudioEngine {
     if (!plan.events.length && !audio.length && !(take?.enabled && take.volume &&
         voiceSlice(voiceTime(project, take), take.buffer.duration, 0, plan.end)))
       throw Error('Add notes, an audible audio track or a voice take first.');
-    const duration = plan.end + Math.max(2,spaceTail(project.space));
+    const duration = plan.end + Math.max(2,spaceTail(project.space)+expressionTail(plan));
     if (duration > 600) throw Error('WAV export currently supports up to ten minutes of audio.');
     const rate = this.context.sampleRate;
     const frames = Math.round(duration * rate);
@@ -1294,7 +1302,7 @@ export class AudioEngine {
 
     signal.throwIfAborted();
     const plan = buildPlan(project);
-    const tailSeconds = Math.max(2,spaceTail(project.space));
+    const tailSeconds = Math.max(2,spaceTail(project.space)+expressionTail(plan));
     const duration = plan.end + tailSeconds;
 
     if (!plan.events.length && !audibleAudio(project).length && !(voiceTake?.enabled && voiceTake.volume &&

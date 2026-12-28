@@ -1,9 +1,10 @@
 import { DEFAULT_ARTICULATION, type ArticulationSettings } from '../core/articulation';
 import { appendCompanions, type SamplePartner } from './companion';
-import { activeImpact, familyOf } from '../core/modelling';
+import { activeImpact, activeSustained, familyOf } from '../core/modelling';
 import { isFretted } from '../core/families';
 import type { StruckSettings } from '../core/struck';
-import { impactStroke, strokeFor, type Stroke } from './articulation';
+import type { Sustained } from '../core/sustained';
+import { activeStroke, sustainedStroke, impactStroke, strokeFor, type Stroke } from './articulation';
 import { stringLayout } from './string-layout';
 import type { Note } from '../core/project';
 import { random01, blendAttenuation, type Touch } from './feel';
@@ -78,6 +79,7 @@ export function attackAttenuation(event: Event) {
 }
 
 export interface PlaybackPlan {
+  sustained?: Map<string,Sustained>;
   impacts?: Map<string, StruckSettings>;
   articulations?: Map<string, ArticulationSettings>;
   attacks?: Map<string, Map<string, Attack>>;
@@ -91,6 +93,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   const lanes: Lane[] = [];
   const events: Event[] = [];
   const tempo = new TempoMap(project);
+  const voices=new Map<string,Sustained>();
   const impacts = new Map<string, StruckSettings>();
   const articulations = new Map<string, ArticulationSettings>();
   const controls = new Map<string, AutomationPoint[]>();
@@ -102,17 +105,41 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   for (const source of audibleTracks(project)) {
     if (audioSolo && !source.solo) continue;
     const runs = renderTrackSections(source);
+    const family=familyOf(source);
+    const profile=activeSustained(source);
+    const sustained=profile?.enabled?{...profile}:undefined;
+    if(sustained) voices.set(source.id,sustained);
     const impact = activeImpact(source);
     const struck = impact?.enabled ? { ...impact } : undefined;
     if (struck) impacts.set(source.id,struck);
-    const strings = source.modelling ? isFretted(familyOf(source)) : !source.instrument.isDrum;
+    const strings = isFretted(family);
     const articulated = strings && (source.articulation?.physical?.enabled ||
-      source.notes.some(note => note.actions || (note.articulation && note.articulation !== 'normal')));
+      source.notes.some(note => (note.actions && !note.actions.expression?.family) || (note.articulation && note.articulation !== 'normal')));
     // Keep an editable settings cell, separate from immutable project history.
     // Time windows, monitor isolation and loop cursors share the same cell.
     const settings = { ...(source.articulation ?? DEFAULT_ARTICULATION) };
     const positions = articulated ? stringLayout(source, runs.flatMap(r => r.track.notes), tempo) : undefined;
     const part=perform?.(source,runs,positions);
+    // Link to the closest sounding predecessor of a distinct attack group.
+    // Avoid quadratic pair searches in large sustained parts.
+    const links=new Map<Note,Note>();
+    if(sustained?.enabled) {
+      const timeline=runs.flatMap(r=>r.track.notes).filter(n=>n.velocity).sort((a,b)=>a.start-b.start);
+      let prev=-1;
+      for(let i=0;i<timeline.length;i++) {
+        const n=timeline[i];
+        if(i && timeline[i-1].start<n.start) prev=i-1;
+        if(prev<0 || n.actions?.expression?.family!==family ||
+          !(n.actions.expression.legato || n.actions.transition==='slide')) continue;
+        let best:Note|undefined;
+        for(let j=prev;j>=0 && j>prev-128 && timeline[j].start===timeline[prev].start;j--){
+          const p=timeline[j];
+          if(tempo.secondsAt(p.start+p.duration)+.04>=tempo.secondsAt(n.start) &&
+              (!best || Math.abs(n.key-p.key)<Math.abs(n.key-best.key))) best=p;
+        }
+        if(best) links.set(n,best);
+      }
+    }
     if (positions) articulations.set(source.id, settings);
     const timings = new Map<Note, { start: number; offs: Event[] }[]>();
     const cells = new Map<string, Attack>();
@@ -164,7 +191,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
 
         for (const { note, start, finish, touch } of notes) {
           const position = positions?.get(note);
-          const stroke = struck ? impactStroke(source,note,voice,struck,project.seed,finish-start) : position && strokeFor(source, note, voice, position, settings, project.seed, finish - start, tempo);
+          const stroke = sustained?.enabled ? sustainedStroke(source,note,voice,sustained,project.seed,finish-start,links.get(note)) : struck ? impactStroke(source,note,voice,struck,project.seed,finish-start) : position && strokeFor(source, note, voice, position, settings, project.seed, finish - start, tempo);
           const offs: Event[] = [];
           if (position) {
             const voices = timings.get(note) ?? [];
@@ -261,7 +288,20 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   if (events.length > 640000)
     throw Error('Playback event limit exceeded.');
 
-  return { lanes, events, end, ...(impacts.size && { impacts }), ...(articulations.size && { articulations }), ...(attacks && { attacks }) };
+  return { lanes, events, end, ...(voices.size && {sustained:voices}), ...(impacts.size && { impacts }), ...(articulations.size && { articulations }), ...(attacks && { attacks }) };
+}
+
+// The written gate can end while the resonator is still audible. Don't
+// change arrangement lengths or move the loop boundary to accommodate a tail.
+export function expressionTail(plan:PlaybackPlan) {
+  let extra=0;
+  for(const event of plan.events) {
+    if(event.on || !event.stroke?.expression || !activeStroke(event.stroke)) continue;
+    const e=event.stroke.expression;
+    const seconds=e.release==='ring' ? (event.stroke.sustained?3.5:7) : e.release==='gradual' ? (e.releaseMs??420)/1000 : 0;
+    if(seconds) extra=Math.max(extra,event.time+seconds-plan.end);
+  }
+  return extra;
 }
 
 export function eventOrder(event: Event): number {

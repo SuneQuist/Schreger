@@ -55,6 +55,8 @@ const assert = require('node:assert/strict');
     assert.equal(await field('Q').inputValue(), '2.34');
     await click('Dynamics');
     await click('Slap bass');
+    assert.equal(await knob('Sidechain HP').count(),0);
+    await board.getByText('Advanced compression', { exact:true }).click();
     assert.equal(await knob('Sidechain HP').inputValue(), '68');
     await knob('Attack').press('ArrowUp');
     assert.equal(await knob('Attack').inputValue(), '9.1');

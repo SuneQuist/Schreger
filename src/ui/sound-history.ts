@@ -1,4 +1,4 @@
-import { activeImpact } from '../core/modelling';
+import { activeImpact, activeSustained } from '../core/modelling';
 import { sectionsForTrack } from '../core/arrangement';
 import { sectionSound, sectionSourceStart } from '../core/arrangement-render';
 import { barBoundaries, barTicks, songTicks, type Project } from '../core/project';
@@ -36,6 +36,10 @@ export function canApplySoundHistory(previous: Project, next: Project): boolean 
     // A held voice owns its initial settings. Existing scheduled attacks
     // use a live cell, so changing only the current exciter can keep playing.
     if (previousTrack.modelling !== nextTrack.modelling) {
+      const a=activeSustained(previousTrack), b=activeSustained(nextTrack);
+      if(a?.enabled && b?.enabled && a.family===b.family)
+        nextTrackStructure.modelling={...nextTrack.modelling,
+          sustained:{...nextTrack.modelling?.sustained,[a.family]:a}};
       const before = activeImpact(previousTrack), after = activeImpact(nextTrack);
       if (before?.enabled && after?.enabled && before.family === after.family) {
         nextTrackStructure.modelling = { ...nextTrack.modelling,

@@ -75,7 +75,47 @@ export interface FretSettings {
 export function defaultFrets(): FretSettings {
   return { enabled:true, material:'steel', hardness:64, restitution:42, friction:32, direction:72, residual:28 };
 }
+// Enabling the extended mode explicitly keeps older projects and velocity
+// comparisons reproducible. The electrical pickup can be used independently.
+export interface VibrationSettings {
+  enabled: boolean;
+  coupling: number;
+  body: number;
+}
+export function defaultVibration(): VibrationSettings {
+  return { enabled:true, coupling:42, body:45 };
+}
+export const PICKUPS = [
+  { id:'single', label:'Single-coil' },
+  { id:'double', label:'Humbucker' },
+  { id:'split', label:'Split-coil' }
+] as const;
+export type Coil = typeof PICKUPS[number]['id'];
+export interface PickupSettings {
+  coil: Coil;
+  active: boolean;
+  blend: number;
+  height: number;
+  angle: number;
+  width: number;
+  magnet: number;
+  resonance: number;
+  cable: number; // pF
+  volume: number;
+  tone: number;
+}
+export function pickupPreset(coil: Coil): PickupSettings {
+  const values = {
+    single: [34, 47, 22, 38, 64, 420, 88],
+    double: [55, 53, 58, 42, 44, 500, 76],
+    split: [68, 51, 36, 36, 50, 550, 80]
+  } as const;
+  const [blend, height, width, magnet, resonance, cable, tone] = values[coil];
+  return { coil, active:false, blend, height, angle:0, width, magnet, resonance, cable, tone, volume:100 };
+}
 export interface PhysicalSettings {
+  vibration?: VibrationSettings;
+  electronics?: PickupSettings;
   frets?: FretSettings;
   enabled: boolean;
   quality: 'eco' | 'standard' | 'high';
@@ -154,6 +194,18 @@ function readFrets(raw: unknown): FretSettings {
     hardness:number(f.hardness), restitution:number(f.restitution), friction:number(f.friction),
     direction:number(f.direction), residual:number(f.residual) };
 }
+function readVibration(raw: unknown): VibrationSettings {
+  const v=record(raw);
+  return { enabled:enabled(v.enabled), coupling:number(v.coupling), body:number(v.body) };
+}
+function readPickup(raw: unknown): PickupSettings {
+  const v=record(raw);
+  return {
+    coil:choice(v.coil,PICKUPS.map(c=>c.id)),active:enabled(v.active), blend:number(v.blend),
+    height:number(v.height), angle:number(v.angle,-30,30), width:number(v.width), magnet:number(v.magnet),
+    resonance:number(v.resonance), cable:number(v.cable,50,1500), volume:number(v.volume), tone:number(v.tone)
+  };
+}
 const materialNames = MATERIALS.map(m => m.id);
 export function readPhysical(raw: unknown): PhysicalSettings {
   const p = record(raw), m = record(p.material), s = record(p.strings), c = record(p.contact), b = record(p.companion);
@@ -172,6 +224,8 @@ export function readPhysical(raw: unknown): PhysicalSettings {
       bankMSB: number(a.bankMSB, 0, 127), bankLSB: number(a.bankLSB, 0, 127) };
   }
   return {
+    ...(p.vibration !== undefined && { vibration:readVibration(p.vibration) }),
+    ...(p.electronics !== undefined && { electronics:readPickup(p.electronics) }),
     ...(p.frets !== undefined && { frets:readFrets(p.frets) }),
     enabled: enabled(p.enabled), quality: choice(p.quality, ['eco','standard','high']), companion,
     material: { preset: choice(m.preset, materialNames), stiffness: number(m.stiffness), density: number(m.density),

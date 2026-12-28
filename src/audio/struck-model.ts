@@ -1,5 +1,6 @@
 import { impactFor, type StruckFamily, type StruckSettings } from '../core/struck';
-import type { Stroke } from './articulation';
+import type { Expression } from '../core/expression';
+import { replacesSample, type Stroke } from './articulation';
 import type { StringChannel } from './bass-model';
 import type { Touch } from './feel';
 
@@ -134,17 +135,23 @@ class ImpactVoice {
   private nextHit = Infinity;
   private repeat = false;
   private muteAt = Infinity;
+  private gesture?:Expression;
+  private level=1;
+  private liftGain=1;
 
   constructor(private rate:number, readonly channel:number, readonly key:number, velocity:number,
     stroke:Stroke, s:StruckSettings, touch?:Touch, old?:ImpactVoice) {
     this.id = stroke.stringId;
     this.family = s.family;
-    this.gain = s.blend / 100;
-    const p = impactFor(s, key);
+    const e=this.gesture=stroke.expression;
+    this.gain = replacesSample(stroke) ? 1 : s.blend / 100;
+    const hit = impactFor(s, key);
+    const p=e?.attack==='Soft hammer'?{...hit,hardness:hit.hardness*.35,noise:hit.noise*.6}
+      :e?.attack==='Stick'?{...hit,hardness:70+.3*hit.hardness,position:.68*hit.position+30}:hit;
     const drum = s.family === 'drums', piano = s.family === 'piano', keys = s.family === 'keys';
     const part = drum ? kit(key) : undefined;
     const plate = part === 'hat' || part === 'cymbal';
-    const technique = drum ? p.technique : undefined;
+    const technique = drum ? e?.attack==='Ghost'?'ghost':e?.attack==='Brush'?'brush':e?.attack==='Rim'?'rim':p.technique : undefined;
     const brush = technique === 'brush', rim = technique === 'rim' || part === 'snare' && key === 37;
     const q = s.quality === 'eco' ? 8 : s.quality === 'standard' ? 15 : 25;
     this.modes = new Modes(rate,q + 8);
@@ -255,6 +262,7 @@ class ImpactVoice {
     const flam = technique === 'flam';
     this.repeat = technique === 'roll';
     if (flam || this.repeat) this.nextHit = Math.round(rate * (flam ? .029 : .061));
+    if(e?.release==='gradual') this.liftGain=Math.exp(-9/(rate*Math.max(.003,(e.releaseMs??420)/1000)));
     if (technique === 'choke') this.muteAt = Math.round(.046 * rate);
     this.strike(flam ? .42 : this.repeat ? .68 : 1);
   }
@@ -280,6 +288,8 @@ class ImpactVoice {
     this.modes.excite(.065 * this.coupling * resonance * velocity / 127);
   }
   lift(choke = false) {
+    if(!choke && this.gesture?.release==='ring') return;
+    if(this.gesture?.release==='choke') choke=true;
     if (!this.off && this.family !== 'drums')
       this.contact += this.contactLevel * .23 / (1 + this.age / this.rate);
     this.off = true;
@@ -296,7 +306,7 @@ class ImpactVoice {
     const mod = cc[1] / 16256 * .012 + param.pressure / 127 * .003;
     const tone = 1 - Math.exp(-TAU * (480 + 16000 * (cc[74]/16256) ** 2) / this.rate);
     const pedal = this.family === 'keys' || this.family === 'piano' ? clip(cc[64]/16256,0,1) : 0;
-    const lift = this.off && this.family !== 'drums' ? Math.exp(-this.releaseLoss * (1 - pedal)**2) : 1;
+    const lift = this.off && this.gesture?.release==='gradual' ? this.liftGain : this.off && this.family !== 'drums' ? Math.exp(-this.releaseLoss * (1 - pedal)**2) : 1;
     const choke = Math.exp(-1 / (.004 * this.rate));
 
     for (let i=start; i<start+count; i++,this.age++) {
@@ -313,7 +323,16 @@ class ImpactVoice {
         const depth = this.playerVibrato
           ? mod + this.playerVibrato * Math.min(1,this.age / (.26 * this.rate)) : mod;
         const vibrato = depth ? depth * Math.sin(TAU * 5.3 * this.age / this.rate) : 0;
-        this.modes.tune(tuning * (1 + this.stretch + vibrato));
+        let movement=0;
+        const e=this.gesture;
+        if(e && (e.vibrato||e.tremolo)) {
+          const time=this.age/this.rate-(e.onset??0)/1000;
+          const weight=clip(time*75,0,1)*(e.span?clip((e.span/1000-time)*75,0,1):1);
+          const phase=Math.sin(TAU*(e.rate??5.4)*time);
+          movement=weight*phase*(e.vibrato??0)*.00057762;
+          this.level=1-weight*(1-phase)*(e.tremolo??0)/200;
+        }
+        this.modes.tune(tuning * (1 + this.stretch + vibrato + movement));
       }
       this.stretch *= this.recovery;
       const wave = this.modes.step();
@@ -328,7 +347,7 @@ class ImpactVoice {
       this.filter += tone * (this.envelope * sound - this.filter);
       this.release *= this.choke || this.age >= this.muteAt ? choke : lift;
       const fade = this.age > this.fade ? (this.end - this.age) / (this.end - this.fade) : 1;
-      const out = this.filter * this.release * fade;
+      const out = this.filter * this.release * fade * this.level;
       left[i] += l * out;
       right[i] += r * out;
     }

@@ -1,3 +1,6 @@
+import { isSustained } from './sustained';
+import { readExpression, type Expression } from './expression';
+
 // Performance gestures are independent of written score accents and the bank's
 // program number. An absent gesture has the same meaning as Normal.
 export const ARTICULATIONS = [
@@ -51,6 +54,7 @@ export const strikes = ['finger','pick','slap','pop','tap'] as const;
 export const mutes = ['none','light','palm','heavy','dead'] as const;
 export const transitions = ['normal','hammer','pull','slide','bend'] as const;
 export interface NoteActions {
+  expression?: Expression;
   strike: typeof strikes[number];
   mute: typeof mutes[number];
   transition: typeof transitions[number];
@@ -67,6 +71,8 @@ export function quickActions(kind?: Articulation): NoteActions {
 }
 
 export function fallbackTechnique(a: NoteActions): Articulation {
+  if (a.expression?.family) return 'normal';
+  if (a.mute === 'dead' && a.expression?.delay) return a.strike;
   if (a.mute === 'dead') return 'dead';
   if (a.transition !== 'normal' && a.transition !== 'bend') return a.transition;
   if (a.strike === 'finger' && a.mute === 'palm') return 'palmMute';
@@ -77,9 +83,24 @@ export function readActions(raw: unknown): NoteActions {
   if (!raw || typeof raw !== 'object') throw Error('Invalid playing actions.');
   const a = raw as NoteActions;
   if (!strikes.includes(a.strike) || !mutes.includes(a.mute) || !transitions.includes(a.transition) ||
-      !Number.isFinite(a.bend) || a.bend < -12 || a.bend > 12 || (a.mute === 'dead' && a.transition !== 'normal'))
+      !Number.isFinite(a.bend) || a.bend < -12 || a.bend > 12 || (a.mute === 'dead' && !a.expression?.delay && a.transition !== 'normal'))
     throw Error('Invalid strike, damping or transition.');
-  return { strike:a.strike, mute:a.mute, transition:a.transition, bend:a.bend };
+  const expression = a.expression === undefined ? undefined : readExpression(a.expression);
+  if (expression) {
+    const {family,legato,release,fingerMute,delay,fade,pressure,growl,harmonic,vibrato,tremolo}=expression;
+    const pitched=family && isSustained(family);
+    const invalid=family && (a.strike!=='finger' || a.mute!=='none' || release==='finger' ||
+        (a.transition!=='normal' && !(pitched && (a.transition==='bend'||a.transition==='slide'))) ||
+        (legato && !pitched) || (vibrato && !pitched && family!=='keys') ||
+        (harmonic && family!=='bowed'));
+    if (invalid || (legato && a.transition!=='normal') ||
+      (fingerMute && a.mute!=='heavy') ||
+      (a.mute==='none' && (delay || fade || pressure!==undefined)) ||
+      (a.mute==='dead' && !delay && (legato||vibrato||tremolo||harmonic||release==='ring')) ||
+      (growl && family!=='brass' && family!=='reed' && family!=='voice'))
+      throw Error('Incompatible playing actions.');
+  }
+  return { strike:a.strike, mute:a.mute, transition:a.transition, bend:a.bend, ...(expression && {expression}) };
 }
 
 export function actionLabel(a: NoteActions, short = false) {
@@ -89,6 +110,12 @@ export function actionLabel(a: NoteActions, short = false) {
   const bend = (a.bend > 0 ? '+' : '') + a.bend;
   const link = a.transition === 'bend' ? (short ? 'B' + bend : 'Bend ' + bend + ' st') :
     ARTICULATIONS.find(v => v.id === a.transition)?.[short ? 'short' : 'label'];
-  return [short ? technique.short : technique.label, mute[a.mute], a.transition !== 'normal' && link]
+  const e=a.expression;
+  const labels={natural:'',ring:'Let ring',gradual:'Gradual mute',choke:'Choke',finger:'Finger release'};
+  return [e?.attack ? short ? e.attack.slice(0,3) : e.attack : short ? technique.short : technique.label,
+    e?.fingerMute?'Finger mute':mute[a.mute], e?.delay && !short && ('after '+e.delay+' ms'),
+    a.transition !== 'normal' && link, e?.legato && 'Legato', e?.vibrato && (short?'V':'Vibrato'),
+    e?.tremolo && (short?'Tr':'Tremolo'),e?.harmonic && (short?'Harm':'Harmonic'),e?.growl && (short?'Gr':'Growl'),
+    e?.release && labels[e.release]]
     .filter(Boolean).join(short ? '·' : ' · ');
 }

@@ -3,8 +3,10 @@
   import { DEFAULT_ARTICULATION, type ArticulationSettings } from '../core/articulation';
   import { familyOf, frettedPreset } from '../core/modelling';
   import { FAMILIES } from '../core/families';
-  import { FRET_MATERIALS, defaultFrets, MATERIALS, DEFAULT_PHYSICAL as defaults, materialPreset, eightStringBass,
+  import PickupPanel from './PickupPanel.svelte';
+  import { FRET_MATERIALS, defaultVibration, defaultFrets, MATERIALS, DEFAULT_PHYSICAL as defaults, materialPreset, eightStringBass,
     type MaterialId, type PhysicalSettings, type CompanionSettings } from '../core/physical';
+  import AdvancedControls from './AdvancedControls.svelte';
   import SoundKnob from './SoundKnob.svelte';
 
   let { track, presets, mode, disabled, playing = false, onChange, onPreview }: {
@@ -31,7 +33,7 @@
   let sample = $derived(c.alternate ? patchId({ ...track.instrument, ...c.alternate }) : '');
   function update(patch: Partial<PhysicalSettings>, preview = false) {
     const physical = { ...p, enabled:true, ...patch };
-    const next = { ...base, ...(physical.enabled && { enabled:true, blend:base.blend || (patch.enabled ? DEFAULT_ARTICULATION.blend : 0) }), physical };
+    const next = { ...base, ...(physical.enabled && { enabled:true, blend:base.blend || ((patch.enabled || !p.enabled) ? DEFAULT_ARTICULATION.blend : 0) }), physical };
     (preview ? onPreview : onChange)?.(next);
   }
   function companion(patch: Partial<CompanionSettings>, preview = false) {
@@ -43,6 +45,7 @@
     const { name, bankMSB, bankLSB, program } = patch;
     companion({ alternate:{ name, bankMSB, bankLSB, program } });
   }
+  const easyMaterial = new Set(['harmonics','decay','damping']);
   const material = [['stiffness','Stiffness'],['density','Density'],['damping','Material damping'],['roughness','Roughness'],
     ['hardness','Impact hardness'],['harmonics','Harmonics'],['decay','Harmonic decay'],['inharmonicity','Inharmonicity'],['resonance','Resonance']] as const;
   const strings = [['gauge','Gauge'],['tension','Tension'],['action','Action height'],['sympathy','Sympathy'],['pickup','Pickup position']] as const;
@@ -55,12 +58,18 @@
     ['damping','Damping',0,100,1,'%'],['attack','Attack',0,100,1,'%'],['release','Release',0,100,1,'%'],
     ['pan','Pan',-100,100,1,''],['noise','Mechanical noise',0,100,1,'%']
   ] as const;
+  const companionHints:Record<string,string> = {
+    Detune:'Fine-tunes the companion for a gentle shimmer.',
+    Attack:'Higher values make the companion fade in more gradually.',
+    Release:'Higher values lengthen the fade after key-up.',
+    Pan:'Moves the companion left or right.'
+  };
   let locked = $derived(disabled || (playing && (!p.enabled || !base.enabled || (c.enabled && !!c.alternate))));
 </script>
 
 {#snippet knob(label:string, value:number, reset:number, set:(value:number, preview:boolean)=>void,
-  min=0, max=100, step=1, unit='%')}
-  <SoundKnob {label} {value} defaultValue={reset} {min} {max} {step} {unit} bipolar={label === 'Pan'}
+  min=0, max=100, step=1, unit='%',help?:string)}
+  <SoundKnob {label} {help} {value} defaultValue={reset} {min} {max} {step} {unit} bipolar={label === 'Pan'}
     disabled={locked} onPreview={v=>set(v,true)} onChange={v=>set(v,false)} />
 {/snippet}
 
@@ -73,16 +82,18 @@
         <option value="eco">Eco</option><option value="standard">Standard</option><option value="high">High</option>
       </select>
     </label>
-    <button disabled={disabled || playing} onclick={()=>update(frettedPreset(family))}>Load {FAMILIES.find(v=>v.id===family)?.label} model</button>
+    <button disabled={disabled || playing} onclick={()=>update({...frettedPreset(family),vibration:defaultVibration()})}>Load {FAMILIES.find(v=>v.id===family)?.label} model</button>
     {#if family==='bass'}
-      <button disabled={disabled || playing} onclick={()=>update({...eightStringBass(),frets:defaultFrets()})}>Eight-string bass</button>
+      <button disabled={disabled || playing} onclick={()=>update({...eightStringBass(),frets:defaultFrets(),vibration:defaultVibration()})}>Eight-string bass</button>
     {/if}
   </div>
   <small>
     {#if playing && locked}Stop playback to change the model or sampled pairs.
-    {:else if p.enabled && base.enabled && base.blend}Normal notes use a finger stroke. Changes affect the next strike.
+    {:else if p.enabled && base.enabled && base.blend}Changes start on the next strike. Strings already ringing keep their sound.
+    {:else if p.enabled && !base.blend}Raise Simulation blend in Articulation to hear the string model.
     {:else}Adjusting these controls enables the physical model. Use Articulation to bypass all simulation.{/if}
   </small>
+  <small>Higher quality keeps more overtones and uses more processing power.</small>
 {/snippet}
 
 {#snippet materialPicker()}
@@ -98,15 +109,14 @@
 
 <section aria-label={mode === 'strings' ? 'String construction' : mode === 'contact' ? 'Physical contact' : 'Material model'}>
   {#if mode === 'contact'}
-    <details>
-      <summary>Contact and release</summary>
+    <AdvancedControls label="Contact and release">
       {@render toolbar()}
       <div class="physical-knobs">
         {#each contacts as [key,label]}
           {@render knob(label,p.contact[key],defaults.contact[key],(v,live)=>update({contact:{...p.contact,[key]:v}},live))}
         {/each}
       </div>
-    </details>
+    </AdvancedControls>
   {:else}
     {@render toolbar()}
     <div class="row divided">
@@ -121,26 +131,43 @@
       {/if}
     </div>
     {#if mode === 'material'}
-      <small>Lower harmonic decay lets high frequencies ring longer. Blend at 100% replaces the main SoundFont voice.</small>
+      <small>Choose a material to set the attack and ringing tone. Blend at 100% replaces the main SoundFont voice.</small>
       <div class="physical-knobs">
         {@render knob('Simulation blend',base.blend,DEFAULT_ARTICULATION.blend,(v,live)=>
           (live ? onPreview : onChange)?.({...base,enabled:true,physical:{...p,enabled:true},blend:v}))}
-        {#each material as [key,label]}
+        {#each material.filter(([key])=>easyMaterial.has(key)) as [key,label]}
           {@render knob(label,p.material[key],defaults.material[key],(v,live)=>update({material:{...p.material,preset:'custom',[key]:v}},live))}
         {/each}
       </div>
+      <AdvancedControls label="Advanced material properties">
+        <div class="physical-knobs">
+          {#each material.filter(([key])=>!easyMaterial.has(key)) as [key,label]}
+            {@render knob(label,p.material[key],defaults.material[key],(v,live)=>update({material:{...p.material,preset:'custom',[key]:v}},live),
+              0,100,1,'%',key==='resonance'?'Stronger resonance keeps the string ringing longer.':undefined)}
+          {/each}
+        </div>
+      </AdvancedControls>
     {:else}
-      <small>Lower the action for more fret contact. Position runs from bridge to neck.</small>
+      <small>Material shapes the ringing tone. Flat winding softens the highs and reduces finger noise.</small>
       <div class="physical-knobs">
-        {#each strings as [key,label]}
+        {#each strings.filter(([key])=>key==='gauge'||key==='action') as [key,label]}
           {@render knob(label,p.strings[key],defaults.strings[key],(v,live)=>update({strings:{...p.strings,[key]:v}},live))}
         {/each}
-        {@render knob('Scale length',p.strings.scale,34,(v,live)=>update({strings:{...p.strings,scale:v}},live),20,40,.1,' in')}
         {#each shared as [key,label]}
           {@render knob(label,base[key],DEFAULT_ARTICULATION[key],(v,live)=>
             (live ? onPreview : onChange)?.({...base,enabled:true,physical:{...p,enabled:true},[key]:v}))}
         {/each}
       </div>
+      <AdvancedControls label="Advanced string construction">
+        <div class="physical-knobs">
+          {#each strings.filter(([key])=>key!=='gauge'&&key!=='action') as [key,label]}
+            {@render knob(key==='pickup'&&family!=='bass'&&family!=='electric'?'Listening point':label,
+              p.strings[key],defaults.strings[key],(v,live)=>update({strings:{...p.strings,[key]:v}},live))}
+          {/each}
+          {@render knob('Scale length',p.strings.scale,34,(v,live)=>update({strings:{...p.strings,scale:v}},live),20,40,.1,' in')}
+        </div>
+      </AdvancedControls>
+      <PickupPanel {p} {family} disabled={locked} {update} />
       <div class="row divided">
         <label><input type="checkbox" checked={!!p.frets?.enabled && p.enabled && base.enabled} disabled={locked}
           onchange={e=>update({frets:{...frets,enabled:e.currentTarget.checked}})} /> Dynamic fret contact</label>
@@ -153,12 +180,14 @@
         {/if}
       </div>
       {#if frets.enabled}
-        <small>Higher strike direction pushes toward the frets. Raise action for more clearance or lower restitution to absorb more energy.</small>
-        <div class="physical-knobs">
-          {#each fretControls as [key,label]}
-            {@render knob(label,frets[key],fretDefaults[key],(v,live)=>update({frets:{...frets,[key]:v}},live))}
-          {/each}
-        </div>
+        <small>Hard strikes bounce off the frets. Fret material changes the edge of each collision.</small>
+        <AdvancedControls label="Advanced fret contact">
+          <div class="physical-knobs">
+            {#each fretControls as [key,label]}
+              {@render knob(label,frets[key],fretDefaults[key],(v,live)=>update({frets:{...frets,[key]:v}},live))}
+            {/each}
+          </div>
+        </AdvancedControls>
       {:else}
         <small>Enable contact to let the frets push back on the string during hard strikes.</small>
       {/if}
@@ -191,13 +220,22 @@
         {/if}
       </div>
       {#if c.enabled}
+        <small>Per string sets how many partners play. Strike sets their attack. Companion material colours the modelled tone.</small>
         <small>{#if c.alternate}The alternate preset plays on separate attacks in playback and WAV. Auditions and connected gestures use modelled strings.
           {:else}Velocity at 50% follows the main string. A dead note mutes the whole pair.{/if}</small>
-        <div class="physical-knobs">
-          {#each partners as [key,label,min,max,step,unit]}
-            {@render knob(label,c[key],defaults.companion[key],(v,live)=>companion({[key]:v},live),min,max,step,unit)}
-          {/each}
-        </div>
+        {#snippet companionControls(advanced:boolean)}
+          <div class="physical-knobs">
+            {#each partners.filter(([key])=>['interval','volume'].includes(key)!==advanced) as [key,label,min,max,step,unit]}
+              {@render knob(label,c[key],defaults.companion[key],(v,live)=>companion({[key]:v},live),min,max,step,unit,companionHints[label])}
+            {/each}
+          </div>
+        {/snippet}
+        {@render companionControls(false)}
+        <AdvancedControls label="Advanced companion settings">
+          {@render companionControls(true)}
+        </AdvancedControls>
+      {:else}
+        <small>Adds one or more strings that sound alongside each main string.</small>
       {/if}
     {/if}
   {/if}
@@ -208,9 +246,7 @@
   .row, label { display:flex; flex-wrap:wrap; align-items:center; gap:7px; min-width:0; }
   .row { gap:10px 20px; margin:4px 0 8px; }
   .divided { border-top:1px solid #444; padding-top:12px; margin-top:14px; }
-  label, summary { font-size:13px; }
-  summary { cursor:pointer; padding:4px 0; }
-  details[open] summary { margin-bottom:10px; }
+  label { font-size:13px; }
   select { min-width:0; max-width:100%; }
   small { display:block; line-height:1.55; color:#bfbfbf; }
   .physical-knobs { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(118px,100%),1fr)); gap:18px 8px; margin:16px 0 5px; }

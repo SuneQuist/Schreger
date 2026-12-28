@@ -64,10 +64,10 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
     }
     // Sample-domain edits are private to the struck key. The string model
     // owns linked attacks and dead strikes, which never reach this hook.
-    if (activeStroke(shape.stroke) && shape.stroke.struck) {
+    if (activeStroke(shape.stroke) && (shape.stroke.struck || shape.stroke.sustained)) {
       // Share a single strike between the model and the sample. Taper the
       // sample onset as its weight decreases. Leave a zero blend untouched.
-      const wet = shape.stroke.struck.blend / 100;
+      const wet = (shape.stroke.struck ?? shape.stroke.sustained!).blend / 100;
       g[48] = Math.min(1440,g[48] + Math.round(-200 * Math.log10(Math.max(.001,1-wet))));
       if (g[34] !== -32768) g[34] = Math.max(g[34],Math.round(1200*Math.log2(.001 + .006*wet)));
     } else if (activeStroke(shape.stroke)) {
@@ -78,8 +78,9 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
         if (g[index] !== -32768) g[index] = Math.min(g[index], Math.round(1200 * Math.log2(seconds)));
       };
       g[48] = Math.min(1440, g[48] + Math.round(-200 * Math.log10(Math.max(.001, 1 - weight))));
-      if (shape.stroke.mute && shape.stroke.mute !== 'dead') {
-        const amount = shape.stroke.mute === 'heavy' ? 1 : shape.stroke.mute === 'palm' ? .72 : .34;
+      if (shape.stroke.mute && shape.stroke.mute !== 'dead' && shape.stroke.expression?.pressure!==0) {
+        const amount = (shape.stroke.mute === 'heavy' ? 1 : shape.stroke.mute === 'palm' ? .72 : .34) *
+          (shape.stroke.expression?.pressure ?? 100)/100;
         limit(35, .02); limit(36, .34 - amount * .3); limit(38, .1 - amount * .075);
         g[37] = Math.max(Math.round(780 * amount), g[37]);
         g[8] = Math.max(1500, Math.min(11500 - Math.round(4600 * amount), g[8]));
@@ -96,6 +97,21 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
         g[8] = Math.min(13500, g[8] + 900);
       }
       limit(38, .035 + .11 * (1 - settings.damping / 100));
+    }
+    if(activeStroke(shape.stroke) && shape.stroke.expression) {
+      const e=shape.stroke.expression;
+      if(e.vibrato) g[6]=Math.min(12000,g[6]+Math.round(e.vibrato));
+      if(e.tremolo) g[13]=Math.min(960,g[13]+Math.round(e.tremolo*1.25));
+      if(e.vibrato || e.tremolo) {
+        const freq=Math.round(1200*Math.log2((e.rate??5.4)/8.176));
+        const start=Math.round(1200*Math.log2(Math.max(.001,(e.onset??0)/1000)));
+        if(e.vibrato){g[23]=start; g[24]=freq;}
+        if(e.tremolo){g[21]=start; g[22]=freq;}
+      }
+      if(e.release && e.release!=='natural') {
+        const time=e.release==='ring'?2.4:e.release==='choke'?.006:e.release==='gradual'?(e.releaseMs??420)/1000:.12;
+        g[38]=Math.round(1200*Math.log2(Math.max(.001,time)));
+      }
     }
     if (shape.companion) {
       const { parent, index } = shape.companion;

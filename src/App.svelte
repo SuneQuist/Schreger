@@ -1,7 +1,9 @@
 <script lang="ts">
   import type { RecordingSpace } from './core/space';
   import { stagePositions } from './core/stage';
-  import { activeImpact, beginStrings, changeFamily, changeLayout, fingeringPatch, withImpact, highQualityRender } from './core/modelling';
+  import { defaultSustained, isSustained, withSustained, type Sustained } from './core/sustained';
+  import { defaultStruck } from './core/struck';
+  import { familyOf, isStruck, activeImpact, activeSustained, beginStrings, changeFamily, changeLayout, fingeringPatch, withImpact, highQualityRender } from './core/modelling';
   import type { StruckSettings } from './core/struck';
   import type { Articulation, ArticulationSettings } from './core/articulation';
   import { applyRealism, applySuggested, type PresetId } from './core/realism-presets';
@@ -545,6 +547,7 @@
       engine?.setArticulation(track.id, track.articulation);
       const impact = activeImpact(track);
       if (impact) engine?.setImpact(track.id, impact);
+      engine?.setSustained(track.id,activeSustained(track));
     }
     engine?.setMonitorScope(selected, soundSection?.id);
   }
@@ -1625,7 +1628,17 @@
     // String assignment is a performance choice. Never trim neighbouring
     // notes as a side effect of choosing another fingering.
     const byId = new Map(edited.map(note => [note.id, note]));
-    if (changeTrack(selected.id, track => ({ ...beginStrings(track), notes: track.notes.map(note => byId.get(note.id) ?? note) }))
+    if (changeTrack(selected.id, track => {
+      const family=familyOf(track);
+      let next=beginStrings(track);
+      // A new per-note gesture and its first model activation share one undo.
+      // An explicitly disabled profile stays disabled.
+      if(edited.some(n=>n.actions?.expression?.family===family)) {
+        if(isSustained(family) && !track.modelling?.sustained?.[family]) next=withSustained(track,defaultSustained(family));
+        if(isStruck(family) && !activeImpact(track)) next=withImpact(track,{...defaultStruck(family),enabled:true});
+      }
+      return {...next,notes:track.notes.map(note=>byId.get(note.id) ?? note)};
+    })
         && edited.length === 1 && selection.length === 1) {
       const note = edited[0];
       preview(note.key, note.velocity, note.articulation, note.fingering?.string, note.actions);
@@ -1722,6 +1735,10 @@
     engine?.setSpace(project);
   }
 
+  function changeSustained(settings:Sustained) {
+    const id=selected.id;
+    if(commit(updateTrack(project,id,t=>withSustained(t,settings)),true)) engine?.setSustained(id,settings);
+  }
   function changeImpact(settings:StruckSettings) {
     const id=selected.id;
     if (commit(updateTrack(project,id,t=>withImpact(t,settings)),true)) engine?.setImpact(id,settings);
@@ -1757,8 +1774,8 @@
     try {
       const fx = project.mixEffects;
       if (!includeProject && !(format==='midi' && bakePerformance) && (project.space || project.ensemble || hasEffects(fx) || project.masterVolume > 100 ||
-        project.tracks.some(track => track.feel || track.variation || track.articulation || track.modelling?.impacts || track.modelling?.override || track.modelling?.strings || track.notes.some(n=>n.articulation || n.actions) || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
-        !window.confirm('Export just the standard score? To share the editable mix, cancel and choose Include Schreger project. Choose WAV for the recorded sound.'))
+        project.tracks.some(track => track.feel || track.variation || track.articulation || track.modelling?.impacts || track.modelling?.sustained || track.modelling?.override || track.modelling?.strings || track.notes.some(n=>n.articulation || n.actions) || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
+        !window.confirm('Standard notation omits physical gestures and the mix. Export the score alone? To keep editable settings, cancel and choose Include Schreger project. Choose WAV for the recorded sound.'))
         return;
       if (format === 'midi') {
         const data = exportMidi(project, includeProject, bakePerformance);
@@ -2329,6 +2346,7 @@
     engine?.setArticulation(selected.id, selected.articulation);
     const impact = activeImpact(selected);
     if (impact) engine?.setImpact(selected.id, impact);
+    engine?.setSustained(selected.id,activeSustained(selected));
     engine?.stopPreview();
     soundboardOpen = false;
   }
@@ -2607,6 +2625,7 @@
       {#if project.audioTracks?.length}<small>Use Save for original audio or WAV for the mix. MIDI and MusicXML omit audio.</small>{/if}
       {#if project.ensemble || project.tracks.some(t=>t.feel)}
         <label class="embed-option"><input type="checkbox" bind:checked={bakePerformance} disabled={transportLocked} /> Bake performance into MIDI</label>
+        <small>Standard MIDI omits physical gestures. Include the project to keep them in Schreger, or export WAV to hear them elsewhere.</small>
         {#if bakePerformance}
           <small>Writes played timing, lengths and velocities. The editable project keeps its original notes. Use WAV for room sound.</small>
         {/if}
@@ -2807,7 +2826,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.25">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.26">Schreger</div>
 
       <input
         class="project-name"
@@ -2915,7 +2934,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.25">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.26">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3509,7 +3528,7 @@
 {/if}
 
 {#if soundboardOpen}
-  <Soundboard score={project} {selection} onPerformance={next=>{engine?.stopPreview();commit(next);}} onSpace={changeSpace} {presets} onImpact={changeImpact} initialKey={selectedNotes[0]?.key}
+  <Soundboard score={project} {selection} onPerformance={next=>{engine?.stopPreview();commit(next);}} onSpace={changeSpace} {presets} onImpact={changeImpact} onSustained={changeSustained} initialKey={selectedNotes[0]?.key}
     onFamily={family=>{ engine?.stopPreview(); changeTrack(selected.id,t=>changeFamily(t,family)); }}
     onArticulation={changeArticulation} initialArticulation={selectedNotes[0]?.articulation} onPreset={changeRealism} onMaster={changeMaster} onEffects={changeEffects}
     onFeel={feel => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, feel })); }}

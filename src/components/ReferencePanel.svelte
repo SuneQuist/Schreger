@@ -1,0 +1,427 @@
+<script lang="ts">
+  import { onDestroy, untrack } from 'svelte';
+  import { MEDIA, clamp, type Track, type Project } from '../core/project';
+  import { noteName } from '../core/instruments';
+  import { isFretted } from '../core/families';
+  import { isSustained } from '../core/sustained';
+  import { familyOf,isStruck } from '../core/modelling';
+  import type { TestSource } from '../audio/velocity-test';
+  import { TempoMap } from '../core/tempo';
+  import type { AudioEngine } from '../audio/engine';
+  import { importAudioFiles } from '../storage/audio-project';
+  import { cut, waveform, analyse, matchTarget, colour, applyColour, suggestion, phases, partials,
+    auditionProject, type Excerpt, type Colour, type Reading } from '../audio/reference';
+
+  let {score,track,engine,selection,initialKey,playing,disabled,testing=$bindable(false),onPerformance}:{
+    score:Project;track:Track;engine?:AudioEngine;selection:readonly string[];initialKey?:number;
+    playing:boolean;disabled:boolean;testing:boolean;onPerformance:(next:Project)=>void;
+  }=$props();
+
+  // Always compare instrument defaults. Don't accidentally save a section's sound globally.
+  let source=$derived(score.tracks.find(t=>t.id===track.id) ?? track);
+  let family=$derived(familyOf(source));
+  let canModel=$derived(isFretted(family)||isStruck(family)||isSustained(family));
+  let route=$state<TestSource>('current');
+  let profile=$derived(colour(source));
+  let origin=$derived(Object.fromEntries(profile.fields.map(field=>[field.id,field.value])));
+  let draft=$state.raw<Colour>({});
+  let sliders=$derived({...origin,...draft});
+  let modified=$derived(profile.fields.some(f=>sliders[f.id]!==f.value));
+  let file=$state.raw<AudioBuffer>();
+  let fileName=$state('');
+  let inputFile:HTMLInputElement;
+  let overview=$state.raw<number[]>([]);
+  let from=$state(0),length=$state(1);
+  let mode=$state<Excerpt['mode']>(untrack(()=>selection.length ? 'notes':'pitch'));
+  let key=$state(untrack(()=>initialKey??source.notes[0]?.key??60));
+  let velocity=$state(100);
+  let start=$state(untrack(()=>new TempoMap(score).secondsAt(source.notes[0]?.start??0)));
+  let room=$state(false);
+  let phase=$state(0),partial=$state(1);
+  let ref=$state.raw<Reading>(),before=$state.raw<Reading>(),after=$state.raw<Reading>();
+  let rows=$derived([ref,before,after].filter((x):x is Reading=>!!x));
+  let advice=$derived(route==='current'&&ref&&before?suggestion(ref,before,source):undefined);
+  let maxTime=$derived(file?Math.max(0,file.duration-length):0);
+  let message=$state(''),progress=$state(''),active=$state('');
+  let match=$state(true);
+  let presetName=$state('');
+  type Saved={name:string; values:Colour};
+  let saved=$state.raw<Saved[]>([]);
+  const blocked=$derived(playing||disabled||!!progress);
+  const title=['A · Reference','B · Instrument','C · Adjusted'];
+  const ink=['#89d9ca','#ebbd7a','#bcb7fc'];
+  const fmt=(n:number)=>String(Number(n.toFixed(2)));
+  let request:AbortController|undefined;
+  let play:AudioBufferSourceNode|undefined;
+
+  function stop(){
+    request?.abort();
+    request=undefined;
+    progress='';
+    if(play){ play.onended=null; play.stop(); play.disconnect(); play=undefined; }
+    active='';
+    testing=false;
+  }
+  onDestroy(stop);
+  function invalidate(clearRef=false){
+    stop();
+    if(clearRef) ref=undefined;
+    before=after=undefined;
+    message='';
+  }
+  $effect(()=>{
+    void score; void source; void selection;
+    untrack(()=>{invalidate();draft={};if(!canModel)route='current';});
+  });
+
+  const storageKey=$derived('schreger.reference.1.'+profile.id);
+  $effect(()=>{
+    const name=storageKey;
+    untrack(()=>{
+      try{
+        const items=JSON.parse(localStorage.getItem(name)??'[]');
+        if(!Array.isArray(items)) throw Error();
+        saved=items.slice(0,40).filter(row=>{
+          try{applyColour(source,row.values);return typeof row.name==='string'&&row.name.length<=48;}catch{return false;}
+        });
+      } catch { saved=[]; }
+    });
+  });
+  function writePresets(next:Saved[]){
+    try { localStorage.setItem(storageKey,JSON.stringify(next));saved=next;presetName=''; }
+    catch { message='This browser could not save the preset.'; }
+  }
+  function save(){
+    const name=presetName.trim();
+    if(!name)return;
+    const rest=saved.filter(row=>row.name!==name);
+    if(rest.length>=40){message='Remove a preset to make space.';return;}
+    writePresets([{name,values:sliders},...rest]);
+  }
+  function adjust(value:Colour) {
+    stop(); draft=value; after=undefined; message='';
+  }
+  function apply() {
+    if(!modified||blocked||!after)return;
+    stop();
+    onPerformance({...score, tracks:score.tracks.map(t=>t.id===source.id?applyColour(t,sliders):t)});
+  }
+  function begin(note:string){
+    stop();
+    const job=new AbortController();
+    request=job;
+    progress=note;
+    testing=true;
+    message='';
+    return job;
+  }
+  function report(e:unknown,job:AbortController){
+    if(job.signal.aborted)return;
+    stop();
+    message=e instanceof Error?e.message:'Could not prepare this comparison.';
+  }
+  async function load(input:HTMLInputElement){
+    const value=input.files?.[0];
+    input.value='';
+    if(!value||blocked)return;
+    const job=begin('Reading recording…');
+    try{
+      const [audio]=await importAudioFiles({...score,audioTracks:[]},[value],0);
+      if(job.signal.aborted)return;
+      const buffer=audio[MEDIA]!.buffer;
+      if(buffer.duration<.04)throw Error('Choose a recording at least 40 ms long.');
+      file=buffer;
+      fileName=value.name;
+      from=0; length=Math.min(1,buffer.duration);
+      overview=waveform(cut(buffer,0,buffer.duration),520);
+      invalidate(true);
+    }catch(e){report(e,job);}
+  }
+  function trim(n:number,d=length){
+    length=clamp(Number.isFinite(d)?d:1,.04,Math.min(12,file?.duration??12));
+    from=clamp(Number.isFinite(n)?n:0,0,(file?.duration??length)-length);
+    invalidate(true);
+  }
+  function readRef(){
+    if(!file)throw Error('Choose a WAV or MP3 first.');
+    return ref??(ref=analyse(cut(file,from,length)));
+  }
+  async function render(tweak=false){
+    if(!engine||blocked||!file)return;
+    const job=begin('Analysing…');
+    try{
+      readRef();
+      const session=auditionProject(score,tweak?applyColour(source,sliders):source,
+        {path:route,mode,key,velocity,start,seconds:length,selection,room});
+      const blob=await engine.renderWav(session,job.signal,p=>{if(!job.signal.aborted)progress='Rendering '+Math.round(p*100)+'%';});
+      if(job.signal.aborted)return;
+      const generated=await engine.voiceContext.decodeAudioData(await blob.arrayBuffer());
+      if(job.signal.aborted)return;
+      const result=analyse(cut(generated,0,length));
+      if(tweak)after=result;else {before=result;after=undefined;}
+      stop();
+    }catch(e){report(e,job);}
+  }
+  async function listen(index:number){
+    if(!engine||blocked)return;
+    const job=begin('Preparing…');
+    try{
+      readRef();
+      const row=rows[index];
+      const ctx=engine.voiceContext;
+      await ctx.resume();
+      if(job.signal.aborted)return;
+      const c=row.clip;
+      const buffer=ctx.createBuffer(2,c.left.length,c.rate);
+      const volume=match?matchTarget(rows)/row.rms:Math.min(1,.95/row.peak);
+      for(let ch=0;ch<2;ch++){
+        const out=buffer.getChannelData(ch),x=ch?c.right:c.left;
+        for(let i=0;i<out.length;i++)out[i]=x[i]*volume*Math.min(1,i/(.002*c.rate),(out.length-i-1)/(.003*c.rate));
+      }
+      const node=ctx.createBufferSource();
+      node.buffer=buffer;
+      node.connect(ctx.destination);
+      node.onended=()=>{if(play===node)stop();};
+      play=node;
+      node.start();
+      progress='';
+      active=title[index];
+    }catch(e){report(e,job);}
+  }
+
+  const measurements:[string,(r:Reading)=>string][]=[
+    ['Estimated pitch',r=>r.hz&&r.confidence>.3?fmt(r.hz)+' Hz':'Unclear'],
+    ['Pitch confidence',r=>(r.confidence>=.65?'High ':r.confidence>.3?'Fair ':'Low ')+Math.round(r.confidence*100)+'%'],
+    ['Mean level',r=>fmt(r.level)+' dBFS'],
+    ['Peak above mean',r=>fmt(r.crest)+' dB'],
+    ['Side level¹',r=>fmt(r.width)+'%'],
+    ['Rise · 10–90%',r=>fmt(r.attack)+' ms'],
+    ['First 12 dB drop',r=>r.decay===null?'—':fmt(r.decay)+' ms'],
+    ['Brightness²',r=>Math.round(r.frames[0].centroid)+' Hz'],
+    ['Share above 1 kHz',r=>fmt(r.frames[0].high)+' dB'],
+    ['Outside harmonics',r=>r.confidence>.3?fmt(100*r.frames[0].offGrid)+'%':'Unclear']
+  ];
+  function path(bins:number[],bars=false) {
+    const top=bars ? Math.max(...bins,.00001):1;
+    return bins.map((v,i)=>{
+      const x=600*(i+.5)/bins.length;
+      const y=bars ? 47*v/top : -100*v/60;
+      return bars?'M'+x+' '+(50-y)+'v'+2*y:(i?'L':'M')+x+' '+y;
+    }).join(' ');
+  }
+</script>
+
+{#snippet wave(values:number[],label:string,color:string)}
+  <svg class="wave" role="img" aria-label={label} viewBox="0 0 600 100" preserveAspectRatio="none">
+    <path d="M0 50H600" stroke="#525657" />
+    <path d={path(values,true)} stroke={color} stroke-width={values.length>300?1:1.75} />
+  </svg>
+{/snippet}
+{#snippet spectrum(r:Reading,i:number)}
+  <div class="plot" style:--ink={ink[i]}>
+    <strong>{title[i]}</strong>
+    {@render wave(r.wave,title[i]+' waveform',ink[i])}
+    <svg role="img" aria-label={title[i]+' spectrum'} viewBox="0 0 600 100" preserveAspectRatio="none">
+      <path d="M0 33H600M0 66H600M200 0V100M400 0V100" stroke="#444"/>
+      <path d={path(r.frames[phase].spectrum)} stroke={ink[i]} stroke-width="2" fill="none" vector-effect="non-scaling-stroke" />
+    </svg>
+    {#if !r.frames[phase].present}<small>No clear signal in this part of the window.</small>{/if}
+    <div class="scale"><span>20 Hz</span><span>200</span><span>2k</span><span>20k</span></div>
+  </div>
+{/snippet}
+
+<section aria-label="Reference comparison">
+  <div class="inputs">
+    <div>
+      <strong style="--ink:#89d9ca">A · Reference</strong>
+      <input hidden aria-label="Reference recording" bind:this={inputFile} type="file" accept=".wav,.mp3,audio/wav,audio/mpeg" disabled={blocked}
+        onchange={e=>load(e.currentTarget)}/>
+      <button disabled={blocked} onclick={()=>inputFile.click()}>{file?'Replace recording':'Choose a WAV or MP3'}</button>
+      {#if file}
+        <small>{fileName} · {fmt(file.duration)} s</small>
+        <div class="overview">
+          {@render wave(overview,'Reference overview',ink[0])}
+          <div class="window" style:left={100*from/file.duration+'%'} style:width={100*length/file.duration+'%'}></div>
+          <input type="range" min="0" max={maxTime} step=".001" value={from} disabled={blocked}
+            aria-label="Scroll reference selection" oninput={e=>trim(+e.currentTarget.value)}/>
+        </div>
+        <div class="row">
+          <label>Start · s<input type="number" min="0" max={maxTime} step=".001" value={Number(from.toFixed(3))} disabled={blocked}
+            onchange={e=>trim(e.currentTarget.valueAsNumber)} /></label>
+          <label>Length · s<input type="number" min=".04" max={Math.min(12,file.duration)} step=".01" value={Number(length.toFixed(3))}
+            disabled={blocked} onchange={e=>trim(from,e.currentTarget.valueAsNumber)} /></label>
+        </div>
+        <small>Drag the highlighted window or enter seconds. Both sides use the same length, up to 12 seconds.</small>
+      {:else}
+        <small>The recording stays on this device. Closing this panel clears it.</small>
+      {/if}
+    </div>
+    <div>
+      <strong style="--ink:#ebbd7a">B · {source.name}</strong>
+      <label>Compare with
+        <select bind:value={mode} disabled={blocked} onchange={()=>invalidate()}>
+          <option value="pitch">Test note</option>
+          <option value="notes" disabled={!selection.length}>Selected notes ({selection.length})</option>
+          <option value="passage">Source passage</option>
+        </select>
+      </label>
+      {#if mode==='pitch'}
+        <div class="row">
+          <label>Pitch<select bind:value={key} disabled={blocked} onchange={()=>invalidate()}>
+            {#each Array.from({length:128},(_,i)=>i) as k}<option value={k}>{noteName(k)}</option>{/each}
+          </select></label>
+          <label>Velocity<input type="number" min="1" max="127" step="1" value={velocity} disabled={blocked}
+            onchange={e=>{velocity=clamp(Math.round(+e.currentTarget.value),1,127);invalidate();}}/></label>
+        </div>
+      {:else if mode==='passage'}
+        <label>Source start · s<input type="number" step=".001" min="0" value={Number(start.toFixed(3))} disabled={blocked}
+          onchange={e=>{start=Math.max(0,+e.currentTarget.value);invalidate();}}/></label>
+      {:else}
+        <small>Starts at the first selected note. Includes its written playing techniques.</small>
+      {/if}
+      {#if canModel}
+        <label>Audition source
+          <select bind:value={route} disabled={blocked} onchange={()=>invalidate()}>
+            <option value="current">Current blend</option>
+            <option value="model">Model only</option>
+            <option value="sample">SoundFont only</option>
+          </select>
+        </label>
+      {/if}
+      {#if score.space?.enabled}
+        <label class="inline"><input type="checkbox" disabled={blocked} bind:checked={room} onchange={()=>invalidate()}/> Include Recording Space</label>
+      {/if}
+      <small>Instrument defaults and inserts only. Source time follows the piano roll. This test skips section overrides, the ensemble clock, background audio and mastering.</small>
+    </div>
+  </div>
+  <div class="row actions">
+    <button class="primary" disabled={!file||!engine||blocked} onclick={()=>render()}>Compare audio</button>
+    {#if file}<button disabled={blocked||!engine} aria-pressed={active===title[0]} onclick={()=>listen(0)}>Play A</button>{/if}
+    {#if before}<button disabled={blocked||!engine} aria-pressed={active===title[1]} onclick={()=>listen(1)}>Play B</button>{/if}
+    {#if after}<button disabled={blocked||!engine} aria-pressed={active===title[2]} onclick={()=>listen(2)}>Play C</button>{/if}
+    {#if testing}<button onclick={stop}>{progress?'Cancel':'Stop comparison'}</button>{/if}
+    <label class="inline"><input type="checkbox" checked={match} disabled={blocked} onchange={()=>{stop();match=!match;}}/>Match RMS level</label>
+  </div>
+  <small role="status">{progress || message || (active?'Playing '+active:playing?'Pause the song to compare.':!engine?'Enable audio to render and listen.':
+    'Level matching adjusts playback only. Equal average levels can still sound different in loudness.')}</small>
+
+  {#if before && ref}
+    <div class="row">
+      <label class="inline">Spectrum window<select bind:value={phase}>
+        {#each phases as name,i}<option value={i}>{name}</option>{/each}
+      </select></label>
+      <small>Waveforms use independent peak scales. Spectra show relative power from 0 to −60 dB.</small>
+    </div>
+    <div class="plots">
+      {#each rows as row,i}{@render spectrum(row,i)}{/each}
+    </div>
+    <div class="harmonics">
+      <div class="row">
+        <span>Overtones · 1–{partials}</span>
+        <label class="inline">Partial<input aria-label="Partial" type="number" min="1" max={partials} value={partial}
+          onchange={e=>partial=clamp(Math.round(+e.currentTarget.value),1,partials)} /></label>
+      </div>
+      <svg role="img" aria-label="Overlaid harmonic levels" viewBox="0 0 600 100" preserveAspectRatio="none">
+        <path d="M0 33H600M0 66H600" stroke="#444"/>
+        <path d={'M'+600*(partial-.5)/partials+' 0v100'} stroke="#888" stroke-dasharray="3"/>
+        {#each rows as row,i}
+          {#if row.confidence>.3 && row.frames[phase].present}
+            <path d={path(row.frames[phase].harmonics)} stroke={ink[i]} fill="none" stroke-width="1.75" vector-effect="non-scaling-stroke"/>
+          {/if}
+        {/each}
+      </svg>
+      <input type="range" aria-label="Inspect partial" min="1" max={partials} bind:value={partial}/>
+      <div class="row">
+        {#each rows as row,i}
+          <strong style:--ink={ink[i]}>{title[i][0]} · {row.confidence<=.3||!row.frames[phase].present?'Unclear':row.hz*partial>=Math.min(20000,row.clip.rate/2)?'Out of range':
+            fmt(row.hz*partial)+' Hz · '+fmt(row.frames[phase].harmonics[partial-1])+' dB'}</strong>
+        {/each}
+      </div>
+    </div>
+    <small>Pitch confidence measures how regularly the waveform repeats. Other instruments and reflections can hide or mimic a pitch. Unclear pitches are omitted from the overlay.</small>
+    <details>
+      <summary>Measurements · whole clip</summary>
+      <table>
+        <thead><tr><th>Measure</th>{#each rows as _,i}<th style:--ink={ink[i]}>{title[i][0]}</th>{/each}</tr></thead>
+        <tbody>
+          {#each measurements as [name,read]}<tr><th>{name}</th>{#each rows as row}<td>{read(row)}</td>{/each}</tr>{/each}
+        </tbody>
+      </table>
+      <small>¹ Side RMS relative to total RMS. ² Frequency centre of the spectrum. Attack and drop use 5 ms windows. Off-harmonic energy can include other instruments, ambience and noise.</small>
+    </details>
+  {/if}
+
+  {#if route!=='current'}
+    <small>Choose Current blend to preview and save adjustments to your instrument.</small>
+  {:else if profile.fields.length}
+    <details>
+      <summary>Try a change · {profile.id.endsWith(':material')?'String material':profile.id.endsWith(':impact')?'Impact':profile.id.endsWith(':sustained')?'Sustained model':'SoundFont'}</summary>
+      {#if advice}
+        <div class="row"><small>{advice.text}</small>
+          <button disabled={blocked} onclick={()=>adjust({...draft,[advice!.id]:advice!.value})}>Try suggestion</button></div>
+      {:else if before}
+        <small>No reliable adjustment to suggest. Compare single notes at a similar pitch and velocity.</small>
+      {/if}
+      <div class="inputs">
+        {#each profile.fields as field}
+          <label>{field.label} · {fmt(sliders[field.id])}
+            <input type="range" aria-label={'Preview '+field.label} disabled={blocked} min="0" max="100" step="1" value={sliders[field.id]}
+              oninput={e=>adjust({...draft,[field.id]:+e.currentTarget.value})}/>
+            <small>{field.hint}</small>
+          </label>
+        {/each}
+      </div>
+      <div class="row">
+        <button disabled={blocked||!modified||!before} onclick={()=>render(true)}>Render C</button>
+        <button disabled={blocked||!modified} onclick={()=>adjust({})}>Reset preview</button>
+        <button class="primary" disabled={blocked||!modified||!after} onclick={apply}>Apply to instrument</button>
+      </div>
+      <small>Render C to compare your changes. Apply updates this instrument's defaults in one undo step. Separate key and section overrides stay intact.</small>
+      <div class="row">
+        <label class="inline">Preset name<input maxlength="48" bind:value={presetName} placeholder="My colour"/></label>
+        <button disabled={blocked||!presetName.trim()} onclick={save}>{saved.some(p=>p.name===presetName.trim())?'Replace preset':'Save preset'}</button>
+      </div>
+      <small>Only the sliders above are saved in this browser for this model.</small>
+      {#each saved as preset,i}
+        <div class="row">
+          <button disabled={blocked} onclick={()=>adjust(preset.values)}>Load {preset.name}</button>
+          <button disabled={blocked} aria-label={'Remove '+preset.name} onclick={()=>writePresets(saved.filter((_,j)=>j!==i))}>×</button>
+        </div>
+      {/each}
+    </details>
+  {:else}
+    <small>Automation controls this instrument’s tone. Compare without changing the existing curve.</small>
+  {/if}
+</section>
+
+<style>
+  section{min-width:0;padding:12px;background:#222;border:1px solid #393939;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;font-size:13px;font-variant-numeric:tabular-nums}
+  strong,thead th{color:var(--ink);font-weight:500;overflow-wrap:anywhere}
+  .inputs,.plots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:14px}
+  .inputs>div,.plot,.harmonics{min-width:0;background:#292929;border:1px solid #414141;padding:10px;display:grid;gap:8px;align-content:start;grid-template-columns:minmax(0,1fr)}
+  .plot{border-top:2px solid var(--ink)}
+  label{display:grid;gap:5px;font-size:13px;min-width:0}
+  .row,.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  .row>label:not(.inline){flex:1}
+  .actions{padding:3px 0}
+  button,input,select{min-width:0;max-width:100%;min-height:32px;font-size:13px;overflow-wrap:anywhere}
+  button[aria-pressed=true]{background:#354a50;color:#b9f4f3;outline:1px solid #79a8bc}
+  input[type=number]{width:100%}
+  .inline input[type=number]{width:60px}
+  input[type=range]{width:100%;accent-color:#7ec2b8;margin:0;min-height:20px}
+  small{color:#c8c8c8;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+  svg{display:block;width:100%;height:100px;background:#1a1b1b}
+  svg.wave{height:56px}
+  .overview{position:relative}
+  .overview input{position:absolute;inset:0;height:100%;opacity:0;cursor:ew-resize}
+  .overview:focus-within{outline:2px solid #8ccfca}
+  .window{background:#a2e7d52b;outline:1px solid #94ccc0;position:absolute;inset-block:0;min-width:2px;box-sizing:border-box}
+  .scale{display:flex;justify-content:space-between;font-size:11px;color:#bcbcbc}
+  details{background:#282828;border:1px solid #434343;padding:0 10px 9px}
+  details[open]{display:flex;flex-direction:column;gap:10px}
+  summary{cursor:pointer;padding-top:10px;color:#ddd}
+  details[open]>*{margin-bottom:8px}
+  table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:12px;overflow-wrap:anywhere}
+  th,td{font-weight:400;text-align:right;padding:6px;border-bottom:1px solid #444}
+  th:first-child{width:35%;text-align:left;color:#c9c9c9}
+</style>

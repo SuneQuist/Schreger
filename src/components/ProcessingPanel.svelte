@@ -8,7 +8,9 @@
     type LimiterSettings, type MeterReading, type ProcessingSettings
   } from '../core/processing';
   import { formatNumber, readDisplayedNumber } from '../ui/numbers';
+  import { soundHelp } from '../ui/sound-help';
   import EqGraph from './EqGraph.svelte';
+  import AdvancedControls from './AdvancedControls.svelte';
   import SoundKnob from './SoundKnob.svelte';
 
   let { settings = cleanMix, master = false, family, mode, disabled, monitor, reading, onPreview, onChange }: {
@@ -23,6 +25,7 @@
     onChange: (value: MixEffects) => void;
   } = $props();
 
+  const id = $props.id();
   type Knob<Key> = [key: Key, label: string, min: number, max: number, step: number, unit: string];
   const compressorControls: Knob<Exclude<keyof CompressorSettings, 'enabled' | 'autoMakeup'>>[] = [
     ['threshold', 'Threshold', -60, 0, .1, ' dBFS'], ['ratio', 'Ratio', 1, 30, .1, ':1'],
@@ -118,6 +121,7 @@
     {/if}
     <button {disabled} onclick={reset}>Reset {mode === 'eq' ? 'EQ' : mode}</button>
   </header>
+  <p>{master ? 'Whole composition' : 'This instrument'} · {mode==='eq'?'Shapes selected frequencies.':mode==='compressor'?'Evens out loud passages.':'Catches peaks before output.'} {enabled?'Live edits affect the current sound.':'Enable to hear your settings.'}</p>
   {#if recommendation}
     <div class="recommendation">
       <button {disabled} onclick={applyRecommendation}>Apply {family === 'other' ? 'gentle' : familyLabel} {mode === 'eq' ? 'EQ' : 'compressor'}</button>
@@ -136,23 +140,25 @@
         </button>
       {/each}
     </div>
-    <div class="parameters">
-      <label><input type="checkbox" {disabled} checked={band.enabled}
-        onchange={event => editBand({ enabled: event.currentTarget.checked })} /> Band {selected + 1} on</label>
+    <div class="parameters bands-edit">
+      <label><input type="checkbox" aria-label={'Band '+(selected+1)+' on'} aria-describedby={id+'-toggle'} {disabled} checked={band.enabled}
+        onchange={event => editBand({ enabled: event.currentTarget.checked })} /> Band {selected + 1} on<small id={id+'-toggle'}>Toggles only this band.</small></label>
       <label>Filter
-        <select value={band.type} {disabled} onchange={event => editBand({ type: event.currentTarget.value as FilterType })}>
+        <select aria-label="Filter" aria-describedby={id+'-type'} value={band.type} {disabled} onchange={event => editBand({ type: event.currentTarget.value as FilterType })}>
           {#each FILTER_TYPES as filter}<option value={filter}>{types[filter]}</option>{/each}
         </select>
+        <small id={id+'-type'}>Chooses the shape of the boost or cut.</small>
       </label>
       {#each bandControls as [key, label, min, max, step, unit]}
         <label>{label}
-          <input type="number" aria-label={label} {min} {max} {step} value={formatNumber(band[key])}
+          <input type="number" aria-label={label} aria-describedby={id+key} {min} {max} {step} value={formatNumber(band[key])}
             disabled={disabled || (key === 'gain' && !(band.type === 'bell' || band.type.endsWith('shelf')))}
             onkeydown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
             onchange={event => {
               const value = readDisplayedNumber(event.currentTarget, band[key]);
               if (value !== band[key]) editBand({ [key]: value });
             }} />{unit}
+          <small id={id+key}>{soundHelp(label)}</small>
         </label>
       {/each}
     </div>
@@ -161,7 +167,7 @@
       Automatic gain compensation
       {#if eq.autoGain}<small>{formatNumber(eqCompensation(eq, monitor?.analyser.context.sampleRate))} dB</small>{/if}
     </label>
-    <p>Drag a point or use arrow keys to change frequency and gain. Hold Shift for finer changes. The curve includes compensation. The bars show the output spectrum.</p>
+    <p>Automatic gain reduces level changes from EQ. Drag a point or use arrow keys to change frequency and gain. Hold Shift for finer changes.</p>
   {:else}
     <div class="levels">
       {@render meter('Input', mode === 'limiter' ? reading?.limiterInput : reading?.compressorInput)}
@@ -169,32 +175,46 @@
       {@render meter('Reduction', mode === 'limiter' ? reading?.limiterReduction : reading?.compressorReduction, true)}
     </div>
     {#if mode === 'compressor'}
-      <div class="controls">
-        {#each compressorControls as [key, label, min, max, step, unit]}
-          <SoundKnob {label} {min} {max} {step} {unit} {disabled}
-            value={compressor[key]} defaultValue={defaults.compressor[key]}
-            onPreview={value => update({ compressor: { ...compressor, [key]: value } }, true)}
-            onChange={value => update({ compressor: { ...compressor, [key]: value } })} />
-        {/each}
-      </div>
-      <label><input type="checkbox" {disabled} checked={compressor.autoMakeup}
-        onchange={event => update({ compressor: { ...compressor, autoMakeup: event.currentTarget.checked } })} /> Automatic makeup gain</label>
-      <p>Set Knee to 0 dB for hard compression. Lower Wet mix for parallel compression. The sidechain high-pass keeps deep bass from triggering as much reduction.</p>
+      {#snippet compression(advanced:boolean)}
+        <div class="controls">
+          {#each compressorControls.filter(([key])=>['knee','makeup','mix','sidechain'].includes(key)===advanced) as [key, label, min, max, step, unit]}
+            <SoundKnob {label} {min} {max} {step} {unit} {disabled}
+              help={key==='attack'?'Sets how quickly loud sounds are turned down.':key==='release'?'Sets how slowly the level recovers.':undefined}
+              value={compressor[key]} defaultValue={defaults.compressor[key]}
+              onPreview={value => update({ compressor: { ...compressor, [key]: value } }, true)}
+              onChange={value => update({ compressor: { ...compressor, [key]: value } })} />
+          {/each}
+        </div>
+      {/snippet}
+      {@render compression(false)}
+      <AdvancedControls label="Advanced compression">
+        {@render compression(true)}
+        <label><input type="checkbox" {disabled} checked={compressor.autoMakeup}
+          onchange={event => update({ compressor: { ...compressor, autoMakeup: event.currentTarget.checked } })} /> Automatic makeup gain</label>
+        <p>Automatic makeup restores some of the level lost to compression.</p>
+      </AdvancedControls>
     {:else}
-      <div class="controls">
-        {#each limiterControls as [key, label, min, max, step, unit]}
-          <SoundKnob {label} {min} {max} {step} {unit} {disabled}
-            value={limiter[key]} defaultValue={limiterDefaults[key]}
-            onPreview={value => update({ limiter: { ...limiter, [key]: value } }, true)}
-            onChange={value => update({ limiter: { ...limiter, [key]: value } })} />
-        {/each}
-      </div>
-      <div class="parameters">
-        <label><input type="checkbox" {disabled} checked={limiter.truePeak}
-          onchange={event => update({ limiter: { ...limiter, truePeak: event.currentTarget.checked } })} /> True-peak limiting</label>
-        <span class="clip" data-clip={!!reading?.clipping}>{reading?.clipping ? 'CLIP' : reading ? 'No clipping' : 'No signal'}</span>
-      </div>
-      <p>The limiter runs after master gain and effects. Lookahead adds latency. True-peak mode estimates peaks between samples.</p>
+      {#snippet limiting(advanced:boolean)}
+        <div class="controls">
+          {#each limiterControls.filter(([key])=>['lookahead','release'].includes(key)===advanced) as [key, label, min, max, step, unit]}
+            <SoundKnob {label} {min} {max} {step} {unit} {disabled}
+              help={key==='release'?'Sets how slowly the level returns after a peak.':key==='threshold'?'Lower values push more of the mix towards the ceiling.':undefined}
+              value={limiter[key]} defaultValue={limiterDefaults[key]}
+              onPreview={value => update({ limiter: { ...limiter, [key]: value } }, true)}
+              onChange={value => update({ limiter: { ...limiter, [key]: value } })} />
+          {/each}
+        </div>
+      {/snippet}
+      {@render limiting(false)}
+      <span class="clip" data-clip={!!reading?.clipping}>{reading?.clipping ? 'CLIP' : reading ? 'No clipping' : 'No signal'}</span>
+      <AdvancedControls label="Advanced limiting">
+        {@render limiting(true)}
+        <div class="parameters">
+          <label><input type="checkbox" {disabled} checked={limiter.truePeak}
+            onchange={event => update({ limiter: { ...limiter, truePeak: event.currentTarget.checked } })} /> True-peak limiting</label>
+        </div>
+        <p>True-peak mode estimates peaks between samples to help prevent clipping.</p>
+      </AdvancedControls>
     {/if}
   {/if}
 </section>
@@ -206,16 +226,20 @@
   .recommendation p { flex:1 1 240px; }
   .recommendation button { max-width:100%; white-space:normal; }
   .parameters { gap:8px 18px; }
+  .bands-edit { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); align-items:start; }
+  .bands-edit label { column-gap:4px; }
+  .bands-edit small { flex:1 0 100%; }
+  .bands-edit select { max-width:100%; min-width:0; }
   .power { margin-right:auto; font-size:15px; font-weight:600; }
   small, p { color:#bcbcbc; font-size:12px; line-height:1.45; font-weight:400; margin:0; }
   input[type=checkbox] { margin:0; accent-color:var(--primary); }
-  input[type=number] { width:80px; font-variant-numeric:tabular-nums; }
+  input[type=number] { width:66px; font-variant-numeric:tabular-nums; }
   .bands { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:4px; }
   .bands button { font-size:12px; padding-inline:1px; }
   .bands b { margin-right:4px; }
   .bands button[aria-pressed=true] { border-color:#78bbce; background:#243843; }
   .bands button[data-off=true] { color:#aaa; text-decoration:line-through; }
-  .controls { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:12px 4px; padding-top:5px; }
+  .controls { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(115px,100%), 1fr)); gap:12px 10px; padding:5px 0 14px; }
   .levels { padding:8px; background:#101010; display:grid; gap:6px; font-size:12px; }
   .level { display:grid; grid-template-columns:70px minmax(0, 1fr) 78px; align-items:center; gap:5px; color:#dedede; }
   .level span:last-child { text-align:right; font-variant-numeric:tabular-nums; }

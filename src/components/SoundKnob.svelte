@@ -1,10 +1,19 @@
+<script module lang="ts">
+  const ticks = Array.from({ length: 25 }, (_, index) => {
+    const radians = (135 + index * 270 / 24) * Math.PI / 180;
+    return { x: 50 + 43 * Math.cos(radians), y: 50 + 43 * Math.sin(radians) };
+  });
+</script>
+
 <script lang="ts">
+  import { soundHelp } from '../ui/sound-help';
   import { formatNumber, gainLabel } from '../ui/numbers';
   import { draggedKnob, knobFraction, knobValue } from '../ui/knob';
 
-  let { label, value, defaultValue, min, max, step = 1, unit = '', bipolar = false, automated = false, relativeAutomation = false, decibels = false,
+  let { label, help, value, defaultValue, min, max, step = 1, unit = '', bipolar = false, automated = false, relativeAutomation = false, decibels = false,
     disabled = false, onPreview, onChange }: {
     label: string;
+    help?: string;
     value: number;
     defaultValue: number;
     min: number;
@@ -19,6 +28,9 @@
     onPreview?: (value: number) => void;
     onChange: (value: number) => void;
   } = $props();
+
+  const descriptionId = $props.id();
+  let description = $derived(help ?? soundHelp(label));
 
   interface Drag {
     pointer: number;
@@ -125,9 +137,8 @@
   <span class="knob-label">{label}{#if automated}<span class="automation-indicator" aria-hidden="true"> A</span>{/if}</span>
   <span class="knob-face">
     <svg viewBox="0 0 100 100" aria-hidden="true">
-      {#each Array.from({ length: 25 }, (_, index) => index) as index}
-        {@const radians = (135 + index * 270 / 24) * Math.PI / 180}
-        <circle cx={50 + 43 * Math.cos(radians)} cy={50 + 43 * Math.sin(radians)} r="1.3"
+      {#each ticks as tick, index}
+        <circle cx={tick.x} cy={tick.y} r="1.3"
           fill={index / 24 <= fraction ? '#bcbcbc' : '#505050'} />
       {/each}
       <circle class="knob-shadow" cx="50" cy="53" r="34" />
@@ -137,7 +148,7 @@
         transform={`rotate(${angle} 50 50)`} />
     </svg>
     <!-- Native slider semantics, with hardware-style vertical dragging. -->
-    <input class="knob-input" type="range" aria-label={label} aria-valuetext={decibels ? formatted + ', ' + gainLabel(display) : formatted} title={automationHelp}
+    <input class="knob-input" type="range" aria-label={label} aria-describedby={description ? descriptionId : undefined} aria-valuetext={decibels ? formatted + ', ' + gainLabel(display) : formatted} title={automationHelp}
       {min} {max} {step} value={display} {disabled} data-dragging={Boolean(drag)}
       onpointerdown={down} onpointermove={move} onpointerup={(event) => finish(event)}
       onpointercancel={(event) => finish(event, true)} onlostpointercapture={(event) => finish(event, true)}
@@ -148,6 +159,7 @@
     ondblclick={reset} onclick={(event) => { if (event.detail === 0) reset(); }}>{formatted}
     {#if decibels}<span class={display > 100 ? 'boost' : ''}>{gainLabel(display)}</span>{/if}
   </button>
+  {#if description}<small class="knob-help" id={descriptionId}>{description}</small>{/if}
 </div>
 
 <style>
@@ -162,6 +174,15 @@
     text-align: center;
   }
 
+  .knob-help {
+    font-size: 12px;
+    color: #bdbdbd;
+    font-weight: 400;
+    line-height: 1.4;
+    max-width: 22ch;
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+  }
   .knob-label { font-size: 13px; }
   .automation-indicator { color: #b7a5ed; font-size: 10px; }
   .knob-face { position: relative; display: block; width: min(100%, 112px); aspect-ratio: 1; }

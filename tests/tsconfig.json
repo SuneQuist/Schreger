@@ -24,6 +24,8 @@
     "../src/audio/plan.ts",
     "../src/audio/bass-model.ts",
     "../src/audio/struck-model.ts",
+    "../src/audio/reference.ts",
+    "../src/audio/sustained-model.ts",
     "../src/audio/velocity-test.ts",
     "../src/audio/processing.ts",
     "../src/audio/channels.ts",

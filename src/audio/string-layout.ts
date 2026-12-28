@@ -16,7 +16,7 @@ function transition(previous: Note, note: Note, tempo: TempoMap) {
   if (previous.articulation === 'dead' || previous.actions?.mute === 'dead' || note.actions?.mute === 'dead' || previous.start >= note.start) return false;
   const delta = note.key - previous.key;
   const kind = note.actions?.transition ?? note.articulation;
-  const directed = kind === 'hammer' ? delta > 0
+  const directed = note.actions?.expression?.legato ? delta !== 0 : kind === 'hammer' ? delta > 0
     : kind === 'pull' ? delta < 0
     : kind === 'slide' && delta !== 0;
   if (!directed) return false;
@@ -28,7 +28,7 @@ function transition(previous: Note, note: Note, tempo: TempoMap) {
 function priority(note: Note) {
   if (note.fingering) return 0;
   const kind = note.actions?.transition ?? note.articulation;
-  return kind === 'hammer' || kind === 'pull' || kind === 'slide' ? 1 : 2;
+  return note.actions?.expression?.legato || kind === 'hammer' || kind === 'pull' || kind === 'slide' ? 1 : 2;
 }
 
 // Run once in arrangement time, before repetition voices and velocity layers.
@@ -64,6 +64,7 @@ export function stringLayout(track: Track, notes: readonly Note[], tempo: TempoM
   }
 
   const last: (Note | undefined)[] = new Array(strings.length);
+  const letRingUntil=new Float64Array(strings.length);
   let extra = strings.length;
   // Keep impossible fingerings and overfull chords audible without stealing
   // the string of a sustained note. These virtual voices cannot mute others.
@@ -86,7 +87,10 @@ export function stringLayout(track: Track, notes: readonly Note[], tempo: TempoM
       // Preserve a real transition first, then the upcoming phrase, then
       // choose the smallest fret movement for links or lowest fret for attacks.
       const cost = connected ? Math.abs(prev.key - note.key) : 256 + Math.abs(note.key - strings[s]);
-      const score = cost + (preferred[i] & (1 << s) ? 0 : 128);
+      // Reserve a ringing string when another fingering is available.
+      // An explicit string choice or a linked transition takes priority.
+      const interrupt=!connected && letRingUntil[s]>note.start ? 48 : 0;
+      const score = cost + interrupt + (preferred[i] & (1 << s) ? 0 : 128);
       if (score < best) {
         best = score;
         string = s;
@@ -104,6 +108,8 @@ export function stringLayout(track: Track, notes: readonly Note[], tempo: TempoM
     const open = Math.min(note.key, Math.max(strings[string], note.key - 24));
     positions.set(note, { string, open, fret: note.key - open, ...(from && { from }) });
     last[string] = note;
+    letRingUntil[string]=note.actions?.expression?.release==='ring' ?
+      tempo.tickAt(tempo.secondsAt(note.start+note.duration)+3) : 0;
   }
 
   // Editable zero-velocity events can sound after a live velocity change,

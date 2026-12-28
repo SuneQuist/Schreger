@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { soundHelp } from '../ui/sound-help';
   import { formatNumber, readDisplayedNumber } from '../ui/numbers';
   import { onMount, untrack } from 'svelte';
   import { AUTOMATION_PARAMETERS, baseValue, isSwitchParameter, lanePoints, limitValue, moveAutomationPoints, parameters, sortedPoints, transitionValue, valueAt, type AutomationParameter, type AutomationPoint, type Curve } from '../core/automation';
@@ -379,8 +380,9 @@
     <label>Snap <select bind:value={snap}>
       <option value={0}>Off</option><option value={PPQ}>1/4</option><option value={PPQ/2}>1/8</option><option value={PPQ/4}>1/16</option><option value={PPQ/8}>1/32</option>
     </select></label>
-    <button class:primary={selecting} aria-pressed={selecting} disabled={disabled} onclick={() => selecting = !selecting}>Select</button>
+    <button class={selecting ? 'primary' : ''} aria-pressed={selecting} disabled={disabled} onclick={() => selecting = !selecting}>Select</button>
   </div>
+  <small>{soundHelp(definition.label)} Snap aligns edits to the chosen note division.</small>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions a11y_no_noninteractive_tabindex (Custom graph keyboard controls; numeric editing alternatives below.) -->
   <canvas class="automation-graph" bind:this={canvas} bind:clientWidth={width} bind:clientHeight={height}
     aria-label={`${definition.label} automation timeline`} tabindex="0" aria-keyshortcuts="Control+A Meta+A Delete Backspace" onpointerdown={down} onpointermove={move}
@@ -390,7 +392,7 @@
     <button aria-label="Zoom out automation" disabled={zoom <= 1} onclick={() => changeZoom(zoom / 2)}>−</button>
     <button aria-label="Zoom in automation" disabled={span <= PPQ} onclick={() => changeZoom(zoom * 2)}>+</button>
     <button onclick={() => { zoom = 1; start = 0; following = false; }}>Fit</button>
-    <button class:primary={following} aria-pressed={following} onclick={() => { following = !following; if (following) start = marker - span * .1; }}>Follow</button>
+    <button class={following ? 'primary' : ''} aria-pressed={following} onclick={() => { following = !following; if (following) start = marker - span * .1; }}>Follow</button>
     <input type="range" aria-label="Browse automation timeline" min="0" max={Math.max(0, total-span)} step="1" value={left} disabled={span >= total} oninput={event => browse(Number(event.currentTarget.value))} />
     <small>Bars {boundaryIndex(boundaries, left)+1}–{boundaryIndex(boundaries, Math.max(left,right-.001))+1}</small>
   </div>
@@ -410,6 +412,7 @@
     <button disabled={!points.length} onclick={() => { const next = points.find(point => point.tick > (selectedTicks.at(-1) ?? -1)) ?? points[0]; selectPoint(next); browse(next.tick-span*.2); }}>Next point</button>
     <button disabled={disabled} onclick={() => { selectedTicks = []; tickField = clamp(Math.round(marker),0,total-1); valueField = valueAt(points,base,tickField); }}>At marker</button>
   </div>
+  <small>Tick sets when the point happens. Value sets the target. {switched ? 'Switches jump instantly.' : 'Transition sets how the sound reaches it.'}</small>
   <small>{points.length} points · {selectedTicks.length} selected · Base {formatNumber(base)}{definition.unit} · {disabled ? 'Pause to edit.' : 'Click/drag points · Shift or Select for groups.'}</small>
   {#if parameter === 'volume'}
     <small>The Volume knob controls the overall level while this lane shapes it over time. A knob value of 0 keeps the instrument silent.</small>

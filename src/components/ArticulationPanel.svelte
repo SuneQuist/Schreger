@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ARTICULATIONS, DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from '../core/articulation';
+  import AdvancedControls from './AdvancedControls.svelte';
   import SoundKnob from './SoundKnob.svelte';
 
   let { settings, audition = $bindable<Articulation>('slap'), velocity = $bindable(100), disabled, onPreview, onChange }: {
@@ -17,7 +18,7 @@
     ['strength', 'Strike strength', 'Harder strokes excite brighter harmonics.'],
     ['stiffness', 'String stiffness', 'Increase the metallic character of the string.'],
     ['damping', 'Damping', 'Increase to shorten the ring of the string.'],
-    ['position', 'Playing position', 'Move from bridge to neck.'],
+    ['position', 'Playing position', 'Move from the bright bridge to the warmer neck.'],
     ['buzz', 'Fret buzz', 'Adjust how strongly the string hits the frets.'],
     ['contact', 'Contact noise', 'Set the sound of the initial impact.'],
     ['friction', 'Friction', 'Set movement noise during slides.'],
@@ -58,17 +59,21 @@
       Choose a technique here to audition it. Assign techniques beside Velocity in the note editor. {current.physical?.enabled ? 'Normal uses a modelled finger stroke.' : 'Normal keeps the original SoundFont.'}
     {/if}
   </small>
-  <div class="articulation-knobs">
-    {#each controls as [key, label, help]}
-      <div title={help}>
-        <SoundKnob {label} value={current[key]} min={0} max={100} unit="%" defaultValue={DEFAULT_ARTICULATION[key]}
+  <small>Velocity sets the force of the preview. Changes affect the next strike on this instrument.</small>
+  {#snippet row(list: readonly (typeof controls[number])[])}
+    <div class="articulation-knobs">
+      {#each list as [key, label, help]}
+        <SoundKnob {label} {help} value={current[key]} min={0} max={100} unit="%" defaultValue={DEFAULT_ARTICULATION[key]}
           disabled={disabled || !current.enabled}
           onPreview={value => onPreview({ ...current, [key]: value })}
           onChange={value => onChange({ ...current, [key]: value })} />
-      </div>
-    {/each}
-  </div>
-  <small>Playing position runs from bridge to neck. Changes affect the next strike.</small>
+      {/each}
+    </div>
+  {/snippet}
+  {@render row(controls.slice(0,5))}
+  <AdvancedControls label="Advanced attack and articulation">
+    {@render row(controls.slice(5))}
+  </AdvancedControls>
 </section>
 
 <style>
@@ -82,7 +87,7 @@
   small { display: block; color: #bcbcbc; line-height: 1.5; }
   .articulation-knobs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 20px 10px; padding: 16px 0; }
   .articulation-knobs :global(.knob-label) { display: flex; align-items: end; min-height: 2.4em; line-height: 1.2; }
-  @media (max-width: 640px) {
+  @media (max-width: 760px) {
     .articulation-knobs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .articulation-toolbar button, .technique-preview select { min-height: 40px; }
   }

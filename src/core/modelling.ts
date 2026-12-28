@@ -1,3 +1,4 @@
+import { isSustained, readSustained, type Sustained, type SustainedFamily } from './sustained';
 import { FAMILIES, isFretted, suggestedFamily, type Family } from './families';
 import { readStruck, STRUCK_FAMILIES, type StruckFamily, type StruckSettings } from './struck';
 import { bassTuning, type FingeringPatch } from './instruments';
@@ -8,6 +9,7 @@ import type { EditorLayout, Patch, Project, Track } from './project';
 // performance editor still see them. Park inactive profiles on their track.
 export interface Modelling {
   override?: Family;
+  sustained?: Partial<Record<SustainedFamily,Sustained>>;
   strings?: Partial<Record<Family, ArticulationSettings>>;
   impacts?: Partial<Record<StruckFamily, StruckSettings>>;
 }
@@ -18,8 +20,13 @@ export function familyOf(t: Track): Family {
   const auto = suggestedFamily(t.instrument);
   // A legacy user could put a bass model on a piano or a custom patch.
   if (!t.modelling && !t.instrument.isDrum && !isFretted(auto) &&
-      (t.articulation || t.notes.some(n=>n.actions || n.articulation && n.articulation!=='normal'))) return 'bass';
+      (t.articulation || t.notes.some(n=>(n.actions && !n.actions.expression?.family) || n.articulation && n.articulation!=='normal'))) return 'bass';
   return auto;
+}
+export function activeSustained(t:Track) {
+  if(!t.modelling?.sustained) return;
+  const family=familyOf(t);
+  return isSustained(family)?t.modelling.sustained[family]:undefined;
 }
 export function activeImpact(t:Track) {
   if (!t.modelling?.impacts) return;
@@ -36,7 +43,7 @@ export function modelTuning(t: Track): number[] {
 // existing RC23 performance keeps its original pitch-to-string mapping.
 export function beginStrings(t:Track):Track {
   if (t.modelling || t.articulation || !isFretted(suggestedFamily(t.instrument)) ||
-    t.notes.some(n=>n.actions || n.articulation && n.articulation!=='normal')) return t;
+    t.notes.some(n=>(n.actions && !n.actions.expression?.family) || n.articulation && n.articulation!=='normal')) return t;
   return { ...t, modelling:{} };
 }
 
@@ -102,6 +109,14 @@ export function readModelling(raw:unknown, readStringProfile:(raw:unknown)=>Arti
       const family=id(k);
       if (!isFretted(family)) throw Error('Invalid string profile.');
       result.strings[family]=readStringProfile(v);
+    }
+  }
+  if (data.sustained!==undefined) {
+    result.sustained={};
+    for (const [k,v] of Object.entries(object(data.sustained))) {
+      const family=id(k);
+      if(!isSustained(family)) throw Error('Invalid sustained profile.');
+      result.sustained[family]=readSustained(family,v);
     }
   }
   if (data.impacts!==undefined) {

@@ -5,6 +5,7 @@ import './voice-input';
 // of folding the whole bank into 16 visualization channels.
 import { BasicSynthesizerCore, type BasicSynthesizerMessage, type SynthCoreConfig } from 'spessasynth_lib';
 
+import { SustainedModel } from './sustained-model';
 import { StruckModel } from './struck-model';
 import { BassModel } from './bass-model';
 import { activeStroke, replacesSample } from './articulation';
@@ -30,6 +31,7 @@ class StudioCore extends BasicSynthesizerCore {
   private mechanics = new Map<number, Mechanics>();
   private strings = new BassModel(sampleRate);
   private struck?: StruckModel;
+  private continuous?: SustainedModel;
   private boundaries: number[] = [];
   private pending = new Map<number, AttackShape[]>();
 
@@ -50,6 +52,7 @@ class StudioCore extends BasicSynthesizerCore {
       if (controller === 120 || controller === 123) {
         this.strings.clear(channel);
         this.struck?.clear(channel);
+        this.continuous?.clear(channel);
         const slot = this.slots.get(channel);
         if (slot) this.mechanics.get(slot)?.clear(channel);
       }
@@ -64,7 +67,10 @@ class StudioCore extends BasicSynthesizerCore {
       try {
         const stroke = shape?.stroke;
         if (stroke && !synth.midiChannels[channel].systemParameters.isMuted) {
-          if (stroke.struck) {
+          if (stroke.sustained) {
+            if (activeStroke(stroke) && !stroke.sampleOnly)
+              (this.continuous ??= new SustainedModel(sampleRate)).press(channel,key,velocity,stroke,shape?.touch);
+          } else if (stroke.struck) {
             if (activeStroke(stroke) && !stroke.sampleOnly)
               (this.struck ??= new StruckModel(sampleRate)).press(channel,key,velocity,stroke,shape?.touch);
           } else this.strings.press(channel, key, velocity, stroke, shape?.touch);
@@ -81,6 +87,7 @@ class StudioCore extends BasicSynthesizerCore {
       if (slot) this.mechanics.get(slot)?.lift(channel * 128 + key);
       this.strings.lift(channel, key);
       this.struck?.lift(channel,key);
+      this.continuous?.lift(channel,key);
       off(channel, key);
     };
   }
@@ -164,6 +171,8 @@ class StudioCore extends BasicSynthesizerCore {
         }
         this.mechanics.get(slot)?.process(stem[0], stem[1], start, count);
       }
+      if(this.continuous?.size) this.continuous.render(this.synthesizer.midiChannels,
+        this.synthesizer.systemParameters.gain, this.slots, outputs, start, count);
       if (this.struck?.size) this.struck.render(this.synthesizer.midiChannels,
         this.synthesizer.systemParameters.gain, this.slots, outputs, start, count);
       if (this.strings.size) this.strings.render(this.synthesizer.midiChannels,

@@ -1,6 +1,9 @@
 <script lang="ts">
   import { ARTICULATIONS, quickActions, fallbackTechnique, actionLabel, type NoteActions } from '../core/articulation';
   import { beginStrings, familyOf, modelTuning } from '../core/modelling';
+  import { attacks, type Expression } from '../core/expression';
+  import { isSustained } from '../core/sustained';
+  import { activeImpact, isStruck } from '../core/modelling';
   import { isFretted } from '../core/families';
   import { noteName } from '../core/instruments';
   import type { Track, Note } from '../core/project';
@@ -40,16 +43,57 @@
 
   let dialog = $state<HTMLDialogElement>();
   let draft = $state<NoteActions>(quickActions());
+  let family=$derived(familyOf(track));
+  let stringsOnly=$derived(isFretted(family));
+  let sustained=$derived(isSustained(family));
+  let profile=$derived(isStruck(family)?activeImpact(track):isSustained(family)?track.modelling?.sustained?.[family]:track.articulation);
+  let e=$state<Expression>({});
+  let blocked=$derived(draft.mute==='dead' && !e.delay);
+  let connected=$derived(!!e.legato || ['slide','hammer','pull'].includes(draft.transition));
+  let pitch=$derived(draft.transition==='bend'||draft.transition==='slide');
+  let movement=$derived(!!(e.vibrato||e.tremolo||e.growl||e.harmonic));
+  let expanded=$state(false);
   function combine() {
-    const note = notes[0];
-    if (!note || disabled) return;
-    draft = { ...(note.actions ?? quickActions(note.articulation)) };
+    const note=notes[0];
+    if(!note || disabled) return;
+    const previous=note.actions;
+    const compatible=stringsOnly ? !previous?.expression?.family : previous?.expression?.family===family;
+    draft=compatible && previous ? {...previous} : quickActions(stringsOnly?note.articulation:undefined);
+    e=compatible && previous?.expression ? {...previous.expression} : stringsOnly?{}:{family,attack:attacks[family]?.[0]};
+    expanded=false;
     dialog?.showModal();
   }
+  function result(): NoteActions {
+    const x={...e};
+    if(draft.mute==='none') {
+      delete x.delay; delete x.pressure; delete x.fade; delete x.fingerMute;
+    }
+    if(!movement && !pitch) {delete x.onset; delete x.span;}
+    if(!x.vibrato && !x.tremolo) delete x.rate;
+    if(!x.fade && !pitch && !movement) delete x.curve;
+    if(blocked && x.release==='ring') delete x.release;
+    if(x.release!=='gradual') delete x.releaseMs;
+    for(const k of Object.keys(x) as (keyof Expression)[]) {
+      if(x[k]===undefined || x[k]===false || x[k]==='natural' || x[k]===0 && k!=='pressure') delete x[k];
+    }
+    const a:NoteActions={strike:draft.strike,mute:draft.mute,transition:draft.transition,bend:draft.bend};
+    return Object.keys(x).length?{...a,expression:x}:a;
+  }
   function apply() {
-    if (!notes.length || disabled) return;
+    if(!notes.length || disabled || (blocked && (movement || draft.transition!=='normal' || e.legato))) return;
+    const actions=result();
     dialog?.close();
-    onNoteProperties(notes.map(note=>({ ...note, actions:{ ...draft }, articulation:fallbackTechnique(draft) })));
+    onNoteProperties(notes.map(note=>({...note,actions,articulation:fallbackTechnique(actions)})));
+  }
+  function damping(value:string) {
+    e.fingerMute=value==='finger';
+    draft.mute=e.fingerMute?'heavy':value as NoteActions['mute'];
+    if(draft.mute==='dead' && !e.delay){
+      draft.transition='normal';
+      e.legato=false;
+      e.vibrato=e.tremolo=e.harmonic=0;
+      e.release='natural';
+    }
   }
 
   function assignString(value: string) {
@@ -60,7 +104,7 @@
   }
 </script>
 
-{#if isFretted(familyOf(track))}
+{#if stringsOnly}
   <label class="note-technique">
     Articulation
     <select aria-label="Selected notes articulation" value={technique} disabled={disabled || !notes.length}
@@ -74,49 +118,162 @@
       {/each}
     </select>
   </label>
-  <button class="combine-actions" title="Combine strike, damping and pitch transition" disabled={disabled || !notes.length} onclick={combine}>Combine</button>
+
+{/if}
+
+{#snippet amount(key:'pressure'|'delay'|'fade'|'releaseMs'|'onset'|'span'|'vibrato'|'tremolo'|'harmonic'|'growl'|'rate',
+    label:string, hint:string, initial=0, max=100, min=0, step=1)}
+  <div class="field">
+    <label>{label} <input aria-label={label} type="number" {min} {max} {step} value={e[key]??initial}
+      required oninput={event=>{
+        const n=event.currentTarget.valueAsNumber;
+        if(!Number.isFinite(n)) return;
+        e[key]=n;
+        if(key==='delay' && n===0 && draft.mute==='dead') damping('dead');
+      }} /></label>
+    <small>{hint}</small>
+  </div>
+{/snippet}
+{#if stringsOnly || (notes.length && attacks[family])}
+  <button class="combine-actions" title="Combine playing techniques on the selection" disabled={disabled || !notes.length} onclick={combine}>Combine</button>
   <dialog class="combine-dialog" bind:this={dialog} aria-label="Combine actions">
-    <form onsubmit={e=>{ e.preventDefault(); apply(); }}>
-      <h3>Combine actions</h3>
-      <small>Apply to {notes.length} selected {notes.length === 1 ? 'note' : 'notes'}. Velocity stays unchanged.</small>
-      <label>Strike
-        <select bind:value={draft.strike}>
-          <option value="finger">Finger</option><option value="pick">Pick</option><option value="slap">Slap</option>
-          <option value="pop">Pop</option><option value="tap">Tap</option>
-        </select>
-      </label>
-      <label>Damping
-        <select value={draft.mute} onchange={e=>{
-          draft.mute=e.currentTarget.value as NoteActions['mute'];
-          if (draft.mute === 'dead') draft.transition='normal';
-        }}>
-          <option value="none">None</option><option value="light">Light mute</option><option value="palm">Palm mute</option>
-          <option value="heavy">Heavy mute</option><option value="dead">Dead note (X)</option>
-        </select>
-      </label>
-      <label>Transition
-        <select bind:value={draft.transition} disabled={draft.mute === 'dead'}>
-          <option value="normal">Normal</option><option value="hammer">Hammer-on</option><option value="pull">Pull-off</option>
-          <option value="slide">Slide</option><option value="bend">Bend</option>
-        </select>
-      </label>
-      {#if draft.transition === 'bend'}
-        <label>Bend in semitones <input type="number" step="0.1" min="-12" max="12" required bind:value={draft.bend} /></label>
-      {:else if draft.transition !== 'normal'}
-        <small>Place the note after a connected note on the same string.</small>
+    <form onsubmit={event=>{event.preventDefault();apply()}}>
+      <header>
+        <h3>Combine actions</h3>
+        <small>{notes.length} selected {notes.length===1?'note':'notes'} · velocity stays unchanged</small>
+      </header>
+      {#if !stringsOnly && !profile}
+        <small>Applying the first gesture enables this instrument’s model. Undo restores the previous sound.</small>
+      {:else if profile && (!profile.enabled || profile.blend===0)}
+        <small>The model is off. Enable it and raise the blend in Soundboard to hear these gestures.</small>
       {/if}
-      <strong>{actionLabel(draft)}</strong>
+      <div class="fields">
+        {#if stringsOnly}
+          <div class="field">
+            <label>Strike
+              <select bind:value={draft.strike}>
+                <option value="finger">Finger</option><option value="pick">Pick</option><option value="slap">Slap</option>
+                <option value="pop">Pop</option><option value="tap">Tap</option>
+              </select>
+            </label>
+            <small>Use one strike per note. For a slap and pop, place two notes.</small>
+          </div>
+          <div class="field">
+            <label>Damping
+              <select value={e.fingerMute?'finger':draft.mute} onchange={event=>damping(event.currentTarget.value)}>
+                <option value="none">None</option><option value="light">Partial mute</option><option value="palm">Palm mute</option>
+                <option value="finger">Finger mute</option><option value="heavy">Heavy mute</option><option value="dead">Dead note (X)</option>
+              </select>
+            </label>
+            <small>Hold the string down at the strike, or delay contact below.</small>
+          </div>
+        {:else}
+          <div class="field">
+            <label>Attack
+              <select bind:value={e.attack}>{#each attacks[family]??[] as mode}<option>{mode}</option>{/each}</select>
+            </label>
+            <small>Changes how the note starts vibrating.</small>
+          </div>
+        {/if}
+        {#if stringsOnly || sustained}
+          <div class="field">
+            <label>Transition
+              <select aria-label="Transition" value={e.legato?'legato':draft.transition} disabled={blocked}
+                onchange={event=>{
+                  const v=event.currentTarget.value;
+                  e.legato=v==='legato';
+                  draft.transition=e.legato?'normal':v as NoteActions['transition'];
+                }}>
+                <option value="normal">Normal</option>
+                {#if stringsOnly}<option value="hammer">Hammer-on</option><option value="pull">Pull-off</option>{/if}
+                <option value="legato">Legato</option><option value="slide">Slide</option><option value="bend">Bend</option>
+              </select>
+            </label>
+            <small>{connected?'Connect to a previous note'+(stringsOnly?' on this string.':'.'):'Bend moves pitch within this note.'}</small>
+          </div>
+          {#if draft.transition==='bend'}
+            <div class="field">
+              <label>Bend in semitones <input type="number" step="0.1" min="-12" max="12" required bind:value={draft.bend} /></label>
+              <small>Use a negative value to bend down.</small>
+            </div>
+          {/if}
+        {/if}
+        <div class="field">
+          <label>Release
+            <select value={e.release??'natural'} onchange={event=>e.release=event.currentTarget.value as Expression['release']}>
+              <option value="natural">Natural</option>
+              {#if !blocked}<option value="ring">Let ring</option>{/if}
+              <option value="gradual">Gradual mute</option><option value="choke">Choke</option>
+              {#if stringsOnly}<option value="finger">Finger release</option>{/if}
+            </select>
+          </label>
+          <small>Let ring keeps the sound after the written end. Choke stops it quickly.</small>
+        </div>
+        {#if !blocked}
+          {#if stringsOnly || sustained || family==='keys'}
+            {@render amount('vibrato','Vibrato (cents)','Adds a small repeating pitch change.')}
+          {/if}
+          {@render amount('tremolo','Tremolo (%)','Pulses the loudness of this note.')}
+          {#if stringsOnly || family==='bowed'}
+            {@render amount('harmonic','Harmonic (%)','Light contact favours the octave over the low note.')}
+          {/if}
+          {#if family==='brass'||family==='reed'||family==='voice'}
+            {@render amount('growl','Growl (%)','Adds a rough flutter to the sustained tone.')}
+          {/if}
+        {/if}
+      </div>
+      {#if blocked}<small>A dead strike has no pitched movement. Set a mute delay for a brief pitched attack.</small>{/if}
+      {#if connected || pitch || e.delay || (isStruck(family) && e.release==='choke')}
+        <small>Linked pitches, bends, delayed mutes and choked impacts use the model alone when active.</small>
+      {/if}
+      {#if draft.mute!=='none' || e.release==='gradual' || movement || pitch}
+        <details bind:open={expanded}>
+          <summary>Advanced timing</summary>
+          <div class="fields">
+            {#if draft.mute!=='none'}
+              {@render amount('delay','Mute delay (ms)','At zero the hand is already touching the string.',0,30000)}
+              {@render amount('fade','Mute ramp (ms)','How long the hand takes to reach full pressure.',0,5000)}
+              {@render amount('pressure','Mute pressure (%)','Higher pressure removes vibration faster.',100)}
+            {/if}
+            {#if e.release==='gradual'}
+              {@render amount('releaseMs','Release length (ms)','How long to fade after the note ends.',420,5000,2)}
+            {/if}
+            {#if movement || pitch}
+              {@render amount('onset','Movement onset (ms)','Wait this long after the attack to begin movement.',0,30000)}
+              {@render amount('span','Movement length (ms)','Zero uses natural bend speed and keeps modulation running.',0,30000)}
+            {/if}
+            {#if e.vibrato || e.tremolo}
+              {@render amount('rate','Modulation (Hz)','Sets vibrato and tremolo cycles per second.',5.4,16,.5,.1)}
+            {/if}
+            {#if (e.fade && draft.mute!=='none') || pitch || (movement && stringsOnly)}
+              <div class="field">
+                <label>Curve
+                  <select value={e.curve??'smooth'} onchange={event=>e.curve=event.currentTarget.value as Expression['curve']}>
+                    <option value="smooth">Smooth</option><option value="linear">Linear</option><option value="snap">Fast start</option>
+                  </select>
+                </label>
+                <small>Changes how quickly the movement or pressure builds.</small>
+              </div>
+            {/if}
+          </div>
+        </details>
+      {/if}
+      <strong>{actionLabel(result())}</strong>
       <footer>
+        <button type="button" onclick={()=>{dialog?.close();assign('normal')}}>Clear</button>
         <button type="button" onclick={()=>dialog?.close()}>Cancel</button>
-        <button type="submit" disabled={disabled || !notes.length}>Apply</button>
+        <button type="submit" class="primary" disabled={disabled || !notes.length ||
+          (blocked && (movement || draft.transition!=='normal'||e.legato))}>Apply</button>
       </footer>
     </form>
   </dialog>
+{/if}
+{#if stringsOnly}
   {#if single && (single.fingering || ((technique !== 'normal' || track.articulation?.physical?.enabled) && strings.length))}
     <label class="note-string">
       String
       <select aria-label="Selected note string" value={single.fingering?.string ?? ''} {disabled}
-        title="Choose a string and fret without changing the note's pitch"
+        title="Lock the note to a string. Auto favours a free string and follows linked notes."
         onchange={event => assignString(event.currentTarget.value)}>
         <option value="">Auto</option>
         {#if single.fingering && !strings.some(item => item.string === single?.fingering?.string)}
@@ -131,12 +288,21 @@
 {/if}
 
 <style>
-  .combine-dialog { width:min(360px,92vw); max-height:90dvh; color:#eee; background:#242424; border:1px solid #555; padding:20px; }
+  .combine-dialog { width:min(660px,94vw);overflow:auto;max-width:94vw; max-height:90dvh; color:#eee; background:#242424; border:1px solid #555; padding:20px; }
   .combine-dialog::backdrop { background:#0009; }
+  .fields { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(248px,100%),1fr));gap:16px 21px }
+  .field { min-width:0 }
+  .field small { display:block;margin-top:3px;font-size:12px;line-height:1.35 }
+  strong { color:#e4c48f;font-size:14px;overflow-wrap:anywhere }
+  details { border-block:1px solid #494949;padding-block:12px }
+  summary { cursor:pointer;font-weight:500 }
+  details .fields {margin-top:14px}
+  footer button:first-child {margin-right:auto}
   form { display:grid; gap:14px; white-space:normal; }
-  h3 { margin:0; }
+  h3 { margin:0 0 3px;font-size:17px }
+  header small { font-size:12px }
   small { color:#ccc; line-height:1.5; }
-  .combine-dialog label { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .combine-dialog label { font-size:13px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
   .combine-dialog :is(select,input) { width:48%; min-width:0; height:36px; }
   footer { display:flex; justify-content:flex-end; gap:8px; }
   footer button { min-height:34px; min-width:76px; }

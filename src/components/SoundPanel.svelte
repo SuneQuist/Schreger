@@ -27,7 +27,9 @@
     { name: 'Filter', controls: ['tone', 'resonance'] },
     { name: 'Portamento', controls: ['glide'] }
   ];
-  let groups = $derived(shaping ? shapingGroups : soundGroups);
+  let groups = $derived((shaping ? shapingGroups : soundGroups).map(group => ({
+    name: group.name, controls: group.controls.map(key => ({ key, ...AUTOMATION_PARAMETERS[key] }))
+  })));
 
   function reset() {
     const next = { ...settings };
@@ -47,13 +49,12 @@
   }
 </script>
 
-<div class="hardware-modules" class:shaping>
+<div class={["hardware-modules", {shaping}]}>
   {#each groups as group (group.name)}
     <section class="hardware-module" aria-label={group.name}>
       <h3>{group.name}</h3>
       <div class="module-knobs">
-        {#each group.controls as key (key)}
-          {@const control = AUTOMATION_PARAMETERS[key]}
+        {#each group.controls as {key, ...control} (key)}
           <SoundKnob label={control.label} value={key === 'volume' ? settings.volume : baseValue(settings, key)} min={key === 'pitch' ? -12 : control.min} max={key === 'pitch' ? 12 : key === 'volume' ? MAX_VOLUME : control.max} decibels={key === 'volume'}
             defaultValue={defaults[key]}
             automated={automated.includes(key)} relativeAutomation={key === 'volume'} step={key === 'pitch' ? .1 : control.step} unit={control.unit} bipolar={key === 'pan'} {disabled}
@@ -77,7 +78,7 @@
     <label><input type="checkbox" checked={baseValue(settings, 'softPedal') > 0} {disabled}
       onchange={event => onChange({ ...settings, softPedal: event.currentTarget.checked ? 100 : 0 })} /> Soft pedal</label>
   </div>
-  <small>Envelope and resonance are relative to the selected preset: 0 is unchanged. Glide follows the synthesizer's previous-note behavior.</small>
+  <small>Glide slides from the previous pitch. Soft pedal softens compatible presets. Envelope changes shape future notes.</small>
 </section>
 {:else}
 <section class="hardware-module repetition-module" aria-label="Repetition">
@@ -88,20 +89,23 @@
   <div class="repetition-controls">
     <label>
       <span>Voices <output>{settings.repetition.voices}</output></span>
-      <input type="range" min="1" max="16" step="1" value={settings.repetition.voices}
+      <input aria-label="Voices" type="range" min="1" max="16" step="1" value={settings.repetition.voices}
         disabled={repetitionDisabled} title="Adjust while playback is paused"
         onchange={(event) => onChange({ ...settings, repetition: { ...settings.repetition, voices: Number(event.currentTarget.value) } })} />
+      <small>Layers several voices on each note.</small>
     </label>
     <label>
       <span>Spread <output>{formatNumber(settings.repetition.offsetMs)} ms</output></span>
-      <input type="range" min="0" max="200" step="1" value={settings.repetition.offsetMs}
+      <input aria-label="Spread" type="range" min="0" max="200" step="1" value={settings.repetition.offsetMs}
         disabled={repetitionDisabled} title="Adjust while playback is paused"
         onchange={(event) => onChange({ ...settings, repetition: { ...settings.repetition, offsetMs: Number(event.currentTarget.value) } })} />
+      <small>Staggers the voices in time.</small>
     </label>
     <label class="random-toggle">
-      <input type="checkbox" checked={settings.repetition.random} disabled={repetitionDisabled} title="Adjust while playback is paused"
+      <input aria-label="Random timing" type="checkbox" checked={settings.repetition.random} disabled={repetitionDisabled} title="Adjust while playback is paused"
         onchange={(event) => onChange({ ...settings, repetition: { ...settings.repetition, random: event.currentTarget.checked } })} />
       Random timing
+      <small>Varies the gaps between voices.</small>
     </label>
   </div>
 </section>
@@ -109,7 +113,7 @@
 
 <style>
   .hardware-modules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .hardware-modules.shaping { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .hardware-modules.shaping { grid-template-columns: 3fr 2fr 1.2fr; }
   .shaping-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
   .shaping-toggles label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
   .shaping-switches small { display: block; margin-top: 8px; line-height: 1.4; }
@@ -121,10 +125,12 @@
   .repetition-controls { display: grid; grid-template-columns: 1fr 1fr auto; align-items: center; gap: 18px; }
   .repetition-controls label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
   .repetition-controls label > span { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: #d3d3d3; }
-  .repetition-controls .random-toggle { flex-direction: row; align-items: center; font-size: 13px; }
+  .repetition-controls .random-toggle { display:grid; grid-template-columns:auto 1fr; align-items:center; font-size:13px; }
+  .random-toggle small { grid-column:1/-1; }
+  small { font-size:12px; line-height:1.45; color:#bdbdbd; }
   .repetition-controls input[type=range] { width: 100%; }
   output { color: #f9f9f9; font-variant-numeric: tabular-nums; }
-  @media (max-width: 560px) {
+  @media (max-width: 780px) {
     .hardware-modules, .hardware-modules.shaping { grid-template-columns: 1fr; }
     .hardware-module { padding: 9px; }
     .module-knobs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

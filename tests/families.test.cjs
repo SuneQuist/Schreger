@@ -13,7 +13,7 @@ test('stock programs have family suggestions even with a generic preset name', (
     bowed: [40,41,42,43,44,45,48,49,110], piano: [0,1,2,3], keys: [4,5,7],
     flute: [72,73,74,75,76,77,78,79], reed: [64,65,66,67,68,69,70,71,109,111],
     brass: [56,57,58,59,60,61,62,63], freeReed: [20,21,22,23], drums: [47,115,116,117,118],
-    metal: [8,9,10,11,14,112,113,114,119], voice: [52,53,54], other: [6,12,16,19,38,39,80,81,120,127]
+    metal: [8,9,10,11,14,112,113,114,119], voice: [52,53,54], synth: [38,39,80,81,88,103], other: [6,12,16,19,120,127]
   })) {
     for (const program of programs)
       assert.equal(suggestedFamily(gm(program,'Preset')),family,'GM ' + program);
@@ -40,7 +40,7 @@ test('named presets in custom banks use the mechanism before the register or pro
     voice: ['Choir Aahs','Voice Oohs','Vocal Ensemble'],
     drums: ['Bass Drum','Timpani','Taiko drum'],
     metal: ['Steel Drums','Tubular Bells','Hi-Hat','Glockenspiel','Reverse Cymbal'],
-    other: ['Synth Bass 1','Harp','Mystery Patch']
+    synth: ['Synth Bass 1','Analog Pad'], other: ['Harp','Mystery Patch']
   };
   for (const [family,names] of Object.entries(cases)) for (const name of names) {
     const patch = Object.freeze({ ...gm(0,name),bankId:'custom',bankMSB:3 });

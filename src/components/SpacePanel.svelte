@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import { soundHelp } from '../ui/sound-help';
   import { backgrounds } from '../audio/ambience';
   import type { Project } from '../core/project';
   import {
@@ -110,6 +111,7 @@
     <input type="range" aria-label={label} {disabled} {value} {min} {max} {step}
       oninput={e=>preview(set(e.currentTarget.valueAsNumber))} onchange={commit} onblur={commit}
       onpointercancel={()=>finish()} />
+    <small>{label==='Decay'?'Sets how long the room rings after a note.':soundHelp(label)}</small>
   </label>
 {/snippet}
 
@@ -130,6 +132,7 @@
     </label>
   </div>
 
+  <p>Environment sets the room for the whole mix. Perspective changes where you hear it from. Move points during playback to hear them live.</p>
   <div class="stage">
     <div class="diagram">
       <div class="legend"><span>{s.width} × {s.length} m</span><strong>STAGE</strong><span>{usesSpace(s)?'LIVE ROOM':'BYPASS'}</span></div>
@@ -189,11 +192,13 @@
             </select>
           </label>
         </div>
+        <small>Microphone changes the tone. Pattern chooses which directions the mic picks up best.</small>
         {@render slider('Mic sensitivity',receiver.gain,gain=>move({gain}),-12,12,.5,' dB')}
       {/if}
       {@render slider('Room mic B blend',s.micBlend,micBlend=>({...s,micBlend}))}
       <label class="toggle"><input type="checkbox" checked={s.compensate} {disabled}
         onchange={e=>finish({...s,compensate:e.currentTarget.checked})}/> Compensate for distance</label>
+      <small>Keeps levels more even as distance changes.</small>
     </div>
   </div>
   <p>Drag a numbered source, the listener (A) or room mic (B). Arrow keys adjust the selected point. {#if !usesSpace(s)}Enable the room to hear placement.{:else if s.perspective==='close'}Close mics follow each source at 18 cm.{:else if !s.micBlend}Raise B’s blend to hear a second microphone.{/if}</p>
@@ -213,6 +218,7 @@
         </label>
       {/each}
     </div>
+    <small>Geometry sets which surfaces reflect sound. Soft materials absorb more treble than hard ones.</small>
     <div class="fields sliders">
       {#each properties as [key,label,min,max,step,unit]}
         {@render slider(label,s[key],n=>({...s,preset:'custom',[key]:n}),min,max,step,unit)}
@@ -230,7 +236,7 @@
       </label>
       {@render slider('Ambience level',ambience.level,level=>({...s,ambience:{...ambience,level}}))}
     </div>
-    <p>Generated background sound plays with the transport. Set the level to zero for silence. Choosing a room never adds background sound on its own.</p>
+    <p>Ambience adds a generated background during playback. Choosing a room never adds background sound on its own.</p>
   </details>
 </section>
 
@@ -266,8 +272,12 @@
   .floor button.pin:hover { z-index:4; background:var(--fill); color:#121612; filter:brightness(1.12); }
   .pin:active { cursor:grabbing; }
   .duo { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
-  .inspector { display:grid; min-width:0; gap:10px; }
+  .inspector { display:grid; min-width:0; gap:8px; }
+  .stage,.duo,.fields { align-items:start; }
+  .diagram { min-width:0; position:sticky; top:0; }
   .meter { display:grid; grid-template-columns:1fr auto; align-items:center; gap:0 5px; }
+  small { font-size:12px; color:#bcbfbd; line-height:1.38; overflow-wrap:anywhere; }
+  .meter small { grid-column:1/-1; }
   .meter input { grid-column:1/-1; margin:0; width:100%; min-width:0; height:18px; cursor:pointer; }
   output { color:#e4c992; font-size:12px; font-variant-numeric:tabular-nums; }
   p { color:#bcbfbd; font-size:12px; line-height:1.5; margin:9px 0 10px; }
@@ -277,6 +287,7 @@
   .sliders { gap:12px 26px; grid-template-columns:repeat(auto-fit,minmax(min(192px,100%),1fr)); }
   @container (max-width:570px) {
     .stage,.top { grid-template-columns:1fr; }
+    .diagram { position:static; }
     .top .toggle { padding-top:0; }
     .floor { height:195px; }
     .meter input { height:26px; }

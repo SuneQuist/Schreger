@@ -3,6 +3,7 @@
   import { ARTICULATIONS, type Articulation } from '../core/articulation';
   import { noteName } from '../core/instruments';
   import { isFretted } from '../core/families';
+  import { isSustained } from '../core/sustained';
   import { familyOf, isStruck } from '../core/modelling';
   import type { Track } from '../core/project';
   import type { AudioEngine } from '../audio/engine';
@@ -19,7 +20,7 @@
   }=$props();
   let family=$derived(familyOf(track));
   let strings=$derived(isFretted(family));
-  let supports=$derived(strings || isStruck(family));
+  let supports=$derived(strings || isStruck(family) || isSustained(family));
   let key=$state(untrack(()=>initialKey ?? (family==='bass'?33:family==='drums'?38:60)));
   let technique=$state<Articulation>(untrack(()=>family==='bass'?'slap':'pick'));
   let mode=$state<TestSource>(untrack(()=>supports?'model':'sample'));

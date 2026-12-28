@@ -1,3 +1,4 @@
+import { isSustained, defaultSustained, withSustained } from '../core/sustained';
 import { createProject, PPQ, type Track } from '../core/project';
 import { DEFAULT_ARTICULATION, type Articulation } from '../core/articulation';
 import { isFretted } from '../core/families';
@@ -33,6 +34,10 @@ export function velocityProject(source:Track, key:number, articulation:Articulat
     if (articulation!=='normal') for (const note of t.notes) note.articulation=articulation;
   }
   song.tracks=[t];
+  if (mode!=='sample' && isSustained(family)) {
+    const s=source.modelling?.sustained?.[family] ?? (mode==='model'?defaultSustained(family):undefined);
+    if(s) song.tracks=[withSustained(t,mode==='model'?{...s,enabled:true,blend:100}:s)];
+  }
   if (mode!=='sample' && isStruck(family)) {
     const s=activeImpact(source) ?? (mode==='model'?defaultStruck(family):undefined);
     if (s) {

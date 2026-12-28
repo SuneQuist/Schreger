@@ -33,6 +33,8 @@ async function run() {
     const open = async () => {
       await page.locator('.instrument-soundboard:visible, button:visible:text-is("Soundboard")').first().click();
       await button('Effects').click();
+      await board.getByText('Advanced variation ranges',{exact:true}).click();
+      await board.getByText('Mechanical noise',{exact:true}).click();
     };
     const board = page.locator('dialog.soundboard');
     const button = name => board.getByRole('button', { name, exact: true });
@@ -54,6 +56,7 @@ async function run() {
     await slider('Noise level').press('ArrowUp');
     await board.getByText('Active · Custom').waitFor();
     await button('Master').click();
+    await board.getByText('Recording texture',{exact:true}).click();
     await slider('Wow').press('PageUp');
     await close();
     console.log('Suggested, manual and customized presets, undo and redo passed');
@@ -94,6 +97,7 @@ async function run() {
       assert.equal(await slider('Noise level').inputValue(),'15');
       assert.equal(await slider('Timing').inputValue(),'6');
       await button('Master').click();
+      await board.getByText('Recording texture',{exact:true}).click();
       assert.equal(await slider('Wow').inputValue(),'10');
       await close();
       console.log(file.name, 'restored custom settings and master wow');

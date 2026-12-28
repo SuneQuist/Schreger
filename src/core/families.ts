@@ -19,6 +19,7 @@ export const FAMILIES = [
   { id: 'drums', label: 'Drums' },
   { id: 'metal', label: 'Metal percussion' },
   { id: 'voice', label: 'Voice' },
+  { id: 'synth', label: 'Synthesizer' },
   { id: 'other', label: 'Other' }
 ] as const;
 export type Family = typeof FAMILIES[number]['id'];
@@ -38,7 +39,8 @@ const identities: readonly [RegExp, Family][] = [
   [/\b(flutes?|piccolo|recorder|pan ?pipes?|shakuhachi|ocarina|whistle|bottle (?:blow|chiff))\b/, 'flute'],
   [/\b(trumpets?|trombones?|cornet|horns?|tuba|brass|flugelhorn|euphonium)\b/, 'brass'],
   [/\b(voices?|vocals?|vox|choirs?|choral|singers?|vocalist|aahs?|oohs?)\b/, 'voice'],
-  [/\b(organ|synth|pad|lead|harpsichord|harp|marimba|xylophone|kalimba|sitar|koto|shamisen|banjo|fret noise)\b/, 'other'],
+  [/\b(synth|synthesizer|synthesiser|pad|lead|sawtooth|square wave)\b/,'synth'],
+  [/\b(organ|harpsichord|harp|marimba|xylophone|kalimba|sitar|koto|shamisen|banjo|fret noise)\b/, 'other'],
   [/\b(double ?bass|contra ?bass|upright bass|violins?|violas?|cello[s]?|fiddle|arco|pizzicato)\b/, 'bowed'],
   [/\b(electric grand|grand piano|acoustic piano|upright piano|honky ?tonk)\b/, 'piano'],
   [/\b(electric piano|el piano|e ?piano|electric pno|ep|e p|rhodes|wurli(?:tzer)?|clavinet|tine piano)\b/, 'keys'],
@@ -51,6 +53,7 @@ const identities: readonly [RegExp, Family][] = [
 ];
 
 function gmFamily(p: number): Family {
+  if (p===38 || p===39 || p>=80 && p<=103) return 'synth';
   if (p <= 3) return 'piano';
   if (p === 4 || p === 5 || p === 7) return 'keys';
   if ((p >= 8 && p <= 11) || p === 14 || (p >= 112 && p <= 114) || p === 119) return 'metal';
@@ -202,6 +205,12 @@ const mixes: Record<Family, () => FamilyMix> = {
     eq: curve(70, [175, 1], [350, -1.5], [3000, 2], [7000, -2, 1.7], [11000, 1]),
     compressor: compression(-23, 2.8, 11, 115, 110, 90),
     effects: colour('tape', 15, 12, 17)
+  }),
+  synth: () => ({
+    hint: 'Leave space under the oscillator and ease harsh upper notes around 4 kHz.',
+    eq: curve(29,[130,.5],[350,-1],[920,.5],[4000,-1.5],[9000,1]),
+    compressor: compression(-19,2,18,142,105,72),
+    effects: colour('tape',14,9,5)
   }),
   other: () => ({
     hint: 'Start with broad, gentle adjustments and compare at matched loudness.',

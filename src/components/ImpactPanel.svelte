@@ -2,6 +2,7 @@
   import { DRUM_TECHNIQUES, defaultStruck, impactControls, impactFor,
     type ImpactSettings, type StruckSettings, type StruckFamily } from '../core/struck';
   import { noteName, percussionName } from '../core/instruments';
+  import AdvancedControls from './AdvancedControls.svelte';
   import SoundKnob from './SoundKnob.svelte';
 
   let { family, settings, playing, disabled, selectedKey=$bindable(38), onChange, onPreview }:{
@@ -20,6 +21,7 @@
   let single=$state(false);
   let impact=$derived(kit && single ? impactFor(current,selectedKey) : current);
   let locked=$derived(disabled || !current.enabled);
+  const essentials = new Set(['hardness','damping','resonance']);
   const description={
     piano:'Hard strikes compress the felt. Try a soft hammer and adjust the spread of the string unisons.',
     keys:'Choose a tine or reed and move the pickup closer for a stronger response.',
@@ -56,7 +58,8 @@
       </label>
     {/if}
   </div>
-  <small>{description[family]}</small>
+  <small>{description[family]} High quality keeps more overtones and uses more processing power.</small>
+  {#if family==='keys'}<small>Exciter chooses the clear ring of a tine or the sharper edge of a reed.</small>{/if}
   {#if kit}
     <div class="row detail">
       <label>Drum key
@@ -74,17 +77,25 @@
       </label>
       <button onclick={inherit} disabled={locked || !current.overrides?.[selectedKey]}>Use kit settings</button>
     </div>
-    <small>Keys marked * keep their own controls. Blend and quality apply to the entire kit. Names follow the General MIDI layout.</small>
+    <small>Technique changes the type of hit. Keys marked * keep their own controls. Blend and quality apply to the entire kit. Names follow the General MIDI layout.</small>
   {/if}
-  <div class="knobs">
-    <SoundKnob label="Simulation blend" min={0} max={100} unit="%" disabled={locked} value={current.blend} defaultValue={defaults.blend}
-      onPreview={blend=>onPreview({...current,blend})} onChange={blend=>onChange({...current,blend})}/>
-    {#each impactControls(family) as [key,label]}
-      <SoundKnob {label} min={0} max={100} unit="%" disabled={locked} value={impact[key]} defaultValue={defaults[key]}
-        onPreview={value=>edit({[key]:value},true)} onChange={value=>edit({[key]:value})} />
-    {/each}
-  </div>
+  {#snippet controls(advanced:boolean)}
+    <div class="knobs">
+      {#if !advanced}
+        <SoundKnob label="Simulation blend" min={0} max={100} unit="%" disabled={locked} value={current.blend} defaultValue={defaults.blend}
+          onPreview={blend=>onPreview({...current,blend})} onChange={blend=>onChange({...current,blend})}/>
+      {/if}
+      {#each impactControls(family).filter(([key])=>essentials.has(key)!==advanced) as [key,label]}
+        <SoundKnob {label} help={key==='resonance' && family==='keys'?'Brings out the upper ringing tones.':undefined} min={0} max={100} unit="%" disabled={locked} value={impact[key]} defaultValue={defaults[key]}
+          onPreview={value=>edit({[key]:value},true)} onChange={value=>edit({[key]:value})} />
+      {/each}
+    </div>
+  {/snippet}
+  {@render controls(false)}
   <small>At 0% you hear the SoundFont. At 100% you hear only the model. Changes apply to the next attack.</small>
+  <AdvancedControls label="Advanced impact and resonance">
+    {@render controls(true)}
+  </AdvancedControls>
 </section>
 <style>
   section { min-width:0; background:#222; padding:13px; border:1px solid #393939; }

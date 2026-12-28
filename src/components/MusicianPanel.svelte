@@ -145,6 +145,7 @@
       }}
       onpointercancel={() => amountDrag=undefined} onblur={() => amountDrag=undefined} />
   </label>
+  <small>{name==='Global humanization'?'Scales the timing and expression of all musicians.':'Sets how strongly this player departs from the written notes.'}</small>
 {/snippet}
 
 {#snippet knob(key:Exclude<keyof Musician,'preset'|'amount'>,label:string)}
@@ -204,6 +205,8 @@
     </div>
     {#if ensemble.frozen}
       <small>Frozen locks these controls and the seed. Editing the score can still change the result.</small>
+    {:else}
+      <small>The same seed repeats a performance. Freeze locks the seed and player settings.</small>
     {/if}
   </div>
 
@@ -239,8 +242,8 @@
             onchange={e=>changeEnsemble({kick:e.currentTarget.checked})} />Follow kick drum</label>
         {/if}
       </div>
-      <small>The reference, tightness and drift apply to all players.
-        {#if !leader}Choose a track to hear the four follower controls.
+      <small>The reference, tightness and drift apply to all players. {#if drums}Follow kick drum uses only the low drum hits as a guide.{/if}
+        {#if !leader}Choose a lead track to adjust how other players follow.
         {:else if leader.id===source.id}This player leads. Adjust following on the other instruments.
         {:else}Raise sync to follow this player more closely, or independence to keep a separate rhythm.{/if}</small>
       <div class="knobs">
@@ -248,9 +251,13 @@
           unit="%" disabled={locked} onChange={tightness=>changeEnsemble({tightness})} />
         <SoundKnob label="Shared drift" value={ensemble.drift} defaultValue={initial.drift} min={0} max={100}
           unit="%" disabled={locked} onChange={drift=>changeEnsemble({drift})} />
-        {#each listening as [key,label]}
-          {@render knob(key,label)}
-        {/each}
+        {#if leader && leader.id!==source.id}
+          {#each listening as [key,label]}
+            {@render knob(key,label)}
+          {/each}
+        {:else}
+          {@render knob('independence','Independence')}
+        {/if}
       </div>
     </div>
   </details>

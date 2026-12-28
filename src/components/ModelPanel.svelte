@@ -1,6 +1,7 @@
 <script lang="ts">
   import { FAMILIES, familyMix, isFretted, suggestedFamily, type Family } from '../core/families';
   import { familyOf, isStruck } from '../core/modelling';
+  import { isSustained } from '../core/sustained';
   import { cleanMix, type MixEffects } from '../core/mix';
   import type { Track } from '../core/project';
   let {track, disabled, playing, onFamily, onEffects, open} : {
@@ -9,7 +10,7 @@
     playing:boolean;
     onFamily:(family?:Family)=>void;
     onEffects:(settings:MixEffects)=>void;
-    open:(target:'strings'|'impact'|'eq'|'compressor'|'test')=>void;
+    open:(target:'strings'|'impact'|'sustain'|'eq'|'compressor'|'test')=>void;
   }=$props();
   let family=$derived(familyOf(track));
   let auto=$derived(suggestedFamily(track.instrument));
@@ -32,13 +33,17 @@
       <button onclick={()=>open('strings')}>Open strings</button>
     {:else if isStruck(family)}
       <button onclick={()=>open('impact')}>Open impact model</button>
+    {:else if isSustained(family)}
+      <button onclick={()=>open('sustain')}>Open voice model</button>
     {/if}
     <button onclick={()=>open('test')}>Test velocity</button>
   </div>
+  <small>Auto follows the selected SoundFont. Choose a family to use its controls and recall its saved sound on this track.</small>
   <p>{#if playing}Stop playback to change family.
     {:else if legacy}This track already uses string gestures. Choose Auto to follow the current patch.
     {:else if isFretted(family)}Enable the physical model in Strings. Use Articulation for playing techniques and Material for harmonic decay.
     {:else if isStruck(family)}Enable impact simulation for an adjustable blend of the sample and a synthesised voice.
+    {:else if isSustained(family)}Use the voice model to blend a synthesised approximation of this instrument with the SoundFont.
     {:else}This family uses the SoundFont, performance controls and effects. You can try another physical model by changing the family.{/if}</p>
   <h3>{name(family)} · suggested processing</h3>
   <p>{mix.hint}</p>

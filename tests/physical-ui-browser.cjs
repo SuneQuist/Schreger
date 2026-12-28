@@ -60,6 +60,8 @@ const assert = require('node:assert/strict');
     await panel('Strings');
     await panel('Eight-string bass');
     assert.equal(await slider('Interval').inputValue(),'12');
+    assert.equal(await slider('Delay').count(),0);
+    await board.getByText('Advanced companion settings',{exact:true}).click();
     assert.equal(await slider('Delay').inputValue(),'2.5');
     assert.equal(await slider('Detune').inputValue(),'3');
     await select('Companion voice').selectOption({index:1});
