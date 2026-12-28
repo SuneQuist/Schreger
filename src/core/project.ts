@@ -1,4 +1,6 @@
-import { ARTICULATIONS, DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from './articulation';
+import { readProcessing } from './processing';
+import { readPhysical } from './physical';
+import { readActions, type NoteActions, ARTICULATIONS, DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from './articulation';
 import { MAX_VOLUME, type MixEffects, type Feel, feelLimits, profiles, studioControls } from './mix';
 import { additionalSoundDefaults, readAutomation, migrateLegacyVolume, MAX_AUTOMATION_POINTS, type AutomationPoint } from './automation';
 
@@ -37,6 +39,7 @@ export interface Note {
   duration: number;
   velocity: number;
   articulation?: Articulation;
+  actions?: NoteActions;
   fingering?: Fingering;
   notation?: {
     spelling?: string;
@@ -556,6 +559,7 @@ export function parseProject(text: string): Project {
         throw Error('Effect is not supported on this bus.');
       result[key] = readNumber(mix[key], 0, 100);
     }
+    if (mix.processing !== undefined) result.processing = readProcessing(mix.processing, master);
     if (mix.profile !== undefined) {
       const profile = profiles.find(name => name === mix.profile);
       if (!profile || master) throw Error('Invalid instrument noise profile.');
@@ -646,6 +650,7 @@ export function parseProject(text: string): Project {
       note.articulation = technique.id;
     }
 
+    if (noteData.actions !== undefined) note.actions = readActions(noteData.actions);
     if (noteData.fingering !== undefined)
       note.fingering = { string: readNumber(readObject(noteData.fingering).string, 0, 11, true) };
 
@@ -725,8 +730,9 @@ export function parseProject(text: string): Project {
       const raw = readObject(trackData.articulation);
       const settings = { ...DEFAULT_ARTICULATION, enabled: readBoolean(raw.enabled) };
       for (const key of Object.keys(DEFAULT_ARTICULATION) as (keyof ArticulationSettings)[]) {
-        if (key !== 'enabled') settings[key] = readNumber(raw[key], 0, 100, true);
+        if (key !== 'enabled' && key !== 'physical') settings[key] = readNumber(raw[key], 0, 100, true);
       }
+      if (raw.physical !== undefined) settings.physical = readPhysical(raw.physical);
       track.articulation = settings;
     }
     if (trackData.feel !== undefined) {

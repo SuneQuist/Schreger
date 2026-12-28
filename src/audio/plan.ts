@@ -1,4 +1,5 @@
 import { DEFAULT_ARTICULATION, type ArticulationSettings } from '../core/articulation';
+import { appendCompanions, type SamplePartner } from './companion';
 import { strokeFor, type Stroke } from './articulation';
 import { stringLayout } from './string-layout';
 import type { Note } from '../core/project';
@@ -47,6 +48,7 @@ export interface Event {
   attack?: Attack;
   touch?: Touch;
   stroke?: Stroke;
+  companion?: SamplePartner;
   fade?: { threshold: number; width: number; alternate: boolean };
   minVelocity?: number;
   maxVelocity?: number;
@@ -93,7 +95,8 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   for (const source of audibleTracks(project)) {
     if (audioSolo && !source.solo) continue;
     const runs = renderTrackSections(source);
-    const articulated = !source.instrument.isDrum && source.notes.some(note => note.articulation && note.articulation !== 'normal');
+    const articulated = !source.instrument.isDrum && (source.articulation?.physical?.enabled ||
+      source.notes.some(note => note.actions || (note.articulation && note.articulation !== 'normal')));
     // Keep an editable settings cell, separate from immutable project history.
     // Time windows, monitor isolation and loop cursors share the same cell.
     const settings = { ...(source.articulation ?? DEFAULT_ARTICULATION) };
@@ -226,7 +229,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
     if (positions && settings.enabled && settings.blend) {
       for (const [note, pos] of positions) {
         const next = pos.next;
-        if (!next || ((!note.articulation || note.articulation === 'normal') &&
+        if (!next || (!settings.physical?.enabled && !note.actions && !next.actions && (!note.articulation || note.articulation === 'normal') &&
             (!next.articulation || next.articulation === 'normal'))) continue;
         const linked = positions.get(next)?.from === note;
         timings.get(note)?.forEach(({start, offs}, voice) => {
@@ -241,6 +244,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
     }
   }
 
+  if (articulations.size) appendCompanions(lanes, events);
   // Compile one automation timeline per instrument, then replicate it over
   // its leased overlap/repetition channels. No extra synth voices are needed.
   for (const [index, lane] of lanes.entries()) {

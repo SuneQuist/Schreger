@@ -16,7 +16,16 @@ export class InstrumentRoutes {
   private owners = new Map<number, string>();
   private inserts = new Map<string, Insert>();
 
-  constructor(private node: AudioWorkletNode, private destination: AudioNode) {}
+  private comparing = new Set<string>();
+  constructor(private node: AudioWorkletNode, private destination: AudioNode, private monitor = false) {}
+
+  reading(id: string) { return this.inserts.get(id)?.effects.stage.reading; }
+
+  compare(id: string, dry: boolean) {
+    if (dry) this.comparing.add(id);
+    else this.comparing.delete(id);
+    this.inserts.get(id)?.effects.stage.compare(dry);
+  }
 
   assign(channel: number, trackId: string, settings?: MixEffects) {
     if (this.owners.get(channel) !== trackId) this.release(channel);
@@ -63,7 +72,7 @@ export class InstrumentRoutes {
       this.mechanics(existing.slot, settings);
       return;
     }
-    if (!hasEffects(settings)) return;
+    if (!this.monitor && !hasEffects(settings)) return;
     const channels = [...this.owners].filter(([, id]) => id === trackId);
     if (!channels.length) return;
     const inUse = new Set([...this.inserts.values()].map(item => item.slot));
@@ -71,8 +80,9 @@ export class InstrumentRoutes {
     while (inUse.has(slot)) slot++;
     if (slot >= this.node.numberOfOutputs) throw Error('Instrument effect output unavailable.');
     const returnNode = this.node.context.createGain();
-    const effects = new MasterEffects(this.node.context, returnNode);
+    const effects = new MasterEffects(this.node.context, returnNode, this.monitor ? 'monitor' : 'insert');
     effects.set(settings);
+    if (this.comparing.has(trackId)) effects.stage.compare(true);
     this.mechanics(slot, settings);
     returnNode.connect(this.destination);
     this.node.connect(effects.input, slot);

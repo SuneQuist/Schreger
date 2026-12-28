@@ -1618,7 +1618,7 @@
     if (changeTrack(selected.id, track => ({ ...track, notes: track.notes.map(note => byId.get(note.id) ?? note) }))
         && edited.length === 1 && selection.length === 1) {
       const note = edited[0];
-      preview(note.key, note.velocity, note.articulation, note.fingering?.string);
+      preview(note.key, note.velocity, note.articulation, note.fingering?.string, note.actions);
     }
   }
 
@@ -1737,7 +1737,7 @@
     try {
       const fx = project.mixEffects;
       if (!includeProject && (hasEffects(fx) || project.masterVolume > 100 ||
-        project.tracks.some(track => track.feel || track.variation || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
+        project.tracks.some(track => track.feel || track.variation || track.articulation || track.notes.some(n=>n.articulation || n.actions) || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
         !window.confirm('Export just the standard score? To share the editable mix, cancel and choose Include Schreger project. Choose WAV for the recorded sound.'))
         return;
       if (format === 'midi') {
@@ -1800,13 +1800,13 @@
     exportAbort?.abort();
   }
 
-  function preview(key: number, velocity: number, articulation?: Articulation, stringIndex?: number) {
+  function preview(key: number, velocity: number, articulation?: Articulation, stringIndex?: number, actions?: Note['actions']) {
     if (!engine || !ready || busy)
       return;
 
     try {
       engine.setMaster(project.masterVolume);
-      engine.preview(selected, key, velocity, articulation, stringIndex);
+      engine.preview(selected, key, velocity, articulation, stringIndex, false, actions);
     } catch (cause) {
       error = message(cause);
     }
@@ -1917,6 +1917,10 @@
       ...track,
       instrument: copyPatch(preset),
       variation: undefined,
+      ...(track.instrument.bankId !== preset.bankId && track.articulation?.physical?.companion.alternate && {
+        articulation:{ ...track.articulation, physical:{ ...track.articulation.physical,
+          companion:{ ...track.articulation.physical.companion, alternate:undefined } } }
+      }),
       name: track.name === track.instrument.name ? preset.name : track.name,
       notes: track.notes.map(note => ({ ...note, fingering: retainedBassFingering(note, preset, note.key) }))
     }));
@@ -2320,7 +2324,7 @@
     if (!engine || !ready || busy) return;
     try {
       engine.setMaster(project.masterVolume);
-      engine.preview(soundboardTrack, key, velocity, articulation ?? note?.articulation, note?.fingering?.string, articulation !== undefined);
+      engine.preview(soundboardTrack, key, velocity, articulation ?? note?.articulation, note?.fingering?.string, articulation !== undefined, articulation ? undefined : note?.actions);
     } catch (cause) {
       error = message(cause);
     }
@@ -2780,7 +2784,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.22">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.23">Schreger</div>
 
       <input
         class="project-name"
@@ -2888,7 +2892,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.22">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.23">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">

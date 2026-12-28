@@ -12,7 +12,7 @@ import type { MixEffects } from '../core/mix';
 
 declare const sampleRate: number;
 declare class AudioWorkletProcessor { readonly port: MessagePort }
-declare function registerProcessor(name: string, processor: typeof StudioProcessor | typeof StudioBus): void;
+declare function registerProcessor(name: string, processor: typeof StudioProcessor | typeof StudioBus | typeof ProcessingBus): void;
 type Route = { type: 'instrumentOutput'; channel: number; slot: number }
   | { type: 'mechanics'; slot: number; settings?: MixEffects }
   | { type: 'attackShape'; id: number; shape: AttackShape; time?: number }
@@ -64,7 +64,7 @@ class StudioCore extends BasicSynthesizerCore {
         if (activeStroke(stroke)) {
           // Modelled attacks supply their own contact, including hybrid notes.
           if (replacesSample(stroke)) return;
-        } else if (slot) this.mechanics.get(slot)?.press(id, velocity, shape?.touch?.seed ?? 0);
+        } else if (slot && !shape?.companion) this.mechanics.get(slot)?.press(id, velocity, shape?.touch?.seed ?? 0);
         on(channel, key, velocity);
       } finally { shape = undefined; }
     };
@@ -201,3 +201,44 @@ class StudioBus extends AudioWorkletProcessor {
   }
 }
 registerProcessor('schreger-studio-bus', StudioBus);
+
+import { StereoProcessor } from './processing';
+import type { ProcessingMessage } from './processing-stage';
+
+class ProcessingBus extends AudioWorkletProcessor {
+  private processor = new StereoProcessor(sampleRate);
+  private tick = 0;
+  private resetAt = Infinity;
+  private closed = false;
+  private silence = new Float32Array(128);
+  constructor() {
+    super();
+    this.port.onmessage = ({ data }: MessageEvent<ProcessingMessage>) => {
+      switch (data.type) {
+        case 'close': this.closed = true; break;
+        case 'settings': this.processor.set(data.value); break;
+        case 'monitor': this.processor.monitoring = data.value; break;
+        case 'compare': this.processor.compare(data.value); break;
+        case 'start': this.resetAt = data.frame; break;
+      }
+    };
+  }
+  process(inputs: Float32Array[][], outputs: Float32Array[][]) {
+    if (this.closed) return false;
+    const [l, r] = outputs[0];
+    if (this.silence.length !== l.length) this.silence = new Float32Array(l.length);
+    if (currentFrame + l.length > this.resetAt) {
+      this.processor.reset();
+      this.resetAt = Infinity;
+      this.tick = 0;
+    }
+    const a = inputs[0][0] ?? this.silence, dry = inputs[1][0] ?? this.silence;
+    this.processor.process(a, inputs[0][1] ?? a, l, r, dry, inputs[1][1] ?? dry);
+    if (this.processor.monitoring && (this.tick += l.length) >= sampleRate / 10) {
+      this.tick = 0;
+      this.port.postMessage(this.processor.meters());
+    }
+    return true;
+  }
+}
+registerProcessor('schreger-processing', ProcessingBus);

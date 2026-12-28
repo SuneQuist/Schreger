@@ -107,9 +107,10 @@ export function suggestedPreset(patch: Patch): PresetId {
 }
 
 export function applyRealism(track: Track, id: PresetId | 'off'): Track {
-  if (id === 'off') return { ...track, feel: undefined, mixEffects: undefined };
+  const processing = track.mixEffects?.processing;
+  if (id === 'off') return { ...track, feel: undefined, mixEffects: processing ? { ...cleanMix, processing } : undefined };
   const preset = realismPresets[id];
-  return { ...track, feel: { ...preset.feel }, mixEffects: { ...preset.mixEffects } };
+  return { ...track, feel: { ...preset.feel }, mixEffects: { ...preset.mixEffects, ...(processing && { processing }) } };
 }
 
 function equalControls<T extends object>(left: T, right: T) {
@@ -118,7 +119,9 @@ function equalControls<T extends object>(left: T, right: T) {
 }
 
 export function activePreset(track: Track): string {
-  const { mixEffects, feel } = track;
+  const { feel } = track;
+  const mixEffects = track.mixEffects && { ...track.mixEffects };
+  if (mixEffects) delete mixEffects.processing;
   if (!feel && !hasEffects(mixEffects)) return 'Off';
   const match = presetIds.find(id => feel && mixEffects && equalControls(feel, realismPresets[id].feel)
     && equalControls(mixEffects, realismPresets[id].mixEffects));

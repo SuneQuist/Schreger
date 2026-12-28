@@ -11,6 +11,9 @@
   import type { Articulation, ArticulationSettings } from '../core/articulation';
   import RealismPicker from './RealismPicker.svelte';
   import type { PresetId } from '../core/realism-presets';
+  import PhysicalPanel from './PhysicalPanel.svelte';
+  import ProcessingPanel from './ProcessingPanel.svelte';
+  import type { MeterReading } from '../core/processing';
   import MasterPanel from './MasterPanel.svelte';
   import VariationPanel from './VariationPanel.svelte';
   import type { MixEffects, Feel } from '../core/mix';
@@ -74,7 +77,14 @@
   let technique = $state<Articulation>(untrack(() =>
     initialArticulation && initialArticulation !== 'normal' ? initialArticulation : 'slap'));
   let backdropPress = false;
-  let panel = $state<'sound' | 'shaping' | 'automation' | 'articulation' | 'effects' | 'master'>('sound');
+  type Page = 'sound' | 'shaping' | 'automation' | 'articulation' | 'material' | 'strings' | 'effects' | 'eq' | 'compressor' | 'master';
+  type Stage = 'effects' | 'eq' | 'compressor' | 'limiter';
+  let panel = $state<Page>('sound');
+  let stage = $state<Stage>('effects');
+  let reading = $state.raw<MeterReading>();
+  let compareDry = $state(false);
+  let onInsert = $derived(panel === 'effects' || panel === 'eq' || panel === 'compressor');
+  let physical = $derived(panel === 'articulation' || panel === 'material' || panel === 'strings');
   let master = $derived(panel === 'master');
   // Memoize the primitive ID: the parent track object changes for every saved
   // knob gesture, but the analyzer should keep its existing synthesizer.
@@ -130,13 +140,44 @@
     }
   });
 
-  function selectPanel(next: typeof panel) {
+  $effect(() => {
+    const audio = engine;
+    const target = master ? undefined : monitorTrackId;
+    if (!audio) return;
+    const read = () => {
+      if (!document.hidden) reading = audio.meters(target);
+    };
+    read();
+    const timer = window.setInterval(read, 100);
+    return () => {
+      window.clearInterval(timer);
+      reading = undefined;
+    };
+  });
+
+  // Comparison is an audition state, never a project edit. Restore the bus
+  // even when a dialog is closed by Escape or the selected track changes.
+  $effect(() => {
+    const audio = engine;
+    const target = master ? undefined : monitorTrackId;
+    if (!audio || !compareDry) return;
+    audio.compare(target, true);
+    return () => audio.compare(target, false);
+  });
+
+  function preserveProcessing(current: MixEffects | undefined, next: MixEffects) {
+    return current?.processing ? { ...next, processing: current.processing } : next;
+  }
+
+  function selectPanel(next: Page, sub: Stage = 'effects') {
+    compareDry = false;
+    stage = sub;
     if (master) {
       engine?.setEffects(project.mixEffects);
       engine?.setMaster(project.masterVolume);
     }
-    if (panel === 'effects') engine?.setInstrumentEffects(track.id, track.mixEffects);
-    if (panel === 'articulation') engine?.setArticulation(track.id, track.articulation);
+    if (onInsert) engine?.setInstrumentEffects(track.id, track.mixEffects);
+    if (physical) engine?.setArticulation(track.id, track.articulation);
     panel = next;
     boardScroll.scrollTop = 0;
   }
@@ -183,9 +224,9 @@
         <button class="board-close" bind:this={closeButton} aria-label="Close Soundboard" title="Close (Esc)" onclick={() => dialog.close()}>×</button>
       </header>
 
-      {#if panel === 'articulation'}
+      {#if physical}
         <div class="board-scope"><small>Electric bass · all sections of this instrument</small></div>
-      {:else if panel === 'effects'}
+      {:else if onInsert}
         <div class="board-scope"><small>Only this instrument · before master processing</small></div>
       {:else if !master}
       <div class="board-scope">
@@ -214,12 +255,33 @@
         <button class:primary={panel === 'automation'} aria-pressed={panel === 'automation'} onclick={() => selectPanel('automation')}>Automation{track.automation?.length ? ` · ${track.automation.length}` : ''}</button>
         {#if !track.instrument.isDrum}
           <button class={panel === 'articulation' ? 'primary' : ''} aria-pressed={panel === 'articulation'} onclick={() => selectPanel('articulation')}>Articulation</button>
+          <button class={panel === 'material' ? 'primary' : ''} aria-pressed={panel === 'material'} onclick={() => selectPanel('material')}>Material</button>
+          <button class={panel === 'strings' ? 'primary' : ''} aria-pressed={panel === 'strings'} onclick={() => selectPanel('strings')}>Strings</button>
         {/if}
         <button class={panel === 'effects' ? 'primary' : ''} aria-pressed={panel === 'effects'} onclick={() => selectPanel('effects')}>Effects</button>
+        <button class={panel === 'eq' ? 'primary' : ''} aria-pressed={panel === 'eq'} onclick={() => selectPanel('eq')}>EQ</button>
+        <button class={panel === 'compressor' ? 'primary' : ''} aria-pressed={panel === 'compressor'} onclick={() => selectPanel('compressor')}>Dynamics</button>
         <button class={master ? 'primary' : ''} aria-pressed={master} onclick={() => selectPanel('master')}>Master</button>
       </div>
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (The scrolling region is keyboard accessible.) -->
       <div class="board-scroll" bind:this={boardScroll} role="region" aria-label="Soundboard controls and analyzer" tabindex="0">
+        {#if master}
+          <div class="master-pages" role="group" aria-label="Master processing page">
+            {#each ['effects','eq','compressor','limiter'] as sub}
+              <button class={stage === sub ? 'primary' : ''} aria-pressed={stage === sub}
+                onclick={() => selectPanel('master', sub as Stage)}>{sub === 'effects' ? 'Level & FX' : sub === 'eq' ? 'Master EQ' : sub === 'compressor' ? 'Compressor' : 'Limiter'}</button>
+            {/each}
+          </div>
+        {/if}
+        {#if master || onInsert}
+          <div class="compare" role="group" aria-label="Loudness matched comparison">
+            <button disabled={!engine || disabled} aria-pressed={!compareDry} onclick={() => compareDry = false}>A · Processed</button>
+            <button disabled={!engine || disabled} aria-pressed={compareDry} onclick={() => compareDry = true}>B · Matched dry</button>
+            <small>{!engine ? 'Enable audio to compare.' : compareDry
+              ? 'Before effects · ' + formatNumber(reading?.matchGain ?? 0) + ' dB match' + (master && project.mixEffects?.processing?.limiter?.enabled ? ' · limiter on' : '')
+              : 'Compare at matched loudness during playback.'}</small>
+          </div>
+        {/if}
         <div class="board-panels">
           <div class="board-pane" class:inactive={panel !== 'sound'} inert={panel !== 'sound'}>
             <SoundPanel {settings} {automated} {disabled} {repetitionDisabled} {onPreview} {onChange} />
@@ -237,6 +299,11 @@
             <div class="board-pane">
               <ArticulationPanel settings={track.articulation} {disabled} bind:audition={technique} bind:velocity={auditionVelocity}
                 onPreview={value => engine?.setArticulation(track.id, value)} onChange={onArticulation} />
+              <PhysicalPanel mode="contact" {track} {presets} {disabled} {playing} onPreview={value => engine?.setArticulation(track.id, value)} onChange={onArticulation} />
+            </div>
+          {:else if panel === 'material' || panel === 'strings'}
+            <div class="board-pane">
+              <PhysicalPanel mode={panel} {track} {presets} {disabled} {playing} onPreview={value => engine?.setArticulation(track.id, value)} onChange={onArticulation} />
             </div>
           {:else if panel === 'effects'}
             <div class="board-pane">
@@ -244,18 +311,30 @@
                 <RealismPicker {track} tracks={project.tracks} {disabled} {playing} onApply={onPreset} />
               {/key}
               <MasterPanel {disabled} settings={track.mixEffects} feel={track.feel} {onFeel} {playing}
-                onPreview={settings => engine?.setInstrumentEffects(track.id, settings)} onChange={onInstrumentEffects} />
+                onPreview={settings => engine?.setInstrumentEffects(track.id, settings)}
+                onChange={value => onInstrumentEffects(preserveProcessing(track.mixEffects, value))} />
+            </div>
+          {:else if panel === 'eq' || panel === 'compressor'}
+            <div class="board-pane">
+              <ProcessingPanel mode={panel} {disabled} {monitor} {reading} settings={track.mixEffects}
+                onPreview={value => engine?.setInstrumentEffects(track.id, value)} onChange={onInstrumentEffects} />
             </div>
           {:else if master}
             <div class="board-pane">
-              <MasterPanel {disabled} volume={project.masterVolume} settings={project.mixEffects} {onMaster}
-                onPreviewMaster={value => engine?.setMaster(value)}
-                onPreview={settings => engine?.setEffects(settings)} onChange={onEffects} />
+              {#if stage === 'effects'}
+                <MasterPanel {disabled} volume={project.masterVolume} settings={project.mixEffects} {onMaster}
+                  onPreviewMaster={value => engine?.setMaster(value)}
+                  onPreview={settings => engine?.setEffects(settings)}
+                  onChange={value => onEffects(preserveProcessing(project.mixEffects, value))} />
+              {:else}
+                <ProcessingPanel mode={stage} master {disabled} {monitor} {reading} settings={project.mixEffects}
+                  onPreview={value => engine?.setEffects(value)} onChange={onEffects} />
+              {/if}
             </div>
           {/if}
         </div>
-        {#if !master && panel !== 'effects' && panel !== 'articulation'}<small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>{/if}
-        <SoundAnalyzer {monitor} {master} status={monitorStatus} />
+        {#if !master && !onInsert && !physical}<small class="board-parameter-note">A marks automated knobs. Volume scales its automation, so zero is silent. Other automated controls follow their lanes.</small>{/if}
+        <SoundAnalyzer {monitor} {master} {reading} status={monitorStatus} />
       </div>
 
       <div class="board-transport">
@@ -274,7 +353,7 @@
 </dialog>
 
 <style>
-  .board-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 18px; }
+  .board-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 3px 4px; }
   .board-scope label { display: flex; align-items: center; gap: 8px; }
   .board-scope select { min-width: 0; max-width: min(330px, 65vw); }
   .board-scope small { color: #cfcfcf; }
@@ -342,7 +421,23 @@
     scrollbar-gutter: stable;
   }
   .board-scroll > * { flex-shrink: 0; }
-  .board-tabs { display:flex; gap:4px; }
+  .board-tabs, .master-pages, .compare { display:flex; gap:4px; }
+  .master-pages button { flex:1 1 auto; min-width:0; }
+  .compare { align-items:center; flex-wrap:wrap; padding: 2px 0; }
+  .compare small { font-size:12px; color:#bcbcbc; margin-left:6px; }
+  .compare button[aria-pressed=true] { border-color:#78bbce; background:#243843; }
+  .compare button[aria-pressed=true]:disabled { background:#272727; border-color:#555; }
+  @media (max-width: 860px) {
+    .board-tabs { display:grid; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .board-tabs button { padding-inline: 3px; }
+  }
+  @media (max-width: 560px) {
+    .master-pages { display:grid; grid-template-columns: repeat(2, 1fr); }
+    .master-pages button { min-height:36px; }
+    .compare button { min-height:36px; flex:1; }
+    .compare small { flex: 1 1 100%; margin:0; }
+    .board-scope { font-size:12px; }
+  }
   .board-tabs button { flex:1 1 auto; min-width:0; }
   .board-panels { display:grid; min-width:0; }
   .board-pane { grid-area:1/1; display:flex; flex-direction:column; gap:7px; min-width:0; }
@@ -385,11 +480,17 @@
   @media (pointer: coarse) {
     .soundboard { max-height: calc(100dvh - 12px - 2 * max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px))); }
   }
-  @media (max-width: 620px) {
-    .board-tabs { flex-wrap: wrap; }
-    .board-tabs button { flex: 1 1 28%; }
-    .board-tabs button:nth-child(3),
-    .board-tabs button:nth-child(4) { flex-basis: 36%; }
+  @media (max-width: 560px) {
+    .board-tabs { display:flex; flex-wrap:wrap; }
+    .board-tabs button { flex:1 1 27%; font-size:13px; }
+    .board-tabs button:nth-child(n+7) { flex:1 1 auto; }
+  }
+  @media (max-height: 480px) {
+    .board-scope small { display:none; }
+    .board-scope { padding-block:0; }
+    .board-tabs button { min-height:30px; }
+    .board-transport small { display:none; }
+    .soundboard-face { gap:3px; }
   }
   @media (max-width: 360px) {
     .board-header { gap: 4px; }

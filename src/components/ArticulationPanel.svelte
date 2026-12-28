@@ -31,7 +31,7 @@
   <div class="articulation-toolbar">
     <label><input type="checkbox" checked={current.enabled} {disabled}
       onchange={event => onChange({ ...current, enabled: event.currentTarget.checked })} /> String simulation</label>
-    <button disabled={disabled || !changed} onclick={() => onChange({ ...DEFAULT_ARTICULATION })}>Reset articulation</button>
+    <button disabled={disabled || !changed} onclick={() => onChange({ ...DEFAULT_ARTICULATION, physical:current.physical })}>Reset articulation</button>
   </div>
   <div class="technique-preview">
     <label>Audition
@@ -55,7 +55,7 @@
       Audition plays a connected pair. In the editor, connect two notes on one string and set the second to
       {audition === 'hammer' ? 'Hammer-on and move up' : audition === 'pull' ? 'Pull-off and move down' : 'Slide and change pitch'}.
     {:else}
-      Choose a technique here to audition it. Assign techniques beside Velocity in the note editor. Normal keeps the original SoundFont.
+      Choose a technique here to audition it. Assign techniques beside Velocity in the note editor. {current.physical?.enabled ? 'Normal uses a modelled finger stroke.' : 'Normal keeps the original SoundFont.'}
     {/if}
   </small>
   <div class="articulation-knobs">

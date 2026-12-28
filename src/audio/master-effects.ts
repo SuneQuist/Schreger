@@ -1,3 +1,4 @@
+import { ProcessingStage } from './processing-stage';
 import { cleanMix, hasStudioFX, type MixEffects } from '../core/mix';
 
 type Colour = Exclude<MixEffects['model'], 'clean'>;
@@ -22,20 +23,25 @@ export class MasterEffects {
   readonly input: GainNode;
   private dry: GainNode;
   private sum: GainNode;
+  readonly stage: ProcessingStage;
+  private output: GainNode;
   private studio?: AudioWorkletNode;
   private transport?: { start: number; seed: number; volume: number };
   private body?: GainNode;
   private paths = new Map<Colour, { pre: GainNode; wet: GainNode }>();
 
-  constructor(private context: BaseAudioContext, private output: AudioNode) {
+  constructor(private context: BaseAudioContext, destination: AudioNode, mode: 'insert' | 'master' | 'monitor' = 'insert') {
     this.input = context.createGain();
     this.dry = context.createGain();
     this.sum = context.createGain();
     this.input.connect(this.dry).connect(this.sum);
-    this.sum.connect(output);
+    this.output = context.createGain();
+    this.sum.connect(this.output);
+    this.stage = new ProcessingStage(this.output, this.input, destination, mode);
   }
 
   start(start: number, seed: number, volume: number) {
+    this.stage.start(start);
     this.transport = { start, seed, volume: volume / 100 };
     this.studio?.port.postMessage({ transport: this.transport });
   }
@@ -51,6 +57,12 @@ export class MasterEffects {
   }
 
   close() {
+    this.disconnectStudio();
+    this.stage.close();
+    this.output.disconnect();
+  }
+
+  private disconnectStudio() {
     this.studio?.port.postMessage({ close: true });
     this.studio?.disconnect();
     this.studio = undefined;
@@ -60,7 +72,7 @@ export class MasterEffects {
   private configureStudio(settings: MixEffects) {
     if (!hasStudioFX(settings)) {
       if (this.studio) {
-        this.close();
+        this.disconnectStudio();
         this.sum.connect(this.output);
       }
       return;
@@ -117,6 +129,7 @@ export class MasterEffects {
   }
 
   set(settings: MixEffects = cleanMix) {
+    this.stage.set(settings.processing);
     this.configureStudio(settings);
     const { model, drive, blend, body } = settings;
     const mix = model === 'clean' ? 0 : blend / 100;

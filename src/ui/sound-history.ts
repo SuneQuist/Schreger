@@ -32,6 +32,12 @@ export function canApplySoundHistory(previous: Project, next: Project): boolean 
     const nextTrack = nextTracks[index];
     const { sound: previousSound, mixEffects: _beforeEffects, articulation: _beforeArticulation, sections: _previousSections, ...previousTrackStructure } = previousTrack;
     const { sound: nextSound, mixEffects: _afterEffects, articulation: _afterArticulation, sections: _nextSections, ...nextTrackStructure } = nextTrack;
+    // Rebuild the plan when an undo changes string allocation, companion
+    // presets, or sampled gates. Other knobs affect only future attacks.
+    const beforeModel = _beforeArticulation?.physical, afterModel = _afterArticulation?.physical;
+    if (!!beforeModel?.enabled !== !!afterModel?.enabled ||
+      ((beforeModel?.companion.alternate || afterModel?.companion.alternate) &&
+        !equalValue(beforeModel?.companion, afterModel?.companion))) return false;
     if (!equalValue(previousTrackStructure, nextTrackStructure) ||
       !equalValue(previousSound.repetition, nextSound.repetition)) return false;
 

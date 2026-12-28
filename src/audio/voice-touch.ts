@@ -1,8 +1,11 @@
 import { activeStroke, type Stroke } from './articulation';
+import { courseOffset } from '../core/physical';
+import type { SamplePartner } from './companion';
 import type { Touch } from './feel';
 
 export interface AttackShape {
   touch?: Touch;
+  companion?: SamplePartner;
   stroke?: Stroke;
   attenuation: number;
 }
@@ -59,13 +62,19 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
     // Sample-domain edits are private to the struck key. The string model
     // owns linked attacks and dead strikes, which never reach this hook.
     if (activeStroke(shape.stroke)) {
-      const { kind, settings } = shape.stroke;
+      const { settings } = shape.stroke;
+      const kind = shape.stroke.kind === 'normal' ? 'finger' : shape.stroke.kind;
       const weight = settings.blend / 100;
       const limit = (index: number, seconds: number) => {
         if (g[index] !== -32768) g[index] = Math.min(g[index], Math.round(1200 * Math.log2(seconds)));
       };
       g[48] = Math.min(1440, g[48] + Math.round(-200 * Math.log10(Math.max(.001, 1 - weight))));
-      if (kind === 'palmMute') {
+      if (shape.stroke.mute && shape.stroke.mute !== 'dead') {
+        const amount = shape.stroke.mute === 'heavy' ? 1 : shape.stroke.mute === 'palm' ? .72 : .34;
+        limit(35, .02); limit(36, .34 - amount * .3); limit(38, .1 - amount * .075);
+        g[37] = Math.max(Math.round(780 * amount), g[37]);
+        g[8] = Math.max(1500, Math.min(11500 - Math.round(4600 * amount), g[8]));
+      } else if (kind === 'palmMute') {
         limit(35, .012); limit(36, .12); limit(38, .045);
         g[37] = Math.max(600, g[37]);
         g[8] = Math.max(1500, Math.min(8500, g[8] - 2000));
@@ -78,6 +87,26 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
         g[8] = Math.min(13500, g[8] + 900);
       }
       limit(38, .035 + .11 * (1 - settings.damping / 100));
+    }
+    if (shape.companion) {
+      const { parent, index } = shape.companion;
+      const c = parent.settings.physical!.companion;
+      const spread = courseOffset(index, c.count);
+      const gain = c.volume / 100 * parent.settings.blend / 100 / Math.sqrt(c.count);
+      const mute = parent.mute === 'heavy' ? 1 : parent.mute === 'palm' || parent.kind === 'palmMute' ? .74 : parent.mute ? .35 : 0;
+      const loss = Math.max(mute, c.damping / 100);
+      const strike = c.strike === 'shared' ? parent.strike ?? parent.kind : c.strike;
+      const bright = strike === 'slap' || strike === 'pop' || strike === 'pick';
+      g[48] = Math.min(1440,g[48] + Math.round(-200 * Math.log10(Math.max(.001,gain))));
+      g[52] += Math.round(c.detune + 3.5 * spread);
+      g[17] = Math.min(500,Math.max(-500,g[17] + Math.round(5 * (c.pan + 12 * spread))));
+      g[8] = Math.max(1500,Math.min(13500,g[8] + (bright ? 650 : -550) - Math.round(mute * 4800)));
+      const tc = (seconds:number) => Math.round(1200 * Math.log2(seconds));
+      g[34] = tc(.001 + (bright ? .025 : .05) * (c.attack / 100) ** 2);
+      g[35] = Math.min(g[35],tc(.01 + .16 * (1 - loss)));
+      g[36] = Math.min(g[36],tc(.04 + 1.1 * (1 - loss) ** 2));
+      g[37] = Math.max(g[37],Math.round(780 * loss ** 2));
+      g[38] = tc(.01 + .4 * (c.release / 100) * (1 - loss));
     }
     if (attenuation) g[48] = Math.min(1440, g[48] + Math.round(attenuation));
     return { ...v, generators: g };

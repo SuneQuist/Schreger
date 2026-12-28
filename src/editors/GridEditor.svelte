@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { ARTICULATIONS } from '../core/articulation';
+  import { ARTICULATIONS, actionLabel } from '../core/articulation';
   import { PPQ, clamp, makeNote, DEFAULT_NOTE_VELOCITY, patchId, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../core/project';
   import { layoutFor, retainedBassFingering, noteName, noteOnRow, rowForNote, rowsFor, visibleGhostNotes, type GhostReference } from '../core/instruments';
   import {
@@ -90,7 +90,7 @@
     loop?: boolean;
     loopRegions?: readonly { start: number; end: number }[];
     onLoop?: (start: number, end: number) => void;
-    onPreview: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number) => void;
+    onPreview: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number, actions?: Note['actions']) => void;
     onContext: (context?: TimelineContext) => void;
   } = $props();
 
@@ -729,7 +729,7 @@
         dragged: false
       };
 
-      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string);
+      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string, existing.actions);
     } else {
       const mapped = noteOnRow(rows[rowIndex], fret);
 
@@ -1003,7 +1003,7 @@
 
     if (existing) {
       onSelection(additive ? toggleNote(selection, existing.id) : [existing.id]);
-      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string);
+      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string, existing.actions);
 
       return;
     }
@@ -1081,7 +1081,7 @@
     const row = rows[rowIndex];
 
     const pitch = row?.string === undefined ? '' : layout === 'tablature' ? String(note.key - row.key) : noteName(note.key);
-    const technique = note.articulation && techniqueLabels.get(note.articulation)?.short;
+    const technique = note.actions ? actionLabel(note.actions, true) : note.articulation && techniqueLabels.get(note.articulation)?.short;
     if (!technique) return pitch;
     if (!pitch) return technique;
     return noteWidth(note) >= 12 + (pitch.length + technique.length) * (compact ? 8 : 7)
@@ -1349,7 +1349,7 @@
             opacity={.5 + (velocityDraft.get(note.id) ?? note.velocity) / 254}
             stroke={selectedIds.has(note.id) ? 'var(--note-outline)' : 'none'}
           >
-            {#if note.articulation}<title>{noteName(note.key)} · {techniqueLabels.get(note.articulation)?.label}</title>{/if}
+            {#if note.articulation}<title>{noteName(note.key)} · {note.actions ? actionLabel(note.actions) : techniqueLabels.get(note.articulation)?.label}</title>{/if}
           </rect>
 
           {#if note.duration * pixelsPerTick > 19 || (note.articulation && !stringGrid && noteWidth(note) >= 10)}

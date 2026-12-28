@@ -1,7 +1,9 @@
+import { hasProcessing, type ProcessingSettings } from './processing';
 // Gain is independent of the MIDI controller range and native velocity zones.
 export const MAX_VOLUME = 200;
 
 export interface MixEffects extends Partial<Record<StudioControl, number>> {
+  processing?: ProcessingSettings;
   profile?: NoiseProfile;
   model: 'clean' | 'tape' | 'amp';
   drive: number;
@@ -28,5 +30,5 @@ export function hasStudioFX(fx?: MixEffects) {
   return !!fx && !!(fx.room || fx.cabinet || fx.harmonics || fx.hiss || fx.wow || fx.flutter || fx.crosstalk || fx.mic);
 }
 export function hasEffects(fx?: MixEffects) {
-  return !!fx && !!(fx.body || (fx.model !== 'clean' && fx.blend) || fx.noise || hasStudioFX(fx));
+  return !!fx && !!(fx.body || (fx.model !== 'clean' && fx.blend) || fx.noise || hasStudioFX(fx) || hasProcessing(fx.processing));
 }
