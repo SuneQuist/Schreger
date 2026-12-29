@@ -8,7 +8,13 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const sourceDirectory = join(root, 'src');
 
 const requiredFiles = [
-  'src/main.ts',
+  'src/main.ts','src/audio/ring-analysis.ts','src/audio/ring-voice.ts','tests/ring-texture.test.cjs',
+  'src/audio/attack-motion.ts','src/audio/attack-shape.ts','src/audio/attack-fit.ts','src/audio/stage-trace.ts',
+  'src/components/AttackMotion.svelte','src/components/StageTrace.svelte',
+  'tests/attack-motion.test.cjs','tests/attack-shape.test.cjs','tests/attack-fit.test.cjs','tests/stage-trace.test.cjs',
+  'scripts/prepare-rc40.mjs','src/audio/mode-fit.ts','scripts/peak-check.cjs',
+  'tests/mode-control.test.cjs','tests/peak-motion.test.cjs','tests/strike-timing.test.cjs','tests/mode-fit.test.cjs',
+  'scripts/prepare-rc39.mjs','scripts/g2-replay.cjs','scripts/validate-g2.cjs','tests/experiment-f.py',
   'src/App.svelte',
   'src/styles/index.css',
   'src/styles/theme.css',
@@ -110,6 +116,8 @@ const requiredFiles = [
   'src/ui/sound-search.ts',
   'src/audio/match-distance.ts',
   'src/audio/match-reference.ts',
+  'src/audio/match-policy.ts', 'src/audio/rc37-phase.ts', 'src/audio/rc37-meter.ts', 'src/audio/rc37-joint.ts', 'src/components/PhaseTable.svelte', 'tests/match-policy.test.cjs', 'tests/match-voices.test.cjs','tests/deep-set-browser.cjs', 'src/audio/match-spectrum.ts', 'tests/match-spectrum.test.cjs','tests/match-joint.test.cjs','tests/match-ring.test.cjs','tests/match-phase.test.cjs',
+  'src/components/HarmonicComparison.svelte','src/components/MatchSet.svelte','src/components/MatchReport.svelte',
   'src/components/MatchLocks.svelte',
   'src/core/contour.ts', 'src/audio/contour-voice.ts', 'src/audio/sample-contour.ts', 'src/audio/match-objectives.ts',
   'src/audio/harmonic-motion.ts', 'src/audio/drum-clarity.ts', 'tests/harmonic-motion.test.cjs',

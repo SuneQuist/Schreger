@@ -165,7 +165,8 @@ test('installed SpessaSynth parser reads the real MuseScore SF3 and can decode i
     let compressedSamples = 0;
     let audibleSamples = 0;
     for (const sample of bank.samples) {
-      const raw = sample.getRawData();
+      // Request the unconverted Vorbis bytes explicitly on both 4.4.15 and 4.4.16.
+      const raw = sample.getRawData(true);
       if (raw instanceof Uint8Array && raw[0] === 79 && raw[1] === 103 && raw[2] === 103 && raw[3] === 83)
         compressedSamples++;
       const pcm = sample.getAudioData();

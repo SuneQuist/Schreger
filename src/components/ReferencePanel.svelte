@@ -6,13 +6,17 @@
   import { isFretted } from '../core/families';
   import { isSustained } from '../core/sustained';
   import { familyOf,isStruck } from '../core/modelling';
-  import { matchReference, applyMatch, clearNoteAdjustments, type MatchResult, type MatchScope } from '../audio/match-reference';
+  import { matchReference, applyMatch, clearNoteAdjustments, type Example, type MatchResult, type MatchScope } from '../audio/match-reference';
   import FingerprintPanel from './FingerprintPanel.svelte';
   import type { Fingerprint } from '../core/fingerprint';
   import MatchLocks from './MatchLocks.svelte';
-  import { matchFields, isLocked, type MatchDepth } from '../audio/match-fields';
+  import { strategies, searchFields, type MatchStrategy } from '../audio/match-policy';
+  import MatchReport from './MatchReport.svelte';
+  import MatchSet from './MatchSet.svelte';
+  import { isLocked, type MatchDepth } from '../audio/match-fields';
   import { defaultPriorities, objectiveKeys, type Objective, type Priorities } from '../audio/match-objectives';
   import StringInspection from './StringInspection.svelte';
+  import StageTrace from './StageTrace.svelte';
   import SignalInspection from './SignalInspection.svelte';
   import { clipAudio, type SignalTrace } from '../audio/inspect-render';
   import type { InspectionStage } from '../audio/inspection-analysis';
@@ -21,8 +25,9 @@
   import type { AudioEngine } from '../audio/engine';
   import { importAudioFiles } from '../storage/audio-project';
   import { formatNumber as fmt, readInteger, readPreciseNumber } from '../ui/numbers';
-  import { cut, waveform, analyse, matchTarget, colour, applyColour, suggestion, phases, partials,
-    auditionProject, auditionInfo, auditionSource, previewVibration, type Excerpt, type Colour, type Reading, type ReferenceRecording } from '../audio/reference';
+  import HarmonicComparison from './HarmonicComparison.svelte';
+  import { cut, waveform, analyse, matchTarget, colour, applyColour, suggestion, phases, resolvedPitch,
+    auditionProject, auditionInfo, auditionSource, previewVibration, type Excerpt, type Colour, type Reading, type ReferenceTake, type ReferenceRecording } from '../audio/reference';
 
   let {score,track,engine,selection,initialKey,playing,disabled,reference=$bindable(),testing=$bindable(false),onPerformance}:{
     reference?: ReferenceRecording;
@@ -58,29 +63,50 @@
   let velocity=$state(100);
   let start=$state(untrack(()=>new TempoMap(score).secondsAt(source.notes[0]?.start??0)));
   let room=$state(false);
-  let phase=$state(0),partial=$state(1);
+  let phase=$state(0);
   let ref=$state.raw<Reading>(),before=$state.raw<Reading>(),after=$state.raw<Reading>();
   let matchScope=$state<MatchScope>('notes');
   let scope=$derived(mode==='notes'?matchScope:'instrument');
   let depth=$state<MatchDepth>('quick');
+  let strategy=$state<MatchStrategy>('balanced');
+  let naturalness=$state(40), live=$state(false), guard=$state(false), projectTiming=$state(false);
+  let takes=$derived((reference?.takes??[]).filter(t=>t.trackId===source.id));
+  let multi=$derived(depth==='deep'&&scope==='instrument');
+  let loop=$state(false),loopStart=$state(0),loopEnd=$state<number>();
+  const beginMs=$derived(clamp(loopStart,0,length*1000-10));
+  const endMs=$derived(clamp(loopEnd??length*1000,beginMs+10,length*1000));
   const objectives:Record<Objective,[string,string]>={
-    attack:['Attack texture','The first few milliseconds of contact.'],
+    attack:['Attack texture','The sound of contact during the first 40 ms.'],
+    contact:['First contact','Level and treble in the first 10 ms and presence at 10–25 ms. Isolated hits use several onset thresholds.'],
+    body:['H2 evolution','Level around the second harmonic at 80–140 and 160–210 ms for resolved single notes.'],
+    peaks:['Upper peaks','Narrower bands within 2–5 kHz during early ringing and sustain.'],
+    lowPhase:['Low-frequency phase','Waveform below 550 Hz and the angle of the lowest three harmonics at the full-note lag.'],
+    energyTiming:['Energy timing','When each band delivers 10%, 25%, 50% and 75% of its attack energy, and whether mids or treble arrive first.'],
+    contactWave:['Contact waveform','Compare audible vibration, treble and contact at 1%, 5% and 10% of peak. On direct recordings this also protects an already clear 10% match.'],
+    ringTexture:['Ring texture','Compare peak positions, dips, level and how the spectrum changes as a single note rings. Needs 180 ms of audible material.'],
+    phaseEvolution:['Phase evolution','How the phases of H1, H2 and H3 change as the note rings. Needs multiple resolved windows.'],
+    ring:['Early ringing','How the sound opens up between 40 and 80 ms, including the change from the attack.'],
+    timing:['Onset timing','The onset difference after accounting for the renderer’s confirmed output padding on isolated strikes.'],
     fundamental:['Fundamental','The strength of the base pitch.'],
     harmonics:['Harmonic strength','How loudly individual overtones ring.'],
     decay:['Harmonic decay','How quickly the overtones fade.'],
     noise:['Mechanical noise','Broad noise between the harmonic peaks.'],
     brightness:['Sustained brightness','Energy at 2–4, 4–10 and 10–16 kHz after the attack.'],
     waveform:['Waveform','The aligned signal shape, allowing either polarity.'],
-    envelope:['Loudness envelope','How the level rises and falls over time.']
+    envelope:['Loudness envelope','How the level rises and falls over time.'],
+    balance:['Spectral balance','Whole-note band power, centroid and roll-off.'],
+    temporal:['Band evolution','Band levels and decay from impact through release, including 5–20 kHz when measurable.']
   };
+  // Display threshold in normalized error units. Scoring uses full precision.
+  const displayThreshold=.002;
   let priorities=$state.raw<Priorities>({...defaultPriorities});
   let customPriorities=$derived(objectiveKeys.some(k=>priorities[k]!==defaultPriorities[k]));
   let noPriorities=$derived(depth==='deep'&&!objectiveKeys.some(k=>priorities[k]>0));
   function setPriorities(next:Priorities) {
     priorities=next;
-    matched=undefined;
+    winner=undefined;
   }
-  let fields=$derived(matchFields(original,depth,scope,route==='model'));
+  let fields=$derived(searchFields(original,depth,scope,route==='model',strategy,live));
   let locked=$state.raw<string[]>([]);
   let lockKey=$derived('schreger.reference.locks.1.'+source.id+'.'+profile.id);
   let available=$derived(fields.filter(f=>!isLocked(f,locked)).length);
@@ -93,16 +119,21 @@
   });
   function saveLocks(next:string[]){
     locked=next;
-    matched=undefined;
+    winner=undefined;
     try { sessionStorage.setItem(lockKey,JSON.stringify(next)); }
     catch { message='Locks will last until this panel closes.'; }
   }
   function changeDepth(next:MatchDepth){
     depth=next;
     if(depth==='quick'&&matchScope==='combined')matchScope='notes';
-    matched=undefined;
+    winner=undefined;
   }
-  let matched=$state.raw<MatchResult>();
+  // Keep the entire shortlist until the comparison is cleared. Every view,
+  // audition and commit below uses the same selected snapshot.
+  let winner=$state.raw<MatchResult>();
+  let candidate=$state(0);
+  const candidates=$derived(winner?[{label:'Best overall',result:winner},...winner.alternatives??[]]:[]);
+  const matched=$derived(candidates[candidate]?.result);
   let interim=$state.raw<MatchResult>();
   let playbackRow:HTMLDivElement;
   let proposed=$derived(!!matched?.rows.length);
@@ -127,6 +158,7 @@
   });
   let maxTime=$derived(file?Math.max(0,file.duration-length):0);
   let message=$state(''),progress=$state(''),active=$state('');
+  let mono=$state(false);
   let match=$state(true);
   let presetName=$state('');
   type Saved={name:string; values:Colour};
@@ -150,7 +182,7 @@
   function invalidate(clearRef=false){
     stop();
     if(clearRef) ref=undefined;
-    before=after=undefined;info=undefined;trace=undefined;matched=undefined;
+    before=after=undefined;info=undefined;trace=undefined;winner=undefined;
     message='';
   }
   $effect(()=>{
@@ -187,7 +219,7 @@
     writePresets([{name,values:sliders},...rest]);
   }
   function adjust(value:Colour) {
-    stop(); draft=value; after=undefined; matched=undefined; message='';
+    stop(); draft=value; after=undefined; winner=undefined; message='';
     if(tracedC)trace=undefined;
   }
   function apply() {
@@ -222,13 +254,36 @@
       // Only replace the previous recording after the new one is ready.
       reference = {
         buffer,
-        name: value.name,
+        name: value.name, takes: reference?.takes,
         from: 0,
         length: Math.min(1, buffer.duration),
         overview: waveform(cut(buffer, 0, buffer.duration), 520)
       };
       invalidate(true);
     }catch(e){report(e,job);}
+  }
+  function setTakes(next:ReferenceTake[]){
+    if(!reference)return;
+    stop();
+    reference={...reference,takes:[...(reference.takes??[]).filter(t=>t.trackId!==source.id),...next]};
+    winner=undefined;
+  }
+  async function addTake(input:HTMLInputElement,noteId:string,validation:boolean){
+    const value=input.files?.[0];
+    input.value='';
+    if(!reference||!value||blocked||proposed||takes.length>=9)return;
+    const job=begin('Reading additional recording…');
+    try{
+      const [audio]=await importAudioFiles({...score,audioTracks:[]},[value],0);
+      if(job.signal.aborted)return;
+      const buffer=audio[MEDIA]!.buffer;
+      if(buffer.duration<.04||buffer.duration>30)throw Error('Choose a short recording between 40 ms and 30 seconds.');
+      setTakes([...takes,{trackId:source.id,noteId,name:value.name,buffer,from:0,seconds:Math.min(12,buffer.duration),validation}]);
+    }catch(e){report(e,job);}
+  }
+  function hearTake(take:ReferenceTake){
+    try{void listen(0,analyse(cut(take.buffer,take.from,take.seconds)));}
+    catch(e){message=e instanceof Error?e.message:'Check the trim.';}
   }
   function clearRecording() {
     invalidate(true);
@@ -251,14 +306,13 @@
     return ref??(ref=analyse(cut(file,from,length)));
   }
   function excerpt(): Excerpt {
-    return {path:route,mode,key,velocity,start,seconds:length,selection,room,master};
+    return {path:route,mode,key,velocity,start,seconds:length,selection,room,master,projectTiming};
   }
 
   // Decode the very same offline WAV that Compare audio uses. A match never
   // touches project history or the live instrument while trying candidates.
   async function renderClip(audio:AudioEngine, session:Project, job:AbortController,
-    notify:(p:number)=>void, receive?:(data:SignalTrace)=>void, trial=false) {
-    const seconds=length;
+    notify:(p:number)=>void, receive?:(data:SignalTrace)=>void, trial=false, seconds=length) {
     const blob=await audio.renderWav(session,job.signal,p=>{if(!job.signal.aborted)notify(p);},
       undefined,receive?{seconds,receive}:undefined,trial?seconds:undefined);
     job.signal.throwIfAborted();
@@ -325,14 +379,28 @@
       const initial=before??analyse(await renderClip(audio,session,job,()=>{}));
       job.signal.throwIfAborted();
       before=initial;info=details;
+      const examples:Example[]=[];
+      for(const take of multi?takes:[]){
+        const note=source.notes.find(n=>n.id===take.noteId);
+        if(!note?.velocity)throw Error('Remove the missing or silent take before matching.');
+        const part=auditionProject(score,source,{...excerpt(),mode:'notes',selection:[note.id],seconds:take.seconds});
+        const hit=auditionInfo(part);
+        const label=noteName(note.key)+' · '+hit.technique+' · '+hit.writtenVelocity+' → '+hit.velocity+' · '+take.name;
+        progress='Preparing '+label;
+        const clip=cut(take.buffer,take.from,take.seconds);
+        analyse(clip);
+        const previous=await renderClip(audio,part,job,()=>{},undefined,true,take.seconds);
+        examples.push({label,session:part,seconds:take.seconds,validation:take.validation,reference:clip,before:previous});
+      }
       const result=await matchReference({
+        examples,strategy,naturalness,live,guard,
         session,seconds:length,scope,depth,locked,original,modelOnly:route==='model',
         priorities:depth==='deep'?priorities:undefined,
         reference:target.clip,before:initial.clip,signal:job.signal,
         onImprovement:result=>{interim=result;},
-        render:(trial,index,limit,label)=>{
+        render:(trial,index,limit,label,duration)=>{
           progress='Trying '+label+' · '+index+' of up to '+limit;
-          return renderClip(audio,trial,job,()=>{},undefined,true);
+          return renderClip(audio,trial,job,()=>{},undefined,true,duration);
         }
       });
       job.signal.throwIfAborted();
@@ -349,10 +417,24 @@
       if(tracedC)trace=undefined;
       draft={};evolving=undefined;
     }
-    matched=result;
+    candidate=0;
+    winner=result;
     void tick().then(()=>{
       if(matched===result)playbackRow?.scrollIntoView({block:'start',inline:'nearest'});
     });
+  }
+  function selectCandidate(index:number) {
+    const next=candidates[index]?.result;
+    if(blocked || !next || next===matched) return;
+    const reading=analyse(next.clip);
+    const replay=active===title[2];
+    if(!replay)stop();
+    candidate=index;
+    after=reading;
+    if(tracedC)trace=undefined;
+    message='';
+    // listen() shares the current loop position across A, B and C.
+    if(replay)void listen(2);
   }
   function keepMatch(){
     if(!matched||!proposed||!after||!canApply||blocked)return;
@@ -366,7 +448,7 @@
       after=undefined;
       if(tracedC)trace=undefined;
     }
-    matched=undefined;
+    winner=undefined;
     message='Preview discarded. Your settings are unchanged.';
   }
   function clearAdjustments(){
@@ -375,6 +457,13 @@
     onPerformance({...score,tracks:score.tracks.map(t=>t.id===source.id?clearNoteAdjustments(t,selection):t)});
   }
 
+  let inspectionPanel:HTMLDetailsElement;
+  async function inspectMatch(){
+    inspecting=true;
+    await render(proposed,true);
+    await tick();
+    if(trace)inspectionPanel?.scrollIntoView({block:'start'});
+  }
   async function render(tweak=false,inspect=false){
     if(!engine||blocked||(!file&&!inspect))return;
     const job=begin('Analysing…');
@@ -412,30 +501,40 @@
       active='inspection';
     }catch(e){report(e,job);}
   }
-  async function listen(index:number,preview?:Reading){
+  let started=0;
+  async function listen(index:number,preview?:Reading,takeIndex?:number){
     if(!engine||blocked)return;
+    const cycle=loop && !preview && takeIndex===undefined;
+    const sync=cycle && !!play?.loop;
     const job=begin('Preparing…');
     try{
       readRef();
-      const row=preview??rows[index];
+      const pair=takeIndex!==undefined?matched?.auditions?.[takeIndex]:undefined;
+      const list=pair?[pair.reference,pair.before,pair.after].map(analyse):rows;
+      const row=preview??list[index];
       const ctx=engine.voiceContext;
       await ctx.resume();
       if(job.signal.aborted)return;
       const c=row.clip;
-      const buffer=ctx.createBuffer(2,c.left.length,c.rate);
-      const volume=match?matchTarget(preview?[...rows,preview]:rows)/row.rms:Math.min(1,.95/row.peak);
+      const first=cycle?Math.round(beginMs*.001*c.rate):0;
+      const last=cycle?Math.min(c.left.length,Math.round(endMs*.001*c.rate)):c.left.length;
+      const buffer=ctx.createBuffer(2,last-first,c.rate);
+      const volume=match?matchTarget(preview?[...rows,preview]:list)/row.rms:Math.min(1,.95/row.peak);
       for(let ch=0;ch<2;ch++){
         const out=buffer.getChannelData(ch),x=ch?c.right:c.left;
-        for(let i=0;i<out.length;i++)out[i]=x[i]*volume*Math.min(1,i/(.002*c.rate),(out.length-i-1)/(.003*c.rate));
+        for(let i=0;i<out.length;i++)out[i]=(mono?(c.left[first+i]+c.right[first+i])*.5:x[first+i])*volume*Math.min(1,i/(.002*c.rate),(out.length-i-1)/(.003*c.rate));
       }
       const node=ctx.createBufferSource();
       node.buffer=buffer;
       node.connect(ctx.destination);
       node.onended=()=>{if(play===node)stop();};
       play=node;
-      node.start();
+      node.loop=cycle;
+      const offset=sync?(ctx.currentTime-started)%buffer.duration:0;
+      started=ctx.currentTime-offset;
+      node.start(0,offset);
       progress='';
-      active=preview?'Fingerprint preview':title[index];
+      active=preview?'Trim preview':pair?'Additional take':title[index];
     }catch(e){report(e,job);}
   }
 
@@ -449,7 +548,7 @@
     ['First 12 dB drop',r=>r.decay===null?'—':fmt(r.decay)+' ms'],
     ['Brightness²',r=>Math.round(r.frames[0].centroid)+' Hz'],
     ['Share above 1 kHz',r=>fmt(r.frames[0].high)+' dB · '+fmt(100*10**(r.frames[0].high/10))+'%'],
-    ['Outside harmonics',r=>r.confidence>.3?fmt(100*r.frames[0].offGrid)+'%':'Unclear']
+    ['Outside harmonics',r=>resolvedPitch(r)?fmt(100*r.frames[0].offGrid)+'%':'Unclear']
   ];
   function path(bins:number[],bars=false) {
     const top=bars ? Math.max(...bins,.00001):1;
@@ -469,7 +568,7 @@
 {#snippet scores(initial:Priorities, adjusted:Priorities)}
   <details data-match-scores>
     <summary>Deep match scores · before and after</summary>
-    <small>Each score measures a difference from A on a scale of 0 to 100. Lower is closer. A higher priority gives that quality more influence.</small>
+    <small>Mean training errors on a scale of 0 to 100. Lower is closer. Weights here are your priorities. See the score breakdown for weights applied to each recording.</small>
     <table aria-label="Deep matching differences from the reference">
       <thead><tr><th>Quality</th><th>Weight</th><th>Before</th><th>After</th></tr></thead>
       <tbody>
@@ -478,7 +577,7 @@
             <th scope="row">{objectives[k][0]}</th>
             <td>{priorities[k]}</td>
             <td>{fmt(100*initial[k])}</td>
-            <td class={{closer:adjusted[k]<initial[k]-.0001,farther:adjusted[k]>initial[k]+.0001}}>{fmt(100*adjusted[k])}</td>
+            <td class={{closer:initial[k]-adjusted[k]>=displayThreshold,farther:adjusted[k]-initial[k]>=displayThreshold}}>{fmt(100*adjusted[k])}</td>
           </tr>
         {/each}
       </tbody>
@@ -558,6 +657,10 @@
       {:else}
         <small>Starts at the first selected note. Includes its written playing techniques.</small>
       {/if}
+      {#if mode!=='pitch'||multi}
+        <label class="inline"><input type="checkbox" disabled={blocked||proposed} bind:checked={projectTiming} onchange={()=>invalidate()}/>Use source ticks for variation</label>
+        <small>Keep the original performance seed when trimming written notes. Phrase context can still affect playback.</small>
+      {/if}
       {#if canModel}
         <label>Audition source
           <select bind:value={route} disabled={blocked} onchange={()=>{invalidate();draft={};evolving=undefined;}}>
@@ -581,6 +684,7 @@
       {#if info}
         <div class="summary">
           <strong>B · First attack · {noteName(info.key)} · velocity {fmt(info.velocity)} · {info.technique}</strong>
+          <small>Written {info.writtenVelocity} → effective {info.velocity}{info.performanceSeed!==undefined?' · Variation seed '+info.performanceSeed:''}</small>
           {#if info.open!==undefined}<small>{noteName(info.open)} string · fret {info.fret}{info.vibration?' · '+info.vibration:''}</small>{/if}
           <small>Model blend {fmt(info.blend)}%{info.sampledPartner?' plus a sampled partner':''} · {info.stages}</small>
         </div>
@@ -604,7 +708,7 @@
       </label>
       {#if mode==='notes'}
         <label class="inline">Apply changes to
-          <select bind:value={matchScope} disabled={blocked||proposed} onchange={()=>matched=undefined}>
+          <select bind:value={matchScope} disabled={blocked||proposed} onchange={()=>winner=undefined}>
             <option value="notes">Selected notes only</option>
             <option value="instrument">Whole instrument</option>
             {#if depth!=='quick'}<option value="combined">Notes + shared controls</option>{/if}
@@ -612,6 +716,39 @@
         </label>
       {/if}
     </div>
+    {#if depth==='deep'&&route!=='sample'}
+      <details data-match-options>
+        <summary>Search options · {strategies[strategy]}</summary>
+        <div class="priority-grid">
+          <label>Matching strategy
+            <select bind:value={strategy} disabled={blocked||proposed} onchange={()=>winner=undefined}>
+              {#each Object.entries(strategies) as [id,name]}<option value={id}>{name}</option>{/each}
+            </select>
+          </label>
+          <label><span>Naturalness <b>{naturalness}%</b></span>
+            <input type="range" min="0" max="100" step="1" disabled={blocked||proposed} bind:value={naturalness} oninput={()=>winner=undefined}/>
+          </label>
+        </div>
+        <small>
+          {strategy==='physical'?'Fits physical controls and excitation while keeping the sample blend and effects fixed.':
+           strategy==='performance'?'Fits playing technique within your chosen scope. Choose Selected notes only for local edits.':
+           strategy==='effects'?'Fits sends, inserts, enabled EQ and dynamics. Choose a scope with shared controls.':
+           strategy==='preserve'?'Triples the preference for small changes to the current instrument.':
+           strategy==='closest'?'Uses a wider refinement pass with one fifth of the usual penalty.':
+           'Fits the instrument before corrective effects and checks their interaction.'}
+          Set Naturalness to zero to disable penalties for movement, extremes and sharp resonance changes.
+        </small>
+        <label class="inline"><input type="checkbox" bind:checked={guard} disabled={blocked||proposed} onchange={()=>winner=undefined}/>Protect spectral balance</label>
+        <small>Allow at most 0.2 points of extra spectral error on each training take.</small>
+        <label class="inline"><input type="checkbox" bind:checked={live} disabled={blocked||proposed} onchange={()=>winner=undefined}/>Focus on the instrument in a live recording</label>
+        <small>Reduce uncertain pitch, phase, treble and noise weights. Keep ambience, sends and added noise fixed. This cannot separate other performers.</small>
+      </details>
+      {#if multi&&file}
+        <MatchSet track={source} {takes} disabled={blocked||proposed} add={addTake} change={setTakes} listen={hearTake}/>
+      {:else if !multi}
+        <small>Choose Whole instrument to train or check against more reference notes.{takes.length?' Additional takes are inactive.':''}</small>
+      {/if}
+    {/if}
     {#if route==='sample'}
       <small>Use Current blend or Model only to match the instrument.</small>
     {:else if !fields.length}
@@ -621,19 +758,21 @@
         {#if depth==='quick'}
           Quick tries the main tone controls. Align the first attack in A and B for the best result.
         {:else}
-          {depth==='deep'?'Deep compares the attack, overtones, noise, brightness and waveform over time.':'Detailed explores more controls on the active sound source.'}
+          {depth==='deep'?'Deep compares onset timing, attack, early ringing, overtones and the evolving spectrum and waveform.':'Detailed explores more controls on the active sound source.'}
           {#if scope==='notes'}
             Choose Notes + shared controls to include {depth==='deep'?'instrument effects and enabled EQ or dynamics':'shared knobs'}.
           {:else if depth==='deep'}
-            Includes instrument effects and enabled EQ or dynamics. Master and Recording Space stay fixed.
+            Master and Recording Space stay fixed.
           {/if}
           Longer searches can take several minutes. You can preview the best result early.
         {/if}
       </small>
       {#if depth==='deep'}
+        {#if fields.some(f=>f.panel==='Fingerprint')}
         <small>Deep can refine excitation and fit up to ten resonance bands. Lock Fingerprint to keep its current settings.
           {scope==='notes'?'Each selected note can carry a private fingerprint.':'The fingerprint is shared by the instrument. Existing note fingerprints take precedence.'}</small>
-        {#if !track.instrument.isDrum}
+        {/if}
+        {#if fields.some(f=>f.id==='contour.phase1')}
           <small>On isolated notes, Deep can also adjust the phase and decay of audible harmonics. Lock Shaping to keep these settings fixed.</small>
         {/if}
         <details data-match-priorities>
@@ -678,6 +817,16 @@
     {#if after && file}<button disabled={blocked||!engine} aria-pressed={active===title[2]} onclick={()=>listen(2)}>Play C</button>{/if}
     {#if interim}<button onclick={()=>interim && reviewMatch(interim)}>Preview best so far</button>{/if}
     {#if testing}<button onclick={stop}>{progress?'Cancel':'Stop comparison'}</button>{/if}
+    {#if file}
+      <label class="inline"><input type="checkbox" disabled={blocked} bind:checked={loop} onchange={stop}/>Loop comparison</label>
+      {#if loop}
+        <label>From · ms<input type="number" step="1" min="0" max={length*1000-10} value={fmt(beginMs)} disabled={blocked}
+          onchange={e=>{stop();loopStart=readPreciseNumber(e.currentTarget,beginMs);}}/></label>
+        <label>To · ms<input type="number" step="1" min={beginMs+10} max={length*1000} value={fmt(endMs)} disabled={blocked}
+          onchange={e=>{stop();loopEnd=readPreciseNumber(e.currentTarget,endMs);}}/></label>
+      {/if}
+    {/if}
+    <label class="inline"><input type="checkbox" checked={mono} disabled={blocked} onchange={()=>{stop();mono=!mono;}}/>Mono audition</label>
     <label class="inline"><input type="checkbox" checked={match} disabled={blocked} onchange={()=>{stop();match=!match;}}/>Match RMS level</label>
   </div>
   <small role="status">{progress || message || (active?'Playing '+active:playing?'Pause the song to compare.':!engine?'Enable audio to render and listen.':
@@ -686,9 +835,29 @@
 
   {#if matched && before && ref}
     <div class="results" role="region" aria-label="Reference match results">
+      {#if candidates.length>1}
+        <div class="candidates" data-match-candidates>
+          <label>Match candidate
+            <select value={candidate} disabled={blocked} onchange={e=>selectCandidate(+e.currentTarget.value)}>
+              {#each candidates as choice,i}
+                <option value={i}>{choice.label} · {fmt(100*choice.result.error)} points</option>
+              {/each}
+            </select>
+          </label>
+          <small>Play C to hear the selected match. Switch while looping C to compare at the same position. Keep changes applies this match only.</small>
+        </div>
+      {/if}
+      {#if matched.diagnostics}
+        <MatchReport result={matched} data={matched.diagnostics} {objectives} {info} {displayThreshold} settings={{route,room,master,mode,from,length,projectTiming,candidate:candidates[candidate].label,quality:original.articulation?.physical?.quality,
+            sampleRate:before.clip.rate,instrument:source.instrument.name,takes:multi?takes.map(({noteId,from,seconds,validation})=>({noteId,from,seconds,validation})):[]}}
+          disabled={blocked||!engine} onlisten={(i,j)=>listen(j,undefined,i)} checksPending={multi&&takes.filter(t=>t.validation).length>matched.diagnostics.examples.filter(e=>e.validation).length}/>
+      {/if}
+      {#if matched.diagnostics && matched.groups===1}
+        <button disabled={blocked||!engine} onclick={inspectMatch}>Trace {proposed?'C':'B'} through signal stages</button>
+      {/if}
       {#if proposed}
         <strong>C · Adjusted preview</strong>
-        <small>Measured difference from A fell by {fmt(100*(1-matched.error/matched.initialError))}% across {matched.trials} {matched.trials===1?'trial':'trials'}.
+        <small>Measured difference from {multi&&takes.length?'training takes':'A'} fell by {fmt(100*(1-(matched.diagnostics?matched.diagnostics.after/matched.diagnostics.before:matched.error/matched.initialError)))}% across {matched.trials} {matched.trials===1?'trial':'trials'}.
           {depth==='deep'?'Deep used your matching priorities.':'This compares tone, attack and decay at matched levels.'} Listen before keeping it.</small>
         {#if depth==='deep'}
           <div class="alignment">
@@ -751,7 +920,7 @@
     </div>
   {/if}
 
-  <details data-inspection bind:open={inspecting} ontoggle={e=>{if(!e.currentTarget.open&&active==='inspection')stop();}}>
+  <details data-inspection bind:this={inspectionPanel} bind:open={inspecting} ontoggle={e=>{if(!e.currentTarget.open&&active==='inspection')stop();}}>
     <summary>Signal inspection</summary>
     <small>Capture up to two seconds from the start of the excerpt. Select a note in the piano roll to inspect its written gesture. A recording is optional.</small>
     <div class="row">
@@ -762,6 +931,7 @@
       {#if trace}<small>{tracedC?'C · Adjusted':'B · Instrument'} · {fmt(trace.seconds*1000)} ms · {trace.sampleAttacks} SoundFont attacks</small>{/if}
     </div>
     {#if inspecting && trace && info}
+      {#if ref}<StageTrace {trace} reference={ref.clip} pitchHz={440*2**((info.key-69)/12)} />{/if}
       {#if trace.attacks.length}
         <StringInspection attacks={trace.attacks} />
       {/if}
@@ -779,30 +949,7 @@
     <div class="plots">
       {#each rows as row,i}{@render spectrum(row,i)}{/each}
     </div>
-    <div class="harmonics">
-      <div class="row">
-        <span>Overtones · 1–{partials}</span>
-        <label class="inline">Partial<input aria-label="Partial" type="number" min="1" max={partials} value={partial}
-          onchange={e=>partial=readInteger(e.currentTarget,partial)} /></label>
-      </div>
-      <svg role="img" aria-label="Overlaid harmonic levels" viewBox="0 0 600 100" preserveAspectRatio="none">
-        <path d="M0 33H600M0 66H600" stroke="#444"/>
-        <path d={'M'+600*(partial-.5)/partials+' 0v100'} stroke="#888" stroke-dasharray="3"/>
-        {#each rows as row,i}
-          {#if row.confidence>.3 && row.frames[phase].present}
-            <path d={path(row.frames[phase].harmonics)} stroke={ink[i]} fill="none" stroke-width="1.75" vector-effect="non-scaling-stroke"/>
-          {/if}
-        {/each}
-      </svg>
-      <input type="range" aria-label="Inspect partial" min="1" max={partials} bind:value={partial}/>
-      <div class="row">
-        {#each rows as row,i}
-          <strong style:--ink={ink[i]}>{title[i][0]} · {row.confidence<=.3||!row.frames[phase].present?'Unclear':row.hz*partial>=Math.min(20000,row.clip.rate/2)?'Out of range':
-            fmt(row.hz*partial)+' Hz · '+fmt(row.frames[phase].harmonics[partial-1])+' dB'}</strong>
-        {/each}
-      </div>
-    </div>
-    <small>Pitch confidence measures how regularly the waveform repeats. Other instruments and reflections can hide or mimic a pitch. Unclear pitches are omitted from the overlay.</small>
+    <HarmonicComparison {rows} {phase} {ink} strike={trace?.attacks.length===1?trace.attacks[0]:undefined} {tracedC}/>
     <details>
       <summary>Measurements · whole clip</summary>
       <table>
@@ -875,7 +1022,7 @@
   section{min-width:0;padding:12px;background:#222;border:1px solid #393939;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;font-size:13px;font-variant-numeric:tabular-nums}
   strong,thead th{color:var(--ink);font-weight:500;overflow-wrap:anywhere}
   .inputs,.plots{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));gap:14px}
-  .inputs>div,.plot,.harmonics{min-width:0;background:#292929;border:1px solid #414141;padding:10px;display:grid;gap:8px;align-content:start;grid-template-columns:minmax(0,1fr)}
+  .inputs>div,.plot{min-width:0;background:#292929;border:1px solid #414141;padding:10px;display:grid;gap:8px;align-content:start;grid-template-columns:minmax(0,1fr)}
   .plot{border-top:2px solid var(--ink)}
   label{display:grid;gap:5px;font-size:13px;min-width:0}
   .row,.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -885,6 +1032,9 @@
   .matching select{max-width:100%;min-width:0}
   .match-button{background:#324641;color:#b5eddf;border-color:#587d74}
   .match-button:enabled:hover{background:#405b53}
+  [data-match-options]{display:block;padding:7px 10px;background:#222727;line-height:1.5;overflow-wrap:anywhere}
+  [data-match-options] summary{color:#bfdfd9;cursor:pointer}
+  [data-match-options] .inline{margin-top:7px}
   details[data-match-priorities]{background:#222727;border-color:#414a48;padding:0 10px 7px;line-height:1.4}
   [data-match-priorities] summary{color:#bfdfd9;padding-top:7px}
   .priority-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr));gap:10px 18px}
@@ -897,6 +1047,8 @@
   [data-match-scores] summary{color:#d1cbfc}
   @media (pointer:coarse){.priority-grid input[type=range]{min-height:36px}}
   .results{background:#2c2932;--ink:#d1cbfc;border-color:#bcb7fc}
+  .candidates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));align-items:center;gap:8px 14px;padding-bottom:8px;border-bottom:1px solid #484550}
+  .candidates select{width:100%}
   .changes{max-height:210px;overflow:auto;overscroll-behavior:contain}
   .change{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:5px 12px;border-top:1px solid #484550;padding:7px 4px;line-height:1.55}
   .value{display:flex;justify-content:space-between;flex-wrap:wrap;gap:2px 8px}
@@ -907,7 +1059,6 @@
   button,input,select{min-width:0;max-width:100%;min-height:32px;font-size:13px;overflow-wrap:anywhere}
   button[aria-pressed=true]{background:#354a50;color:#b9f4f3;outline:1px solid #79a8bc}
   input[type=number]{width:100%}
-  .inline input[type=number]{width:60px}
   input[type=range]{width:100%;accent-color:#7ec2b8;margin:0;min-height:20px}
   small{color:#c8c8c8;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
   svg{display:block;width:100%;height:100px;background:#1a1b1b}

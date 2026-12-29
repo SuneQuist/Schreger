@@ -15,6 +15,17 @@
   let edited = $derived(notesOnly ? !!adjusted : !!source.contour);
   let locked = $derived(disabled || (notesOnly && !notes.length));
   const brightness=contourKnobs.filter(k=>k.group==='Brightness');
+  const details=[
+    {group:'Contact',title:'First contact',hint:'0–36 ms',text:'Impact level and air fade out by 13 ms. Attack presence shapes the following 2–5 kHz sound and fades by 36 ms.'},
+    {group:'Development',title:'Attack development',hint:'Mids and treble',text:'Move energy between the two halves of the first 40 ms. Positive settings emphasize the earlier half. Trim the overall level with Attack presence or Impact air.'},
+    {group:'Phase timing',title:'Low-frequency phase',hint:'Attack and body',text:'Lead or lag the low vibration without moving the note. At zero Contact blend the time values describe phase at low pitches. Raise the blend to shape the attack with a short pulse. Articulation and pitch affect the result.'},
+    {group:'String modes',title:'String modes',hint:'Main and companion',text:'Choose a mode relative to the played pitch. Tune, emphasize or damp each physical string separately. Only available modes on sounding strings contribute. Use Selected notes to keep the change local.'},
+    {group:'Late modes',title:'Late resonance',hint:'Second mode group',text:'Tune a second group and set the late weight of each string. The level change fades in after the initial strike. Leave levels and tuning at zero to bypass.'},
+    {group:'Ring texture',title:'Metallic ring',hint:'Spread and focus',text:'Spread adds movement between upper partials after the strike. Focus raises a pitch-relative resonance and softens its neighbours. Set both to zero to bypass.'},
+    {group:'Body',title:'Second harmonic',hint:'Body and tail',text:'Adjust the octave above the played pitch. The body fades in after the attack. Handover sets when the late level takes over.'},
+    {group:'Peaks',title:'Sustained peaks',hint:'Pitch ratios',text:'Use two narrow bands to shape nearby partials. Each ratio multiplies the note frequency. A ratio of 3 follows the third harmonic. A gain of zero bypasses that band.'}
+  ].map(section=>({...section,knobs:contourKnobs.filter(k=>k.group===section.group)}));
+  const layers=contourKnobs.filter(k=>k.group==='Layers');
   const harmonics=contourKnobs.filter(k=>k.group==='Partials' && k.key!=='transfer');
   const motion=contourKnobs.filter(k=>k.group==='Motion');
   const transfer=contourKnobs.find(k=>k.key==='transfer')!;
@@ -74,6 +85,22 @@
   <div class="dials">
     {#each brightness as k}{@render dial(k)}{/each}
   </div>
+  {#each details as section}
+    <details>
+      <summary>{section.title} <span>{section.hint}</span></summary>
+      <p>{section.text}</p>
+      <div class="dials">
+        {#each section.knobs as k}{@render dial(k)}{/each}
+      </div>
+    </details>
+  {/each}
+  <details>
+    <summary>Layer levels <span>SoundFont &amp; model</span></summary>
+    <p>Attack covers the first 40 ms. Sustain takes over smoothly by 80 ms. Each trim affects only its own layer when that layer is audible.</p>
+    <div class="dials">
+      {#each layers as k}{@render dial(k)}{/each}
+    </div>
+  </details>
   <details>
     <summary>Individual harmonics <span>H1–H8</span></summary>
     <div class="energy">

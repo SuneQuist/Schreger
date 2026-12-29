@@ -169,3 +169,29 @@ test('a change in pickup position alone keeps a named material intact',()=>{
   assert.equal(v.articulation.physical.material,t.articulation.physical.material);
   assert.equal(v.articulation.physical.material.preset,'plated');
 });
+
+test('overtones resolve H72, a peak between harmonics and a sparse stretched model',()=>{
+  const {frequencyLevel,overtoneSeries}=load('audio/reference');
+  const tone=f=>analyse(clip(t=>.45*sine(98,t)+.025*sine(f,t)));
+  const regular=tone(7056),shifted=tone(7105),frame=shifted.frames[0];
+  const series=overtoneSeries(regular,0);
+  assert.equal(series.length,96);
+  assert.ok(Math.abs(series[71].hz-7056)<1 && series[71].level>-28);
+  assert.ok(regular.frames[0].upperBetween<.1 && frame.upperBetween>.7);
+  assert.ok(frequencyLevel(frame,7105)>frequencyLevel(frame,7056)+20);
+  const mapped=overtoneSeries(shifted,0,[{n:1,hz:196},{n:72,hz:14210}]);
+  assert.equal(mapped[70],undefined);
+  assert.ok(Math.abs(mapped[71].hz-7105)<1 && mapped[71].level>overtoneSeries(shifted,0)[71].level+8);
+});
+
+test('the frequency view remains available below four cycles and the overlay omits unsupported harmonics',()=>{
+  const {frequencyLevel,overtoneSeries}=load('audio/reference');
+  const short=analyse(clip(t=>.5*sine(98,t),44100,.04));
+  assert.deepEqual(overtoneSeries(short,0),[]);
+  assert.ok(frequencyLevel(short.frames[0],98)>-10);
+  const lowRate=analyse(clip(t=>.5*sine(98,t),8000));
+  assert.ok(overtoneSeries(lowRate,0)[39]);
+  assert.equal(overtoneSeries(lowRate,0)[40],undefined);
+  assert.equal(frequencyLevel(lowRate.frames[0],4000),undefined);
+  assert.deepEqual(overtoneSeries({...lowRate,confidence:.2},0),[]);
+});

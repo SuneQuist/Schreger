@@ -1,3 +1,6 @@
+import { DEFAULT_ARTICULATION, fallbackTechnique } from '../core/articulation';
+import { isFretted } from '../core/families';
+import { familyOf } from '../core/modelling';
 import { characterFields } from './match-character';
 import { contourKnobs, contourValue, setContour } from '../core/contour';
 import type { Note, Track } from '../core/project';
@@ -49,7 +52,33 @@ export function matchFields(track:Track, depth:MatchDepth, scope:MatchScope, mod
       return field ? [{...field,label:knob.label}] : [];
     });
   }
-  const contours:MatchField[]=contourKnobs.filter(k=>k.group!=='Motion'||(depth==='deep'&&!track.instrument.isDrum)).map(k=>({
+  const blend=fields.find(f=>f.id==='model.blend')?.value??0;
+  // Older fretted tracks can play selected techniques through a model
+  // even without a Material panel. Their normal notes still use samples.
+  const a=track.articulation??DEFAULT_ARTICULATION;
+  const legacy=depth==='deep' && !blend && a.enabled && a.blend && isFretted(familyOf(track)) &&
+    track.notes.some(n=>(n.actions && !n.actions.expression?.family
+      ? fallbackTechnique(n.actions) : n.articulation??'normal')!=='normal');
+  const contours:MatchField[]=contourKnobs.filter(k=>{
+    // Test the moving filters only for an existing spread. Always keep
+    // sideband isolation manual, including on projects without a model.
+    if(k.key==='ringSidebands')return false;
+    if(k.key==='ringMotion'){
+      const spread=track.contour?.ringSpread??0;
+      return depth==='deep'&&!track.instrument.isDrum&&
+        (scope==='instrument'?spread>0:track.notes.some(n=>spread+(n.contour?.ringSpread??0)>0));
+    }
+    if(k.group==='String modes'||k.group==='Late modes'){
+      if(depth!=='deep'||!isFretted(familyOf(track))||!a.physical?.enabled||
+        !a.physical.vibration?.enabled||!(modelOnly||blend>0||legacy))return false;
+      return !k.key.startsWith('partner')||!!(a.physical.companion?.enabled&&!a.physical.companion.alternate);
+    }
+    if(k.group==='Contact'||k.group==='Development')return depth==='deep';
+    if(k.group==='Ring texture'||k.group==='Body'||k.group==='Peaks'||k.group==='Phase timing')return depth==='deep'&&!track.instrument.isDrum;
+    if(k.group==='Layers') return depth==='deep' && (k.key.startsWith('sample')
+      ? !modelOnly && blend<100 : modelOnly || blend>0 || !!legacy);
+    return k.group!=='Motion'||(depth==='deep'&&!track.instrument.isDrum);
+  }).map(k=>({
     id:'contour.'+k.key,label:k.label,panel:'Shaping',stage:'vibration',unit:' '+k.unit,
     value:contourValue(k,track.contour), min:k.min,max:k.max,step:k.step,note:true,
     set:(t,value)=>({...t,contour:setContour(t.contour,k,value)})

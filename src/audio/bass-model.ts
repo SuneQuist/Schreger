@@ -29,6 +29,15 @@ function evolvingModes(quality: 'eco' | 'standard' | 'high', fundamental: number
     : clamp(Math.ceil(3500 / fundamental), 36, 80);
 }
 
+// Select the nominal harmonic nearest a multiple of the *played* pitch.
+// A companion sounding an octave up uses half the harmonic number.
+// Ignore missing harmonics instead of retargeting the last mode in the bank.
+// Never retune the fundamental or the extra sympathetic oscillator.
+function modeIndex(harmonics: Float64Array, ratio:number, interval:number) {
+  const harmonic=Math.round(ratio/2**(interval/12));
+  return harmonic>1 ? harmonics.indexOf(harmonic) : -1;
+}
+
 // Pitched energy, brightness, extra loss per second, contact, collision,
 // excitation rise (ms), centre of contact spectrum (Hz).
 const profiles = {
@@ -130,6 +139,12 @@ class Resonator {
   private previous: number | undefined;
   private filter = 0;
   private readonly liftRate: number;
+  private levelMode=-1;
+  private initialCorrection=0;
+  private lateMode=-1;
+  private lateChange=0;
+  private lateRatio=0;
+  private lateShift=0;
   readonly id: number;
   readonly stringId: string;
   constructor(private rate: number, public channel: number, public key: number,
@@ -138,7 +153,6 @@ class Resonator {
     this.stringId = stroke.stringId;
     const { kind, settings: s, from } = stroke;
     const physical = s.physical?.enabled ? physicalResponse(s.physical, course) : undefined;
-    if (touch?.contour || touch?.fingerprint) this.contour=new ContourVoice(rate,key+(physical?.interval??0),touch.contour,touch.fingerprint,velocity);
     const b = physical?.b;
     const frets = physical && s.physical?.frets?.enabled ? s.physical.frets : undefined;
     const v = physical && s.physical?.vibration?.enabled ? s.physical.vibration : undefined;
@@ -193,6 +207,8 @@ class Resonator {
         } else this.delay = new Float32Array(offset);
       }
     }
+    if (touch?.contour || touch?.fingerprint) this.contour=new ContourVoice(rate,key+(physical?.interval??0),
+      touch.contour,touch.fingerprint,velocity,undefined,'model',key,this.delay?.length);
     const impulse = Math.min(1.48, (velocity / 127) ** .88 * (.4 + s.strength / 83) *
       (1 + this.white() * .23 * s.variation / 100));
     // The pair shares the strike effort above, but not the surface grains.
@@ -373,6 +389,8 @@ class Resonator {
       this.sympathySin=Math.sin(sympathy*time*1700);
       this.sympathyCos=Math.cos(sympathy*time*1700);
     }
+    if (touch?.contour && v && physical)
+      this.adjustModes(touch.contour,physical.interval);
     this.hand?.prepare(this.decay,this.harmonics);
     this.y[this.modes] = v ? 0 : .0023 * impulse * Math.exp(-14 * Math.abs(1 - ratio * partial)) * (physical?.sympathy ?? 1);
     this.impact = .075 * (dead && gesture !== 'dead' ? contact + .8 : contact) * impulse * s.contact / 100 *
@@ -411,6 +429,56 @@ class Resonator {
         impact:s.physical?.contact.impact, velocityPickup:this.velocityPickup
       });
     }
+  }
+  private adjustModes(s:NonNullable<Touch['contour']>,interval:number) {
+    const cents=this.course?s.partnerTune:s.mainTune;
+    const gain=this.course?s.partnerLevel:s.mainLevel;
+    const decay=this.course?s.partnerDecay:s.mainDecay;
+    const late=this.course?s.partnerLate:s.mainLate;
+    if (!(cents||gain||decay||late||s.lateTune))return;
+    const slot=modeIndex(this.harmonics,s.modeRatio??16,interval);
+    const tail=modeIndex(this.harmonics,s.lateRatio??32,interval);
+    // Keep the modes ordered even at the upper end of a dense bank.
+    // Neighbouring independently adjusted modes each have half the gap.
+    const shifted=(i:number,ct:number,other:number)=>{
+      const r=this.ratios[i], j=i+Math.sign(ct);
+      const target=r*2**(clamp(ct,-60,60)/1200);
+      if (j>=this.modes)return target;
+      const limit=r+(this.ratios[j]-r)*(j===other ? .49 : .95);
+      return ct<0?Math.max(target,limit):Math.min(target,limit);
+    };
+    const db=slot>=0 ? clamp(gain||0,-12,12) : 0;
+    if (tail>=0) {
+      // The late group only changes the pickup weight and instantaneous
+      // frequency. Reuse the vibration already present and preserve phase.
+      // If the targets coincide, the primary tuning takes precedence.
+      const current=slot===tail?db:0;
+      const sum=clamp(current+(late||0),-18,18);
+      this.lateChange=10**((sum-current)/20)-1;
+      if (s.lateTune && !(slot===tail && cents)) {
+        this.lateRatio=this.ratios[tail];
+        this.lateShift=shifted(tail,s.lateTune,cents?slot:-1)-this.lateRatio;
+      }
+      if (this.lateChange||this.lateShift)this.lateMode=tail;
+    }
+    if (slot>=0) {
+      if (cents)this.ratios[slot]=shifted(slot,cents,s.lateTune?tail:-1);
+      if (decay)this.decay[slot]**=1/(1+clamp(decay,-60,100)*.01);
+      if (db) {
+        const scale=10**(db/20);
+        // Introduce the pickup change after contact. Keep the oscillator
+        // running at its selected tuning and decay throughout the attack.
+        this.levelMode=slot;
+        this.initialCorrection=1/scale-1;
+        if (this.pickup)this.pickup[slot]*=scale;
+        if (this.neckPickup)this.neckPickup[slot]*=scale;
+      }
+    }
+  }
+  private handover() {
+    // Use the delivered clock even for a companion with an onset delay.
+    const u=clamp(((this.age+(this.delay?.length??0))/this.rate-.1)/.055,0,1);
+    return u*u*(3-2*u);
   }
   get coupled() { return !!this.pickup; }
   couple(clock:number) {
@@ -499,6 +567,12 @@ class Resonator {
           this.observer?.freePitch(this.age, pitch, shift, this.rate, this.harmonics, this.ratios,
             this.decay, this.compliance, this.release, this.hand?.changed);
         }
+        if (this.lateShift) {
+          const ratio=this.lateRatio+this.lateShift*this.handover();
+          // A stable root would otherwise leave the rotation cache intact.
+          if (ratio!==this.ratios[this.lateMode])this.lastFrequency=-1;
+          this.ratios[this.lateMode]=ratio;
+        }
         this.tune(pitch * (shift + this.strain));
       }
       this.stretch *= this.strikeDecay;
@@ -513,6 +587,20 @@ class Resonator {
         const sensed = this.velocityPickup ? y[n] : a;
         wave += pickup && n < this.modes ? sensed * pickup[n] : sensed;
         if (neckPickup) neck += n < this.modes ? sensed * neckPickup[n] : sensed;
+      }
+      if (this.initialCorrection && pickup) {
+        const n=this.levelMode;
+        const u=clamp(((this.age+(this.delay?.length??0))/this.rate-.012)/.023,0,1);
+        const change=(this.velocityPickup?y[n]:x[n])*this.initialCorrection*(1-u*u*(3-2*u));
+        wave+=change*pickup[n];
+        if (neckPickup)neck+=change*neckPickup[n];
+        if (u===1)this.initialCorrection=0;
+      }
+      if (this.lateChange && pickup) {
+        const n=this.lateMode;
+        const change=(this.velocityPickup?y[n]:x[n])*this.handover()*this.lateChange;
+        wave+=change*pickup[n];
+        if (neckPickup)neck+=change*neckPickup[n];
       }
       if (neckPickup) wave=this.circuit!.sense(wave,neck);
       const noise = this.white();

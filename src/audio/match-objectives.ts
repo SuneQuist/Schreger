@@ -1,18 +1,26 @@
+import { describeRing,compareRing } from './ring-analysis';
+import { describeMotion, compareMotion, type MotionReport } from './attack-motion';
+import { detailScores } from './detail-fit';
+import { compareSpectrum, describeSpectrum } from './match-spectrum';
+import { comparePhases, describePhases, type PhaseFeature } from './rc37-phase';
+import { measurePhase } from './rc37-meter';
 import type { Clip } from './reference';
 import type { MatchWindow } from './match-distance';
 import { compareWave, type WaveComparison } from './match-wave';
 import { frameMeter } from './spectrum';
 
-export const objectiveKeys = ['attack','fundamental','harmonics','decay','noise','brightness','waveform','envelope'] as const;
+export const motionKeys = ['lowPhase','energyTiming','contactWave','phaseEvolution','ringTexture'] as const;
+export const objectiveKeys = ['attack','fundamental','harmonics','decay','noise','brightness','waveform','envelope','balance','temporal','ring','timing','contact','body','peaks',...motionKeys] as const;
 export type Objective = typeof objectiveKeys[number];
 export type Priorities = Record<Objective, number>;
 function levels(value: number): Priorities {
   return { attack:value, fundamental:value, harmonics:value, decay:value,
-    noise:value, brightness:value, waveform:value, envelope:value };
+    noise:value, brightness:value, waveform:value, envelope:value, balance:value, temporal:value,
+    ring:value, timing:value, contact:value, body:value, peaks:value, lowPhase:value, energyTiming:value, contactWave:value, phaseEvolution:value, ringTexture:value };
 }
 export const defaultPriorities = levels(50);
 
-type Window = MatchWindow & { notes?: readonly { key: number }[] };
+type Window = MatchWindow & { release?: number; drum?: boolean; notes?: readonly { key: number }[] };
 const edges = [250, 1000, 2000, 4000, 10000, 16000];
 const unit = (value: number) => Math.min(1, Math.max(0, value));
 const silence = 1e-6;
@@ -63,27 +71,41 @@ function makeMeter(rate: number) {
   };
 }
 
-function observe(clip: Clip, window: Window, measure: ReturnType<typeof makeMeter>) {
+function observe(clip: Clip, window: Window, phase: PhaseFeature, measure: ReturnType<typeof makeMeter>) {
   const {rate} = clip;
   const start = Math.max(0, Math.round(window.start * rate));
   const end = Math.max(start, Math.round(window.end * rate));
   const part = {rate,left:clip.left.subarray(start,end),right:clip.right.subarray(start,end)};
   const duration = Math.max(0,window.end-window.start);
-  let energy = 0;
-  for (let i=0; i<part.left.length; i++) energy += part.left[i]**2 + part.right[i]**2;
+  let energy=0, peak=0;
+  for (let i=0;i<part.left.length;i++) {
+    const power=part.left[i]**2+part.right[i]**2;
+    energy+=power;
+    peak=Math.max(peak,power);
+  }
   if (!Number.isFinite(energy)) throw Error('The comparison contains invalid audio.');
   const rms = Math.sqrt(energy / (2 * Math.max(1,end-start)));
-  // Short transforms resolve successive contacts at the attack. Longer
-  // transforms separate the string partials. Keep both inside this note.
+  // Reuse the phase meter's exact anchor for isolated attacks. Keep the
+  // score grid for chords and phrases, and the original PCM for lag and RMS.
+  const onset=phase.aligned ? Math.round((phase.onsetMs??0)*rate/1000) : 0;
+  const voice=onset ? {rate,left:part.left.subarray(onset),right:part.right.subarray(onset)} : part;
   const strike = Math.min(.036,duration*.5);
-  const attack = Array.from({length:5}, (_,i) => measure(part,(i+.5)*strike/5,.012));
-  const width = Math.min(.064,duration*.72);
+  const attack = Array.from({length:5}, (_,i) => measure(voice,(i+.5)*strike/5,.012));
+  // Do not label short transients as resolved harmonics. Widen the body
+  // window for low strings, then use band evidence if four cycles still won't fit.
+  const keys = [...new Set(window.notes?.map(n=>n.key).filter(k=>Number.isFinite(k) && k>=0 && k<=127))];
+  const expected = keys.slice(0,6).map(k=>440 * 2 ** ((k-69)/12));
+  const width = Math.min(.16,duration,Math.max(Math.min(.064,duration*.72),...expected.map(hz=>4/hz)));
   const count = Math.max(2,Math.min(7,Math.ceil(duration/.04)));
   const body = Array.from({length:count}, (_,i) =>
-    measure(part,width/2 + i*(duration-width)/(count-1),width));
-  const keys = [...new Set(window.notes?.map(n=>n.key).filter(k=>Number.isFinite(k) && k>=0 && k<=127))];
-  const pitches = keys.slice(0,6).map(k=>440 * 2 ** ((k-69)/12));
-  if (!pitches.length) pitches.push(body[Math.floor(count/2)].hz || body[0].hz || 110);
+    measure(voice,width/2 + i*(duration-width)/(count-1),width));
+  if (!expected.length) expected.push(body[Math.floor(count/2)].hz || body[0].hz || 110);
+  const quiet=(i:number)=>part.left[i]**2+part.right[i]**2<=peak*.0001;
+  let first=0,last=Math.min(part.left.length,Math.round(((window.release??window.end)-window.start)*rate));
+  while (first<last && quiet(first))first++;
+  while (last>first && quiet(last-1))last--;
+  const span=Math.min(width,(last-first)/rate);
+  const pitches=window.drum ? [] : expected.filter(hz=>hz*span>=4-1e-8 && hz<rate/2);
   return { rms, part, attack, body, pitches };
 }
 
@@ -91,8 +113,14 @@ export function describeObjectives(clip: Clip, windows: readonly Window[]) {
   if (!Number.isFinite(clip.rate) || clip.rate<8000 || clip.rate>192000 ||
       clip.left.length!==clip.right.length) throw Error('Invalid comparison audio.');
   const measure = makeMeter(clip.rate);
-  const features = windows.map(w=>observe(clip,w,measure));
-  return { clip,features,loudest:features.reduce((max,f)=>Math.max(max,f.rms),0) };
+  const phases = describePhases(clip,windows,measurePhase);
+  const features = windows.map((w,i)=>observe(clip,w,phases.features[i],measure));
+  // The onset of a chord or a following note over another voice's tail is
+  // ambiguous. Keep the existing score grid there. Separate isolated takes
+  // each receive a full analysis, even in a multi-reference search.
+  const motion=windows.length===1 && phases.features[0].aligned ? describeMotion(clip,windows[0]) : undefined;
+  const ringing=motion?describeRing(motion):undefined;
+  return { clip,features,phases,motion,ringing,spectrum:describeSpectrum(clip,windows),loudest:features.reduce((max,f)=>Math.max(max,f.rms),0) };
 }
 type Analysis = ReturnType<typeof describeObjectives>;
 type Observation = Analysis['features'][number];
@@ -108,6 +136,17 @@ function partial(frame:Frame, hz:number, radius:number) {
   return sum;
 }
 
+// Truncate both transforms at the last complete common band and
+// normalize the retained power. Never score unrecorded treble as missing.
+function sharedBand(frame:Frame,count:number) {
+  if(count===edges.length)return frame;
+  const available=frame.bands.slice(0,count).reduce((s,x)=>s+x,0);
+  const fraction=available||1;
+  const bins=frame.bins.slice(0,Math.ceil(edges[count-1]/frame.step));
+  return {...frame,bands:frame.bands.slice(0,count).map(x=>x/fraction),
+    noise:frame.noise.slice(0,count).map(x=>x/fraction),power:frame.power*available,
+    bins:bins.map(x=>x/fraction)};
+}
 function meanGap(a:Float64Array, b:Float64Array, first:number) {
   let total = 0;
   for (let i=first;i<a.length;i++) total += gap(a[i],b[i]);
@@ -116,11 +155,15 @@ function meanGap(a:Float64Array, b:Float64Array, first:number) {
 
 function partialErrors(a: Frame, b: Frame, startA: Frame, startB: Frame, pitches:number[]) {
   let fundamental=0, harmonics=0, decay=0, weights=0;
+  if (!pitches.length) return {
+    fundamental:gap(a.bands[0]+a.bands[1],b.bands[0]+b.bands[1]),
+    harmonics:meanGap(a.bands,b.bands,1), decay:0
+  };
   for (const pitch of pitches) {
     // Limit overlap between neighbours while allowing secondary partials
     // to be slightly sharp. Short notes have lower spectral resolution.
     const radius = Math.max(pitch*.48, 1.65*Math.max(a.step,b.step));
-    const limit = Math.min(160,Math.floor(16000/pitch));
+    const limit = Math.min(160,Math.floor(Math.min(16000,a.bins.length*a.step,b.bins.length*b.step)/pitch));
     for (let n=1;n<=limit;n++) {
       const hz = pitch*n;
       const x = partial(a,hz,radius), y = partial(b,hz,radius);
@@ -139,6 +182,12 @@ function partialErrors(a: Frame, b: Frame, startA: Frame, startB: Frame, pitches
 
 function compareWindow(a:Observation, b:Observation):Priorities {
   if (a.rms<silence || b.rms<silence) return levels(a.rms<silence && b.rms<silence ? 0 : 1);
+  const count=edges.filter(edge=>edge<=Math.min(a.part.rate,b.part.rate)/2).length;
+  if(count<edges.length){
+    const limit=(v:Observation)=>({...v,attack:v.attack.map(f=>sharedBand(f,count)),body:v.body.map(f=>sharedBand(f,count))});
+    a=limit(a);
+    b=limit(b);
+  }
   const out = levels(0);
   const aMax = Math.max(...a.attack.map(f=>f.power), ...a.body.map(f=>f.power)) || 1;
   const bMax = Math.max(...b.attack.map(f=>f.power), ...b.body.map(f=>f.power)) || 1;
@@ -167,12 +216,12 @@ function compareWindow(a:Observation, b:Observation):Priorities {
     if (i) {
       out.brightness += weight*meanGap(f.bands,g.bands,3);
       let fade = 0;
-      for (let k=3;k<6;k++) {
+      for (let k=3;k<count;k++) {
         const x=logRatio(f.bands[k],a.body[0].bands[k]);
         const y=logRatio(g.bands[k],b.body[0].bands[k]);
-        fade += unit(Math.abs(x-y)/30)/3;
+        fade += unit(Math.abs(x-y)/30)/(count-3);
       }
-      out.decay += weight*(.6*p.decay+.4*fade);
+      out.decay += weight*(a.pitches.length ? .6*p.decay+.4*fade : fade);
       tailWeight += weight;
     }
   });
@@ -191,28 +240,72 @@ function addWave(scores: Priorities, wave: WaveComparison) {
 // All components are errors in [0,1]. Weights are a separate operation so
 // the same measurements can be used to inspect any matching priority.
 export function compareObjectives(ref:Analysis, trial:Analysis, priorities:Partial<Priorities>={},
-  wave?: WaveComparison, perWave?: readonly WaveComparison[]) {
+  wave?: WaveComparison, perWave?: readonly WaveComparison[], processorFrames=0,
+  required?:MotionReport['errors'],requiredRing?:MotionReport['ringing']) {
   if (ref.features.length!==trial.features.length) throw Error('Use the same note windows for both recordings.');
   const weights = levels(0);
   let sum=0;
+  // Explicit legacy priority sets retain their previous denominator.
+  const legacy=priorities.ring!==undefined && priorities.timing!==undefined &&
+    motionKeys.every(k=>priorities[k]===undefined);
   for (const key of objectiveKeys) {
-    const v=priorities[key] ?? defaultPriorities[key];
+    const omitted=legacy&&motionKeys.some(k=>k===key) || key==='ringTexture'&&priorities.phaseEvolution!==undefined;
+    const v=priorities[key] ?? (omitted?0:defaultPriorities[key]);
     weights[key]=Number.isFinite(v) ? unit(v/100) : 0;
     sum+=weights[key];
   }
   const score = (values:Priorities) => unit(objectiveKeys.reduce((n,k)=>n+values[k]*weights[k],0)/(sum||1));
-  if (!wave && (weights.waveform || weights.envelope)) wave=compareWave(ref.clip,trial.clip);
+  if (!wave && (weights.waveform || weights.envelope || (ref.motion && trial.motion))) wave=compareWave(ref.clip,trial.clip);
+  const alignment=perWave?.[0]??wave;
+  const motion=ref.motion && trial.motion && alignment
+    ? compareMotion(ref.motion,trial.motion,Math.round(alignment.lagMs*ref.clip.rate/1000),
+      alignment.correlation<0?-1:1) : undefined;
+  if(motion && ref.ringing && trial.ringing){
+    const rows=motion.ringing=compareRing(ref.ringing,trial.ringing);
+    // Keep the baseline regions fixed. A candidate cannot lower its
+    // cost by dropping the weaker band below the evidence threshold.
+    const expected=requiredRing??rows;
+    motion.errors.ringTexture=expected.length
+      ? expected.reduce((sum,r)=>sum+(rows.find(row=>row.band===r.band)?.error??1),0)/expected.length
+      : null;
+  }
+  // The renderer reports the nominal output delay separately. Only subtract
+  // confirmed zero padding. Raw lag, onsets and the audio stay unchanged.
+  // A reference exported through the same chain can carry the same pad.
+  // Keep identical starts aligned when the delay is common to both takes.
+  const latencyMs=motion && processorFrames>0 && (motion.b.firstFrame??0)>=processorFrames &&
+    (motion.a.firstFrame??0)<processorFrames
+    ? 1000*processorFrames/trial.clip.rate : 0;
+  const correctedMs=motion && motion.a.quietMs!==null && motion.b.quietMs!==null
+    ? motion.b.quietMs-motion.a.quietMs-latencyMs : null;
   const components=levels(0);
   let total=0;
+  const spectral=compareSpectrum(ref.spectrum,trial.spectrum);
+  const phases=comparePhases(ref.phases,trial.phases);
   const perComponent = ref.features.map((a,i)=>{
     const b=trial.features[i];
     const values=compareWindow(a,b);
     const silent=a.rms<silence || b.rms<silence;
+    if (!silent) {
+      const broad=spectral.perWindow[i], detail=phases.perWindow[i];
+      values.balance=broad.balance;
+      // Disabling both new priorities restores RC36's temporal weighting.
+      // The independent attack objective always uses its original strike frames.
+      values.temporal=weights.ring || weights.timing
+        ? .4*broad.temporal + .6*detail.temporal : broad.temporal;
+      values.ring=detail.ring;
+      values.timing=correctedMs!==null && latencyMs ? unit(Math.abs(correctedMs)/20) : detail.timing;
+      for(const key of motionKeys) {
+        // Do not reward a trial for silencing a previously measurable band.
+        values[key]=motion?.errors[key]??(required?.[key]!=null?1:0);
+      }
+      Object.assign(values,detailScores(detail));
+    }
     const local=perWave?.[i] ?? (ref.features.length===1 ? wave : undefined);
     if (!silent && (local || weights.waveform || weights.envelope))
       addWave(values,local??compareWave(a.part,b.part));
     for (const k of objectiveKeys) values[k]=values[k]<1e-10 ? 0 : unit(values[k]);
-    const weight=Math.max(a.rms/(ref.loudest||1),b.rms/(trial.loudest||1));
+    const weight=a.rms>=silence ? a.rms/(ref.loudest||1) : b.rms/(trial.loudest||1);
     for (const k of objectiveKeys) components[k]+=weight*values[k];
     total+=weight;
     return values;
@@ -220,5 +313,5 @@ export function compareObjectives(ref:Analysis, trial:Analysis, priorities:Parti
   for (const k of objectiveKeys) components[k]=unit(components[k]/(total||1));
   if (wave && ref.loudest>=silence && trial.loudest>=silence) addWave(components,wave);
   for (const k of objectiveKeys) if (components[k]<1e-10) components[k]=0;
-  return {error:score(components),perWindow:perComponent.map(score),components,perComponent};
+  return {error:score(components),perWindow:perComponent.map(score),components,perComponent,phases,motion,latencyMs,correctedMs};
 }

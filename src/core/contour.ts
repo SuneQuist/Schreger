@@ -12,6 +12,44 @@ export const contourKnobs = [
   knob('transition','Ring onset',2,160,29,'ms','Time for the sustained brightness and partial changes to emerge.'),
   knob('fast','Attack decay',2,150,22,'ms','How quickly the initial brightness fades.'),
   knob('slow','Ring decay',25,2400,480,'ms','How long the second stage of brightness lingers.'),
+  knob('sampleAttack','SoundFont attack trim',-9,9,0,'dB','Level of the sampled attack during the first 40 ms.','Layers',.1),
+  knob('sampleSustain','SoundFont sustain trim',-9,9,0,'dB','Level of the ringing sample after 80 ms.','Layers',.1),
+  knob('modelAttack','Model attack trim',-9,9,0,'dB','Level of the physical attack during the first 40 ms.','Layers',.1),
+  knob('modelSustain','Model sustain trim',-9,9,0,'dB','Level of the ringing physical model after 80 ms.','Layers',.1),
+  knob('h2Body','H2 body',-6,6,0,'dB','Level near twice the played pitch as the attack settles.','Body',.1),
+  knob('h2Late','H2 late',-6,6,0,'dB','Level near the second harmonic after the handover.','Body',.1),
+  knob('h2Time','H2 handover',60,480,160,'ms','Center of the crossfade from the body to the late second harmonic.','Body'),
+  knob('impactTrim','Impact level',-9,6,0,'dB','Gain of the initial contact, fading back to unity by 13 ms.','Contact',.1),
+  knob('impactAir','Impact air',-12,9,0,'dB','Upper treble of the first contact near 8.5 kHz.','Contact',.1),
+  knob('attackPresence','Attack presence',-9,9,0,'dB','Upper midrange near 3.2 kHz during the developing attack, fading by 36 ms.','Contact',.1),
+  knob('midFront','Mid timing',-6,6,0,'dB','Positive lifts the earlier part and softens the later part of the 40 ms attack near 3.2 kHz. Negative reverses the balance.','Development',.1),
+  knob('airFront','Treble timing',-6,6,0,'dB','Redistribute the attack near 9 kHz. Positive brings the treble forward, negative emphasizes the later attack.','Development',.1),
+  knob('contactShape','Contact blend',0,100,0,'%','At 0% use the original lead and timing. At 100% use a short pulse for Low attack lead and bring in Mid and Treble timing later. This has no effect with all three at zero.','Development'),
+  knob('lowStart','Low attack lead',-1,1,0,'ms','Positive leads and negative lags. At higher Contact blend this scales the release pulse. Allow peak headroom. The note stays on its tick.','Phase timing',.01),
+  knob('lowBody','Low body lead',-.6,.6,0,'ms','Rotate the low partials after 40 ms, with a gentler opposite swing before settling. Positive leads. Phase range narrows at higher pitches.','Phase timing',.01),
+  knob('midPulse','Early mids',-9,9,0,'dB','Emphasize the first part of the midrange strike and reduce the later part.','Development',.1),
+  knob('airPulse','Early treble',-9,9,0,'dB','Adjust the initial treble pulse independently of the mids.','Development',.1),
+  knob('lowPulseTime','Low pulse timing',-1,1,0,'ms','Offset the low release envelope when Contact blend and Low attack lead are active. Positive delays the pulse.','Phase timing',.01),
+  knob('modeRatio','Mode number',1,128,16,'×','Choose a harmonic of the played note. The companion uses its nearest corresponding mode.','String modes'),
+  knob('mainTune','Main tuning',-60,60,0,'ct','Detune the selected main-string mode in cents.','String modes'),
+  knob('partnerTune','Companion tuning',-60,60,0,'ct','Detune the selected companion mode in cents.','String modes'),
+  knob('mainLevel','Main mode level',-12,12,0,'dB','Adjust the selected mode in the main pickup, fading in from 12 to 35 ms.','String modes',.1),
+  knob('partnerLevel','Companion mode level',-12,12,0,'dB','Adjust the corresponding mode in the companion pickup, fading in from 12 to 35 ms.','String modes',.1),
+  knob('mainDecay','Main mode decay',-60,100,0,'%','Positive values extend the selected main mode.','String modes'),
+  knob('partnerDecay','Companion mode decay',-60,100,0,'%','Positive values extend the corresponding companion mode.','String modes'),
+  knob('lateRatio','Late mode number',1,128,32,'×','Choose a second pitch-relative group to shape as the note rings.','Late modes'),
+  knob('lateTune','Late tuning',-60,60,0,'ct','Tune this group on both strings. The first mode tuning has priority where the groups coincide.','Late modes'),
+  knob('mainLate','Late main level',-18,18,0,'dB','Fade in a change to the late main mode as the attack settles.','Late modes',.1),
+  knob('partnerLate','Late companion level',-18,18,0,'dB','Independently change the late companion mode.','Late modes',.1),
+  knob('ringMotion','Moving phase',0,100,100,'%','Amount of the sweeping all-pass filters within Ring spread. At zero only the sidebands remain.','Ring texture'),
+  knob('ringSidebands','Spread sidebands',0,100,100,'%','Amount of beating and irregular modulation within Ring spread. At zero only the moving filters remain.','Ring texture'),
+  knob('ringSpread','Ring spread',0,100,0,'%','Add pitch-related beating and spread the upper partials as they ring. Starts after contact.','Ring texture'),
+  knob('ringRatio','Ring ratio',1,160,16,'×','The centre of the resonant group as a multiple of the played pitch.','Ring texture',.01),
+  knob('ringFocus','Ring focus',-6,6,0,'dB','Raise the centre and soften neighbouring peaks. Negative values reverse the balance.','Ring texture',.1),
+  knob('ridgeRatio','Peak A ratio',1,160,16,'×','First peak frequency as a multiple of the played pitch.','Peaks',.01),
+  knob('ridgeGain','Peak A gain',-10,8,0,'dB','Sustained narrow adjustment at the first ratio.','Peaks',.1),
+  knob('peakRatio','Peak B ratio',1,160,20,'×','Second peak frequency as a multiple of the played pitch.','Peaks',.01),
+  knob('peakGain','Peak B gain',-10,8,0,'dB','Sustained narrow adjustment at the second ratio.','Peaks',.1),
   knob('transfer','Energy transfer',0,100,0,'%','Move some energy from the fundamental to the second harmonic as the note settles.','Partials'),
   ...partials.flatMap(h=>{
     const name=h===1?'fundamental':'harmonic '+h;
@@ -49,7 +87,7 @@ export function resolvedContour(settings?:Contour,delta?:Contour):Contour|undefi
     const value=contourValue(k,settings,delta);
     if(value===k.initial) continue;
     values[k.key]=value;
-    if (k.unit!=='ms') active=true;
+    if (k.key!=='ringMotion' && k.key!=='ringSidebands' && (k.group==='Phase timing' || (k.unit!=='ms' && k.unit!=='×'))) active=true;
   }
   return active?values:undefined;
 }

@@ -77,3 +77,49 @@ test('silence cannot win and brief, unequal-rate windows stay finite', () => {
   assert.ok(result.perWindow.every(e=>e>=0 && e<=1));
   assert.throws(()=>compareObjectives(a,describeObjectives(loud.clip,windows)),/same note windows/);
 });
+
+test('isolated attacks and bodies use the same onset while PCM and timing retain the delay',()=>{
+  const { compareWave }=require(path.join(build,'audio/match-wave.js'));
+  const signal=delay=>clip((_,i)=>{
+    const t=(i-delay)/48000;
+    return t<0||t>=.17 ? 0 : .21*Math.cos(t*2*Math.PI*390)+.07*Math.cos(t*2*Math.PI*7100)*Math.exp(-t*48);
+  });
+  const a=describeObjectives(signal(48),[window]);
+  const b=describeObjectives(signal(216),[window]);
+  const result=compareObjectives(a,b);
+  for (const key of ['attack','fundamental','harmonics','noise','decay','brightness','ring'])
+    assert.equal(result.components[key],0,key);
+  assert.equal(result.phases.perWindow[0].onsetDeltaMs,3.5);
+  assert.equal(compareWave(a.features[0].part,b.features[0].part).lagMs,3.5);
+  assert.equal(compareObjectives(a,b,single('timing')).error,3.5/20);
+  assert.equal(compareObjectives(a,b,single('attack')).error,0);
+  const chord={...window,notes:[{key:43},{key:50}]};
+  const notes=[{...window,end:.1},{...window,start:.1}];
+  for (const windows of [[chord],notes]) {
+    const fixed=describeObjectives(signal(216),windows);
+    assert.ok(fixed.phases.features.every(w=>!w.aligned));
+    assert.ok(compareObjectives(describeObjectives(signal(48),windows),fixed).components.attack>0);
+  }
+});
+
+test('early ringing has its own objective and disabling all added priorities restores RC36 weighting',()=>{
+  const { compareSpectrum }=require(path.join(build,'audio/match-spectrum.js'));
+  const sound=gain=>describe(t=>.2*Math.sin(2*Math.PI*500*t)+.025*Math.cos(2*Math.PI*7500*t)*(t>=.04&&t<.08?gain:1));
+  const a=sound(1),b=sound(.5);
+  const active=compareObjectives(a,b);
+  const early=active.phases.perWindow[0].rows.find(r=>r.name==='early');
+  assert.ok(Math.abs(early.high.delta+6.02)<.06);
+  assert.equal(active.components.attack,0);
+  assert.equal(active.components.timing,0);
+  assert.equal(compareObjectives(a,b,single('ring')).error,early.error);
+  const broad=compareSpectrum(a.spectrum,b.spectrum).perWindow[0];
+  const baseline=compareObjectives(a,b,{ring:0,timing:0,body:0,peaks:0,contact:0});
+  assert.equal(baseline.components.temporal,broad.temporal);
+  assert.equal(compareObjectives(a,b,single('temporal')).error,broad.temporal);
+  assert.equal(active.components.temporal,.4*broad.temporal+.6*active.phases.temporal);
+  const previous=['attack','fundamental','harmonics','decay','noise','brightness','waveform','envelope','balance','temporal'];
+  const average=previous.reduce((total,k)=>total+baseline.components[k],0)/previous.length;
+  assert.ok(Math.abs(baseline.error-average)<1e-12);
+  for(const key of previous.filter(k=>k!=='temporal'))
+    assert.equal(baseline.components[key],active.components[key],key);
+});

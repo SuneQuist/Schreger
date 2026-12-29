@@ -40,7 +40,13 @@ test('modes expose the active signal path, preserve user automation and bound lo
   const deep=ids('deep','notes');
   const motion=/^contour\.(phase|settle|tail)\d+$/;
   assert.equal(deep.filter(k=>motion.test(k)).length,24);
-  assert.deepEqual(deep.filter(k=>!/^(excitation|fingerprint)\./.test(k)&&!motion.test(k)),detailed);
+  const layers=['contour.sampleAttack','contour.sampleSustain','contour.modelAttack','contour.modelSustain'];
+  assert.deepEqual(deep.filter(k=>layers.includes(k)),layers);
+  const detail=['h2Body','h2Late','h2Time','impactTrim','impactAir','attackPresence','ridgeRatio','ridgeGain','peakRatio','peakGain'].map(key=>'contour.'+key);
+  assert.deepEqual(deep.filter(k=>detail.includes(k)),detail);
+  const attack=['midPulse','airPulse','lowPulseTime','modeRatio','mainTune','mainLevel','mainDecay','lateRatio','lateTune','mainLate','contactShape','ringRatio','ringFocus','ringSpread','lowStart','lowBody','midFront','airFront'].map(k=>'contour.'+k);
+  assert.deepEqual(deep.filter(k=>attack.includes(k)).sort(),attack.sort());
+  assert.deepEqual(deep.filter(k=>!attack.includes(k)&&!detail.includes(k)&&!/^(excitation|fingerprint)\./.test(k)&&!motion.test(k)&&!layers.includes(k)),detailed);
   assert.ok(deep.includes('excitation.blend') && deep.includes('fingerprint.blend'));
   assert.ok(!ids('deep','instrument',true).includes('model.blend'));
   assert.ok(!ids('deep','instrument',true).includes('sound.attack'));
@@ -109,4 +115,40 @@ test('Deep compares samples and reports polarity while leaving the score timelin
   assert.ok(match.error<1e-8);
   assert.equal(match.trials,0);
   assert.deepEqual(match.rows,[]);
+});
+
+test('Deep only offers trims for active sample and model layers',()=>{
+  const [t]=project().tracks;
+  const layerIds=(modelOnly=false)=>matchFields(t,'deep','combined',modelOnly)
+    .filter(f=>/^contour\.(sample|model)/.test(f.id)).map(f=>f.id);
+  const model=['contour.modelAttack','contour.modelSustain'];
+  assert.deepEqual(layerIds(true),model);
+  t.articulation.blend=100;
+  assert.deepEqual(layerIds(),model);
+  t.articulation.blend=0;
+  assert.deepEqual(layerIds(),['contour.sampleAttack','contour.sampleSustain']);
+});
+test('a cropped note can preserve its arrangement performance seed without moving its onset',()=>{
+  const { buildPlan }=load('audio/plan');
+  const { straight }=load('core/mix');
+  const { random01 }=load('audio/feel');
+  const song=project(),[t]=song.tracks;
+  t.notes.length=1;
+  t.feel={...straight,velocity:5,pitch:3};
+  const [n]=t.notes;
+  const event=()=>buildPlan(song,true).events.find(e=>e.on);
+  n.start=2*PPQ;
+  const original=event();
+  n.performanceStart=n.start;
+  n.start=0;
+  const cropped=event();
+  assert.ok(original.time>cropped.time);
+  assert.equal(cropped.time,0);
+  assert.deepEqual(cropped.touch,original.touch);
+  assert.equal(cropped.stroke.seed,original.stroke.seed);
+  delete n.performanceStart;
+  const legacy=event();
+  const seed=Math.floor(random01(song.seed,t.id+'/'+n.id+'/0',0)*4294967296);
+  assert.equal(legacy.stroke.seed,seed);
+  assert.equal(legacy.touch.seed,seed);
 });

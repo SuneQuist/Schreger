@@ -16,7 +16,9 @@ import { clamp, PPQ, type Project, type Track } from '../core/project';
 import { isFretted } from '../core/families';
 
 // Reference audio stays in memory. All processing is confined to the selected window.
+export interface ReferenceTake {trackId:string;noteId:string;name:string;buffer:AudioBuffer;from:number;seconds:number;validation:boolean}
 export interface ReferenceRecording {
+  takes?:ReferenceTake[];
   buffer: AudioBuffer;
   name: string;
   overview: number[];
@@ -44,7 +46,8 @@ export type Reading=ReturnType<typeof analyse>;
 const db=(x:number)=>20*Math.log10(Math.max(1e-6,x));
 const chunkSeconds=.005;
 const columns=96;
-export const partials=48;
+export const partials=96;
+const tolerance=(hz:number,step:number,f:number)=>Math.min(.41*hz,Math.max(3*step,13,.013*f));
 
 // Autocorrelate a low-pass decimated channel. Choose the first strong local
 // peak rather than a mathematically stronger period several octaves lower.
@@ -79,7 +82,7 @@ function period(samples:Float32Array,rate:number) {
 
 function bands(power:Float64Array,step:number,hz:number) {
   const spectrum=new Float64Array(columns), harmonics=new Float64Array(partials);
-  let total=0, centroid=0,high=0,stray=0;
+  let total=0, centroid=0,high=0,stray=0,upper=0,between=0;
   for(let i=1;i<power.length;i++){
     const f=i*step;
     const span=(lo:number)=>Math.max(0,Math.min(i+.5,20000/step)-Math.max(i-.5,lo/step));
@@ -91,13 +94,19 @@ function bands(power:Float64Array,step:number,hz:number) {
     high+=power[i]*span(1000);
     if(!hz) continue;
     const k=Math.round(f/hz);
-    const tolerance=Math.min(.41*hz,Math.max(3*step,13,.013*f));
-    if(k>0 && Math.abs(f-k*hz)<tolerance){
+    if(f>=5000)upper+=p;
+    if(k>0 && Math.abs(f-k*hz)<tolerance(hz,step,f)){
       if(k<=partials) harmonics[k-1]+=p;
-    } else stray+=p;
+    } else {
+      stray+=p;
+      if(f>=5000)between+=p;
+    }
   }
   const normalized=(v:Float64Array)=>Array.from(v,p=>Math.max(-60,10*Math.log10(Math.max(1e-6,p/(total||1)))));
+  // Keep the original resolution. Log columns merge several high partials.
   return {present:total>0,spectrum:normalized(spectrum), harmonics:normalized(harmonics),centroid:centroid/(total||1),
+    step,limit:Math.min(20000,step*power.length),bins:Float32Array.from(power,p=>p/(total||1)),
+    upperBetween:upper>total*1e-6?between/upper:null,
     high:10*Math.log10(Math.max(1e-8,high/(total||1))),offGrid:stray/(total||1)};
 }
 
@@ -141,7 +150,7 @@ export function analyse(clip:Clip){
   // Estimate periods on a bounded sample of frames. Measure spectral power
   // on every frame, with full coverage of the first attack and clip edges.
   const parts:Float64Array[]=[];
-  const {step,power}=spectrumFrames(left,right,rate,(p,centreMs)=>{
+  const {step,power,frameMs}=spectrumFrames(left,right,rate,(p,centreMs)=>{
     const centre=centreMs*rate/1000;
     const part=centre<=onset*chunk+length*.6 ? 1 : centre<.7*n?2:3;
     const target=parts[part]??=new Float64Array(p.length);
@@ -156,8 +165,39 @@ export function analyse(clip:Clip){
   // Two unrelated notes often imply a shared period with no actual fundamental.
   const evidence=clamp((frames[0].harmonics[0]+34)/18,0,1);
   const confidence=clamp(periodic*evidence*(1-.8*frames[0].offGrid)*Math.min(1,hz*length/rate/4),0,1);
-  return {clip,rms,peak,level:db(rms),crest:db(peak/rms),width:100*Math.sqrt(side/total),hz,confidence,frames,
+  return {clip,rms,peak,level:db(rms),crest:db(peak/rms),width:100*Math.sqrt(side/total),hz,confidence,frames,frameMs,
     blockMs:1000*chunk/rate,attack:top>0?1000*(rise-onset)*chunk/rate:0,decay:!top||fall<0?null:1000*(fall-index)*chunk/rate,wave:waveform(clip)};
+}
+
+export function resolvedPitch(row:Reading){
+  return row.confidence>.3 && row.frameMs*row.hz>=4000;
+}
+
+// Fractional bin overlap avoids discontinuities as the cursor crosses a bin.
+export function frequencyLevel(frame:Reading['frames'][number],hz:number,radius=12.5){
+  if(!frame.present||!Number.isFinite(hz)||hz<20||hz>=frame.limit)return;
+  const lo=Math.max(20,hz-radius)/frame.step, hi=Math.min(frame.limit,hz+radius)/frame.step;
+  let sum=0;
+  for(let i=Math.max(1,Math.floor(lo+.5));i<hi+.5&&i<frame.bins.length;i++){
+    sum+=frame.bins[i]*(Math.min(i+.5,hi)-Math.max(i-.5,lo));
+  }
+  return 10*Math.log10(Math.max(1e-6,sum));
+}
+
+// Optional model ratios are a common hypothesis for A/B/C, not an estimate
+// of the recording's string stiffness. Never interpolate absent model modes.
+export function overtoneSeries(row:Reading,phase:number,grid?:readonly {n:number;hz:number}[]){
+  const frame=row.frames[phase];
+  if(!resolvedPitch(row)||!frame.present)return [];
+  const base=grid?.find(m=>m.n===1)?.hz;
+  return Array.from({length:partials},(_,i)=>{
+    const mode=grid?.find(m=>m.n===i+1);
+    if(grid&&(!base||!mode))return;
+    const hz=row.hz*(base&&mode?mode.hz/base:i+1);
+    if(hz<20||hz>=frame.limit)return;
+    const level=grid?frequencyLevel(frame,hz,tolerance(row.hz,frame.step,hz)):frame.harmonics[i];
+    if(level!==undefined)return {hz,level};
+  });
 }
 
 // The common target must leave headroom for the largest transient in every audition.
@@ -165,7 +205,7 @@ export function matchTarget(rows:Reading[]){
   return Math.min(.09,...rows.map(r=>.88*r.rms/r.peak));
 }
 
-export type Excerpt = {path?:TestSource; master?:boolean;mode:'pitch'|'notes'|'passage'; key:number;velocity:number;selection:readonly string[]; start:number;seconds:number; room:boolean};
+export type Excerpt = {projectTiming?:boolean;path?:TestSource; master?:boolean;mode:'pitch'|'notes'|'passage'; key:number;velocity:number;selection:readonly string[]; start:number;seconds:number; room:boolean};
 
 // Keep written gestures, controllers, expression and the track's fixed-seed
 // variation. The test-source projection only changes which voices may sound.
@@ -220,7 +260,7 @@ export function auditionInfo(session:Project){
   if(event.touch?.excitation) stages.unshift('excitation');
   if(usesSpace(session.space) && !directKit(session.tracks[0])) stages.push('Recording Space');
   stages.push(...processingNames(session.mixEffects).map(name=>'master '+name),'output safety');
-  return {key:event.key,velocity:attackVelocity(event),blend,
+  return {key:event.key,writtenVelocity:event.velocity,velocity:attackVelocity(event),performanceSeed:event.touch?.seed??s?.seed,blend,
     technique:!model?'SoundFont':[gesture??'Normal',s.mute,s.transition].filter(Boolean).join(' · '),
     open:string?.open,fret:string?.fret,sampledPartner:!!s?.companionSample,
     vibration:physical?.enabled?(physical.vibration?.enabled?'Evolving harmonics':'Classic harmonics'):undefined,
@@ -246,6 +286,10 @@ export function auditionProject(score:Project,track:Track,q:Excerpt):Project {
     automation:solo?undefined:sliceAutomation(track,first,end),
     notes:solo ? [{id:'reference',start:0,key:q.key,velocity:q.velocity,duration:Math.round(length*.79)}]
       : notesForWindow(notes,first,length,0)};
+  if (!solo && q.projectTiming) {
+    const starts=new Map(notes.map(n=>[n.id,n.performanceStart??n.start]));
+    part.notes=part.notes.map(n=>({...n,performanceStart:starts.get(n.id)}));
+  }
   // A written gesture can otherwise opt the key back into simulation.
   if(q.path==='sample') part.notes=part.notes.map(n=>({...n,actions:undefined,articulation:undefined}));
   if(!part.notes.some(n=>n.velocity)) throw Error('No audible notes in this source window.');

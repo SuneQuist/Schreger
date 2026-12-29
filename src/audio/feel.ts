@@ -4,6 +4,12 @@ import { resolvedContour, type Contour } from '../core/contour';
 import { straight } from '../core/mix';
 import type { Feel } from '../core/mix';
 
+// A cropped reference excerpt can keep its original performance without
+// shifting note onsets, durations or controller events back to that tick.
+export function performanceId(track:Track,note:Note) {
+  return track.id+'/'+note.id+'/'+(note.performanceStart??note.start);
+}
+
 // Stable per-note/per-voice random number, unaffected by unrelated edits.
 export function random01(seed: number, id: string, voice: number): number {
   let hash = (seed ^ Math.imul(voice + 1, 0x9e3779b9)) >>> 0;

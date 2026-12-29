@@ -2,7 +2,8 @@ import type { Project } from '../core/project';
 import { hasProcessing } from '../core/processing';
 import { hasStudioFX, type MixEffects } from '../core/mix';
 import { directKit, usesSpace } from '../core/space';
-import { activeStroke } from './articulation';
+import { activeStroke, resolveNoteColour } from './articulation';
+import { masterDelayFrames, type TraceStrike } from './stage-trace';
 import { attackVelocity, type PlaybackPlan } from './plan';
 import type { MasterEffects } from './master-effects';
 import type { InstrumentRoutes } from './instrument-routes';
@@ -14,6 +15,7 @@ export interface SignalTrace {
   stages: InspectionStage[];
   attacks: StringExcitation[];
   sampleAttacks: number;
+  strike?: TraceStrike;
   releaseMs?: number;
   seconds: number;
 }
@@ -52,11 +54,21 @@ export class RenderInspection {
     const track=project.tracks[0],{synth,insert}=routes.inspectionNodes(track.id);
     const source=this.request<SynthProbe>(synth,end);
     const first=plan.events.find(e=>e.on && !e.companion && attackVelocity(e)>0);
+    // A crossfade can use two lanes at the same instant. Reject phrases and
+    // chords rather than treating several gestures as one attack.
+    let strike:TraceStrike|undefined;
+    if(first && first.time<length/rate && plan.events.every(e=>!e.on || e.companion ||
+      e.time>=length/rate || !attackVelocity(e) || e.time===first.time && e.key===first.key)){
+      const partner=first.stroke && resolveNoteColour(first.stroke,first.key).settings.physical?.companion;
+      strike={startMs:first.time*1000,drum:track.instrument.isDrum,fingerprint:first.touch?.fingerprint,
+        companion:partner?.enabled?{offset:partner.offset,interval:partner.interval}:undefined};
+    }
     const release=first && plan.events.find(e=>!e.on && e.lane===first.lane && e.key===first.key && e.time>first.time);
     const releaseMs=release && release.time*1000;
     const stages:InspectionStage[]=[];
-    const add=(name:string,description:string,channels:Pair,scheduled=false)=>{
-      stages.push({name,description,releaseMs,onsetMs:scheduled && first ? first.time*1000 : undefined,audio:clipAudio(channels,rate,lead,length)});
+    const add=(name:string,description:string,channels:Pair,scheduled=false,
+      path:InspectionStage['path']=scheduled?'Model':'Bus',latencyFrames=0)=>{
+      stages.push({name,description,path,latencyFrames,releaseMs,onsetMs:scheduled && first ? first.time*1000 : undefined,audio:clipAudio(channels,rate,lead,length)});
     };
     const taps:AudioNode[]=[];
     const order:((pairs:Pair[])=>void|Promise<void>)[]=[];
@@ -73,8 +85,10 @@ export class RenderInspection {
         const dynamics=this.request<DynamicsProbe>(nodes.dynamics,end);
         order.push(async()=>{
           const d=await dynamics;
-          if(fx.processing?.eq.enabled) add(label+' EQ','After equalization and gain compensation.',d.eq);
-          if(fx.processing?.compressor.enabled) add(label+' compressor','After compression and makeup, before limiting.',d.compressor);
+          // These taps follow the safety node but precede the limiter.
+          const latency=label==='Master'?masterDelayFrames(rate):0;
+          if(fx.processing?.eq.enabled) add(label+' EQ','After equalization and gain compensation.',d.eq,false,'Bus',latency);
+          if(fx.processing?.compressor.enabled) add(label+' compressor','After compression and makeup, before limiting.',d.compressor,false,'Bus',latency);
         });
       }
     };
@@ -108,14 +122,14 @@ export class RenderInspection {
       const model=attack || plan.events.some(e=>e.on && activeStroke(e.stroke) && attackVelocity(e)>0);
       if(model) add('Physical model','The model contribution at its actual mix level, isolated by subtracting the sample and mechanical signals.',p.model,true);
       if(p.sampleAttacks){
-        add('SoundFont','Sample branch with voice shaping, its actual gain and shared returns. A parallel source.',p.samples);
-        if(track.mixEffects?.noise) add('Mechanical contact','SoundFont branch including mechanical noise.',p.mechanical);
+        add('SoundFont','Sample branch with voice shaping, its actual gain and shared returns. A parallel source.',p.samples,false,'Sample');
+        if(track.mixEffects?.noise) add('Mechanical contact','SoundFont branch including mechanical noise.',p.mechanical,false,'Sample');
       }
       if(p.sampleAttacks && model) add('Combined signal','Model and samples together before track effects, including shared returns.',p.combined);
       for(const append of order) await append(buses);
       add('Final output','Stereo render after master safety and any enabled processing, before 16-bit WAV conversion.',
-        [result.getChannelData(0),result.getChannelData(1)]);
-      q.receive({stages,attacks:p.excitation,sampleAttacks:p.sampleAttacks,releaseMs,seconds:length/rate});
+        [result.getChannelData(0),result.getChannelData(1)],false,'Bus',masterDelayFrames(rate,project.mixEffects?.processing));
+      q.receive({stages,strike,attacks:p.excitation,sampleAttacks:p.sampleAttacks,releaseMs,seconds:length/rate});
     };
   }
   close(){

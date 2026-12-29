@@ -8,7 +8,7 @@ import type { StringPosition } from './string-layout';
 import { activeImpact, familyOf, modelTuning } from '../core/modelling';
 import { isFretted } from '../core/families';
 import { impactControls, impactFor, type StruckSettings } from '../core/struck';
-import { random01 } from './feel';
+import { performanceId, random01 } from './feel';
 
 // Only this value object crosses the worklet boundary. Do not retain source
 // notes, projects, controller curves or presets in a resonating string.
@@ -92,7 +92,7 @@ export function strokeFor(track: Track, note: Note, voice: number, position: Str
     ...(a && a.transition !== 'normal' && { transition: a.transition }),
     ...(a?.transition === 'bend' && { bend: a.bend }),
     stringId: track.id + '/' + voice + '/' + string,
-    seed: Math.floor(random01(seed, track.id + '/' + note.id + '/' + note.start, voice) * 4294967296),
+    seed: Math.floor(random01(seed, performanceId(track,note), voice) * 4294967296),
     ...(from && tempo && { from: from.key, fromVelocity: from.velocity,
       fromAge: tempo.secondsAt(note.start) - tempo.secondsAt(from.start) })
   };
@@ -105,14 +105,14 @@ export function sustainedStroke(track:Track,note:Note,voice:number,sustained:Sus
     ...(a?.transition==='bend' && {transition:'bend',bend:a.bend}),
     ...(a?.transition==='slide' && {transition:'slide'}),
     ...(from && {from:from.key,fromVelocity:from.velocity}),
-    seed:Math.floor(random01(seed,track.id+'/'+note.id+'/'+note.start,voice)*4294967296) };
+    seed:Math.floor(random01(seed,performanceId(track,note),voice)*4294967296) };
 }
 
 export function impactStroke(track:Track, note:Note, voice:number, struck:StruckSettings, seed:number, duration:number):Stroke {
   const expression=note.actions?.expression;
   return { kind:'normal', struck, ...(expression?.family===struck.family && {expression}), duration, settings:DEFAULT_ARTICULATION, open:note.key, fret:0,
     stringId:track.id + '/' + voice,
-    seed:Math.floor(random01(seed, track.id + '/' + note.id + '/' + note.start, voice) * 4294967296) };
+    seed:Math.floor(random01(seed,performanceId(track,note),voice)*4294967296) };
 }
 
 export function auditionStroke(track: Track, key: number, velocity: number, kind?: Articulation, index?: number, actions?: NoteActions) {

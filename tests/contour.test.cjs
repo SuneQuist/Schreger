@@ -16,13 +16,15 @@ function fixture() {
   t.notes=[makeNote(69,0,PPQ,80),makeNote(69,PPQ,PPQ,86)];
   return song;
 }
-test('all instrument families offer the same shaping offsets, including without a model',()=>{
+test('all instrument families offer the same sample-compatible shaping offsets when no model is active',()=>{
   for (const {id} of FAMILIES) {
     const [t]=fixture().tracks;
     t.modelling={override:id};
     for (const scope of ['notes','instrument','combined']) {
       const fields=matchFields(t,'deep',scope).filter(f=>f.id.startsWith('contour.'));
-      assert.equal(fields.length,contourKnobs.length,id);
+      assert.deepEqual(fields.map(f=>f.id),contourKnobs.filter(k=>!k.key.startsWith('model') &&
+        !['String modes','Late modes'].includes(k.group) && !['ringMotion','ringSidebands'].includes(k.key))
+        .map(k=>'contour.'+k.key),id);
       assert.ok(fields.every(f=>f.note && isLocked(f,[panelLock('Shaping')])));
     }
     assert.ok(!matchFields(t,'quick','instrument').some(f=>f.id.startsWith('contour.')));
@@ -66,6 +68,33 @@ function samples(settings,hz=7500,key=69,fs=rate) {
 function energy(x,ms,end) {
   return x.subarray(ms*48,end*48).reduce((a,b)=>a+b*b,0);
 }
+test('layer trims follow a smooth 40 to 80 ms handoff independently at every rate',()=>{
+  const gains={sampleAttack:5,sampleSustain:-8,modelAttack:-7,modelSustain:3};
+  for(const fs of [8000,44100,48000,96000]) for(const layer of ['sample','model']) {
+    const v=new ContourVoice(fs,43,gains,undefined,90,undefined,layer);
+    const a=10**(gains[layer+'Attack']/20),b=10**(gains[layer+'Sustain']/20);
+    const values=Float64Array.from({length:fs/10},()=>v.process(1));
+    assert.equal(values[0],a);
+    assert.ok(Math.abs(values[fs*.04]-a)<1e-10);
+    assert.ok(Math.abs(values[fs*.06]-(a+b)/2)<1e-10);
+    assert.ok(Math.abs(values[fs*.08]-b)<1e-10);
+    assert.equal(values.at(-1),b);
+  }
+  assert.equal(new ContourVoice(rate,43,{sampleAttack:9}).process(.1),.1);
+  assert.equal(new ContourVoice(rate,43,{modelAttack:9},undefined,90,undefined,'sample').process(.1),.1);
+});
+test('layer trims round-trip instrument and note offsets with neutral defaults',()=>{
+  const song=fixture(),t=song.tracks[0];
+  const k=contourKnobs.find(k=>k.key==='sampleAttack');
+  t.contour={sampleAttack:7,modelSustain:-2};
+  t.notes[0].contour=setContour({modelSustain:6},k,-7,t.contour.sampleAttack);
+  const loaded=parseProject(JSON.stringify(song));
+  const [a,b]=buildPlan(loaded,true).events.filter(e=>e.on).map(e=>e.touch.contour);
+  assert.deepEqual(a,{sampleAttack:-7,modelSustain:4});
+  assert.deepEqual(b,{sampleAttack:7,modelSustain:-2});
+  assert.equal(readContour({modelAttack:0,sampleAttack:0}),undefined);
+  assert.throws(()=>readContour({sampleSustain:9.1}));
+});
 test('two brightness stages separate initial contact from sustained treble',()=>{
   const dry=samples({}),hit=samples({strike:12,fast:10}),body=samples({air:12,transition:37,slow:140});
   assert.ok(energy(hit,0,4)>4*energy(dry,0,4));

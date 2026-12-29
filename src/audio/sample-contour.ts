@@ -10,7 +10,7 @@ interface SampleVoice {
   reverbGain?:number;
 }
 interface VoicePool { assignVoice():SampleVoice }
-interface ActiveContour { key:number; settings?:Touch['contour']; fingerprint?:Touch['fingerprint']; velocity?:number; excitation?:Touch['excitation']; drums?:DrumClarity }
+interface ActiveContour { key:number; settings?:Touch['contour']; fingerprint?:Touch['fingerprint']; velocity?:number; excitation?:Touch['excitation']; drums?:DrumClarity; offsetFrames?:number }
 interface VoiceState { contour?:ContourVoice; attack?:DrumAttack }
 
 // SpessaSynth 4.4 assigns a pooled voice before selecting its interpolation
@@ -48,7 +48,7 @@ export function installSampleContours(synth:unknown, rate:number, current:()=>Ac
     }
     state.attack=active.drums ? new DrumAttack(rate,active.key,active.drums) : undefined;
     state.contour=active.settings || active.fingerprint || active.excitation
-      ? new ContourVoice(rate,active.key,active.settings,active.fingerprint,active.velocity,active.excitation) : undefined;
+      ? new ContourVoice(rate,active.key,active.settings,active.fingerprint,active.velocity,active.excitation,'sample',active.key,active.offsetFrames) : undefined;
     return voice;
   };
 }

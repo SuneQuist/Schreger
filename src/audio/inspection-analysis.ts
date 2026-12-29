@@ -4,6 +4,10 @@ export interface InspectionStage {
   name: string;
   audio: AudioBuffer;
   description?: string;
+  // Parallel branches share the graph clock. Only known processing delays
+  // are removed from the automatic comparison, never a musical delay.
+  path?: 'Model' | 'Sample' | 'Bus';
+  latencyFrames?: number;
   // Both markers are absolute times in this buffer. A known note-on can
   // intentionally retain latency or silence in a downstream stage.
   releaseMs?: number;

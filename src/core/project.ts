@@ -39,6 +39,8 @@ export interface Fingering {
 }
 
 export interface Note {
+  // Temporary audition seed coordinate. Never restored from project data.
+  performanceStart?: number;
   contour?: Contour;
   excitation?: Partial<Excitation>;
   fingerprint?: Fingerprint;

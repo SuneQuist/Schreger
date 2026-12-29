@@ -1,3 +1,6 @@
+import { RingVoice } from './ring-voice';
+import { NoteDetail } from './note-detail';
+import { AttackShape } from './attack-shape';
 import { ResonanceVoice, SampleContact } from './resonance-voice';
 import type { Excitation, Fingerprint } from '../core/fingerprint';
 import { partials, type Contour } from '../core/contour';
@@ -91,11 +94,20 @@ export class ContourVoice {
   private age=0;
   private readonly initial:number; private readonly late:number; private readonly air:number;
   private readonly attack:number; private readonly onset:number; private readonly decay:number;
+  private readonly detail?:NoteDetail;
+  private readonly ring?:RingVoice;
+  private readonly development?:AttackShape;
   private readonly profile?:ResonanceVoice;
   private readonly attackModel?:SampleContact;
   private motionScale=0;
   private motion=0;
-  constructor(rate:number,key:number,settings:Contour={},fp?:Fingerprint,velocity=90,contact?:Excitation) {
+  private readonly attackLevel:number;
+  private readonly sustainLevel:number;
+  private readonly levelScale:number;
+  constructor(rate:number,key:number,settings:Contour={},fp?:Fingerprint,velocity=90,contact?:Excitation,layer:'sample'|'model'='model',detailKey=key,offsetFrames=0) {
+    this.attackLevel=10**((settings[layer+'Attack']??0)/20);
+    this.sustainLevel=10**((settings[layer+'Sustain']??0)/20);
+    this.levelScale=this.attackLevel===1 && this.sustainLevel===1 ? 0 : 1/(rate*.04);
     if(fp?.blend) this.profile=new ResonanceVoice(rate,key,velocity,fp);
     if(contact?.blend) this.attackModel=new SampleContact(rate,velocity,contact);
     this.initial=settings.strike??0; this.late=settings.ring??0; this.air=settings.air??0;
@@ -105,6 +117,12 @@ export class ContourVoice {
     if(this.initial||this.late) this.lower=new Shelf(rate,2150);
     if(this.air) this.upper=new Shelf(rate,4500);
     const root=440*2**((key-69)/12);
+    // An octave companion shares the played note's detail bands. Its own
+    // partials and existing fingerprint continue to follow the companion.
+    const played=detailKey===key?root:440*2**((detailKey-69)/12);
+    this.detail=NoteDetail.create(rate,played,settings);
+    this.ring=RingVoice.create(rate,played,settings,offsetFrames);
+    this.development=AttackShape.create(rate,played,settings,offsetFrames);
     for(const h of partials) {
       if (root*h>rate*.46) break;
       const gain=settings['gain'+h]??0, bloom=settings['bloom'+h]??0, tune=settings['tune'+h]??0;
@@ -132,6 +150,15 @@ export class ContourVoice {
     for(let i=0;i<this.bands.length;i++) y+=this.bands[i].process(input);
     if(this.lower) y=this.lower.process(y);
     if(this.upper) y=this.upper.process(y);
-    return this.profile?this.profile.process(y):y;
+    if(this.detail) y=this.detail.process(y,n);
+    if(this.profile) y=this.profile.process(y);
+    if(this.development)y=this.development.process(y,n);
+    if(this.ring)y=this.ring.process(y,n);
+    if(!this.levelScale) return y;
+    // Smoothly hand off between 40 and 80 ms, without re-exciting the resonator.
+    const u=n*this.levelScale-1;
+    if(u<=0) return y*this.attackLevel;
+    if(u>=1) return y*this.sustainLevel;
+    return y*(this.attackLevel+(this.sustainLevel-this.attackLevel)*u*u*(3-2*u));
   }
 }

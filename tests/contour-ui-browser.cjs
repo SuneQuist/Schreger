@@ -50,6 +50,20 @@ function tone() {
     assert.equal(await air.inputValue(),'1');
     await air.press('ArrowDown');
     await check(1,-1);
+    for(const [section,label,increment] of [
+      ['Second harmonic','H2 late',.1],['First contact','Attack presence',.1],
+      ['Sustained peaks','Peak A ratio',.01],['Attack development','Mid timing',.1],['Attack development','Contact blend',1],
+      ['Low-frequency phase','Low attack lead',.01],['Metallic ring','Ring spread',1],['String modes','Main tuning',1],['Late resonance','Late main level',.1],['Attack development','Early mids',.1]]){
+      const summary=shaping.locator('summary').filter({hasText:section});
+      await summary.click();
+      const knob=shaping.getByRole('slider',{name:label,exact:true});
+      const before=Number(await knob.inputValue());
+      await knob.press('ArrowUp');
+      assert.ok(Math.abs(Number(await knob.inputValue())-before-increment)<1e-5);
+      await button('Undo').click();
+      assert.equal(Number(await knob.inputValue()),before);
+      await summary.click();
+    }
     await shaping.locator('summary').filter({hasText:'Harmonic motion'}).click();
     const phase=shaping.getByRole('slider',{name:'H1 phase',exact:true});
     await phase.press('ArrowUp');
@@ -74,7 +88,8 @@ function tone() {
     if (await button('Advanced').getAttribute('aria-expanded')==='false') await button('Advanced').click();
     await button('Reference').click();
     if (await button('Enable audio').isVisible()) await button('Enable audio').click();
-    await button('Audition note').waitFor();
+    // Decoding the complete local bank can outlast the normal UI timeout.
+    await button('Audition note').waitFor({timeout:90000});
     const ref = board.locator('[aria-label="Reference comparison"]');
     await ref.locator('input[type=file]').setInputFiles(tone());
     await button('Play A').waitFor();
@@ -84,7 +99,9 @@ function tone() {
     assert.equal(await controls.evaluate(el=>el.open),false);
     await controls.locator('summary').click();
     const sliders = controls.getByRole('slider');
-    assert.equal(await sliders.count(),8);
+    assert.equal(await sliders.count(),20);
+    for(const name of ['Ring texture priority','Energy timing priority','Low-frequency phase priority','Contact waveform priority','Phase evolution priority','H2 evolution priority','Upper peaks priority','First contact priority','Early ringing priority','Onset timing priority'])
+      assert.ok(await controls.getByRole('slider',{name,exact:true}).isVisible());
     const match = button('Match reference');
     assert.ok(await match.isEnabled());
     for (const slider of await sliders.all()) await slider.press('Home');
@@ -92,7 +109,7 @@ function tone() {
     await controls.getByRole('slider',{name:'Sustained brightness priority'}).press('End');
     assert.ok(await match.isEnabled());
     await button('Reset priorities').click();
-    assert.deepEqual(await sliders.evaluateAll(nodes=>nodes.map(el=>el.valueAsNumber)),Array(8).fill(50));
+    assert.deepEqual(await sliders.evaluateAll(nodes=>nodes.map(el=>el.valueAsNumber)),Array(20).fill(50));
     await depth.selectOption('detailed');
     assert.equal(await controls.count(),0);
     await check(null,null);

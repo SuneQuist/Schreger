@@ -16,8 +16,8 @@ const assert=require('node:assert/strict');
       const {newStringModel,withImpact}=await import('/src/core/modelling.ts');
       const {defaultStruck}=await import('/src/core/struck.ts');
       const {defaultSustained,withSustained}=await import('/src/core/sustained.ts');
-      const score=createProject(), piano=score.tracks[0], sound={strike:11,ring:9,gain2:6};
-      const cancel={strike:-11,ring:-9,gain2:-6};
+      const score=createProject(), piano=score.tracks[0], sound={strike:11,ring:9,gain2:6,sampleAttack:-2.1,sampleSustain:1,modelAttack:1.2,modelSustain:-2};
+      const cancel=Object.fromEntries(Object.entries(sound).map(([id,value])=>[id,-value]));
       // Same pitch, same channel, two attacks 125 ms apart. Scheduler lookahead
       // must not give the second note's contour to the first note.
       piano.notes=[0,PPQ/4].map((at,i)=>({...makeNote(60,at,PPQ/8),id:'note'+i}));

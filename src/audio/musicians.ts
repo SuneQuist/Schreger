@@ -5,7 +5,7 @@ import { barBoundaries, clamp, PPQ, songTicks, type Note, type Project, type Tra
 import { renderTrackSections, type ArrangementRun } from '../core/arrangement-render';
 import { sampledAutomation } from '../core/automation';
 import type { TempoMap } from '../core/tempo';
-import { performanceFor, random01, type Touch } from './feel';
+import { performanceFor, performanceId, random01, type Touch } from './feel';
 import { stringLayout, type StringPosition } from './string-layout';
 
 // All times in a gesture are in seconds, except the Touch fields (ms,
@@ -251,7 +251,7 @@ export function timedNote(project:Project, tempo:TempoMap, source:Track, note:No
   const onset=tempo.secondsAt(note.start), endTime=tempo.secondsAt(note.start+note.duration);
   const gesture=part?.get(note);
   const feel=!note.protected && source.feel ? performanceFor(source.feel, project.seed,
-    source.id+'/'+note.id+'/'+note.start,voice) : undefined;
+    performanceId(source,note),voice) : undefined;
   const touch=combined(gesture,feel);
   const base=onset+spread/1000;
   // Preserve the exact old limits when the new layer is absent. Otherwise
