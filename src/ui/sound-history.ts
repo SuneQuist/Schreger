@@ -31,8 +31,8 @@ export function canApplySoundHistory(previous: Project, next: Project): boolean 
 
   return previousTracks.every((previousTrack, index) => {
     const nextTrack = nextTracks[index];
-    const { sound: previousSound, mixEffects: _beforeEffects, articulation: _beforeArticulation, sections: _previousSections, ...previousTrackStructure } = previousTrack;
-    const { sound: nextSound, mixEffects: _afterEffects, articulation: _afterArticulation, sections: _nextSections, ...nextTrackStructure } = nextTrack;
+    const { sound: previousSound, drumClarity: _previousClarity, drumInRoom: _previousDrumRoom, mixEffects: _beforeEffects, articulation: _beforeArticulation, sections: _previousSections, ...previousTrackStructure } = previousTrack;
+    const { sound: nextSound, drumClarity: _nextClarity, drumInRoom: _nextDrumRoom, mixEffects: _afterEffects, articulation: _afterArticulation, sections: _nextSections, ...nextTrackStructure } = nextTrack;
     // A held voice owns its initial settings. Existing scheduled attacks
     // use a live cell, so changing only the current exciter can keep playing.
     if (previousTrack.modelling !== nextTrack.modelling) {

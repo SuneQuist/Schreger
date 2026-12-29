@@ -1,5 +1,7 @@
+import { ContourVoice } from './contour-voice';
 import { companionVelocity } from '../core/physical';
-import { exciteString, stringStrain, tuneModes } from './string-excitation';
+import { excitationLoad } from './excitation';
+import { ReleaseContact, exciteString, stringStrain, tuneModes } from './string-excitation';
 import { StringBridge, StringCircuit } from './string-circuit';
 import { StringHand } from './string-hand';
 import { StringProbe, type BassProbe, type StringExcitation } from './string-probe';
@@ -52,6 +54,7 @@ export interface StringChannel {
 }
 
 class Resonator {
+  private contour?:ContourVoice;
   private observer?: StringProbe;
   private playerVibrato: number;
   private hand?: StringHand;
@@ -68,7 +71,11 @@ class Resonator {
   bridge?: StringBridge;
   private x: Float64Array;
   private contact?: FretContact;
+  private releasePatch?: ReleaseContact;
   private pickup?: Float64Array;
+  private neckPickup?: Float64Array;
+  private probePickup?: Float64Array;
+  private attackTexture=0;
   private residualWeight = 0;
   private residualStep = 0;
   private prior = 0;
@@ -131,6 +138,7 @@ class Resonator {
     this.stringId = stroke.stringId;
     const { kind, settings: s, from } = stroke;
     const physical = s.physical?.enabled ? physicalResponse(s.physical, course) : undefined;
+    if (touch?.contour || touch?.fingerprint) this.contour=new ContourVoice(rate,key+(physical?.interval??0),touch.contour,touch.fingerprint,velocity);
     const b = physical?.b;
     const frets = physical && s.physical?.frets?.enabled ? s.physical.frets : undefined;
     const v = physical && s.physical?.vibration?.enabled ? s.physical.vibration : undefined;
@@ -145,6 +153,8 @@ class Resonator {
     this.contactModel=!!(frets || v);
     this.velocityPickup=!!v && (stroke.electric ?? true);
     if (frets || v || circuit) this.pickup = new Float64Array(this.modes);
+    if (this.circuit?.split) this.neckPickup = new Float64Array(this.modes);
+    if (frets?.texture) this.attackTexture = frets.texture * .014;
     const size = this.modes + 1;
     const data = new Float64Array(6 * size);
     this.x = data.subarray(0, size);
@@ -187,12 +197,13 @@ class Resonator {
       (1 + this.white() * .23 * s.variation / 100));
     // The pair shares the strike effort above, but not the surface grains.
     if (course) this.rng = (this.rng ^ Math.imul(course, 0x9e3779b9)) || 1;
-    const displacement = impulse * (physical?.displacement ?? 1);
+    const pad=excitationLoad(touch?.excitation,impulse);
+    const displacement = impulse * (physical?.displacement ?? 1) * (pad?.work ?? 1);
     // A faster, deeper stroke compresses the contact patch. The shortened
     // excitation carries brighter partials with a faster envelope and more
     // initial energy in the contact noise.
     const load = Math.sqrt(impulse * displacement);
-    const contactTime = frets || v ? clamp((.78 / load) ** 1.12, .43, 2.4) : 1;
+    const contactTime = (frets || v ? clamp((.78 / load) ** 1.12, .43, 2.4) : 1)*(pad?.duration ?? 1);
     const movement = v && touch ? clamp(((touch.velocity ?? 0)-(touch.attack ?? 0)*.8)/44,-1,1) : 0;
     const angle = (frets || v ? this.white() * s.variation / 100 : 0)+movement*.32;
     this.force = impulse;
@@ -252,7 +263,12 @@ class Resonator {
     // with some initial motion, while a thumb slap is a velocity impulse.
     // Rotate only the new excitation, conserving its modal energy. A connected
     // string keeps its previous phase and can still be hit while vibrating.
-    const liftAxis = !v ? 0 : gesture === 'pull' ? -.9 : gesture === 'pop' ? -1 : gesture === 'finger' ? -.8 : gesture === 'pick' ? -.4 : 0;
+    let liftAxis = !v ? 0 : gesture === 'pull' ? -.9 : gesture === 'pop' ? -1 : gesture === 'finger' ? -.8 : gesture === 'pick' ? -.4 : 0;
+    if (pad) {
+      // Rotate the newly released string toward the finger or fret. Leave
+      // inherited modal phases of a legato or restruck string untouched.
+      liftAxis=Math.sin(clamp(Math.asin(liftAxis)+pad.blend*(.72*pad.angle+.3*(1-pad.grip)), -Math.PI/2, Math.PI/2));
+    }
     const speedAxis = Math.sqrt(1 - liftAxis * liftAxis);
     // The original model reserves three sparse upper modes. In the
     // extended bank the contiguous harmonics keep their phase and respond
@@ -263,11 +279,15 @@ class Resonator {
       this.harmonics[i]=n;
       this.ratios[i] = n * Math.sqrt((1 + stiffness * n * n) / (1 + stiffness));
     }
+    if (pad) {
+      const impact=gesture==='tap'||gesture==='slap'||gesture==='hammer'||dead;
+      this.releasePatch=new ReleaseContact(rate,this.harmonics,position,pad,impact,linked ? .38 : 1);
+    }
     const length = (s.physical?.strings.scale ?? 34) / 34 * 2 ** (-fret / 12);
     if (v && physical) {
       // Reuse the initial x storage until the strike and residual are combined.
       exciteString(this.x, this.ratios, gesture, position, this.fundamental, rate, length,
-        physical.rise * contactTime, load, physical.partialGain, touch?.tone ?? 0, highMute);
+        physical.rise * contactTime, load, physical.partialGain, touch?.tone ?? 0, highMute, pad);
     }
     for (let i=0; i<this.modes; i++) {
       const n = this.harmonics[i];
@@ -291,7 +311,10 @@ class Resonator {
         const pluck = Math.sin(n * position * Math.PI) / Math.sin(position * Math.PI);
         shape = pluck / n ** (2.12 - colour * .43) * Math.exp(-(n - 1) * .07 / colour);
       }
-      if (this.pickup) this.pickup[i] = this.circuit?.weight(n) ?? 1;
+      if (this.neckPickup && this.circuit) {
+        this.pickup![i]=this.circuit.coilWeight(n,false);
+        this.neckPickup[i]=this.circuit.coilWeight(n,true);
+      } else if (this.pickup) this.pickup[i] = this.circuit?.weight(n) ?? 1;
       if (physical && n > 1) {
         const pickup = Math.sin(n * physical.pickup) / Math.max(.45, Math.sin(physical.pickup));
         if (this.pickup && !this.circuit) this.pickup[i] = pickup;
@@ -327,7 +350,7 @@ class Resonator {
       }
       const pressure = s.physical.contact.impact / 50;
       if (frets && pressure) this.contact = new FretContact(frets, rate, this.ratios, physical.clearance, fret,
-        (.28 + frets.direction / 100 + angle * .12) * (.44 + .48 * buzz),
+        (.28 + frets.direction / 100 + angle * .12) * (.44 + .48 * buzz) * (pad ? 1+.47*pad.angle*pad.blend : 1),
         pressure*(1+movement*.12), 1 / Math.sqrt(physical.rise), physical.roughness, !!v, !!probe && probe.excitation.length<128, v ? physical.partialGain : undefined);
       if (restrike) {
         this.prior = old.filter * old.release * old.envelope;
@@ -370,6 +393,9 @@ class Resonator {
       this.filter = old.filter * old.release * retain;
     }
     if (probe) {
+      // Partial diagnostics show the signed spatial sum before nonlinear
+      // sensing. The waveform tap carries the actual two-coil response.
+      if (this.neckPickup) this.probePickup=this.harmonics.map(n=>this.circuit!.weight(n));
       // Bound the detailed records on long passages. The signal taps keep
       // operating for all notes, including companion strings.
       let report: StringExcitation | undefined;
@@ -432,7 +458,8 @@ class Resonator {
     this.lastFrequency = freq;
     const audible = tuneModes(freq, this.rate, this.ratios, this.decay, this.x, this.y, this.re, this.im);
     this.contact?.tune(TAU * freq / this.rate, audible);
-    this.observer?.tune(freq, audible, this.rate, this.harmonics, this.ratios, this.decay, this.pickup);
+    this.releasePatch?.tune(audible);
+    this.observer?.tune(freq, audible, this.rate, this.harmonics, this.ratios, this.decay, this.probePickup ?? this.pickup);
     if (this.bridge) {
       const limit=this.rate*.32/bridgeInterval(this.rate);
       this.bridgeModes=0;
@@ -451,7 +478,7 @@ class Resonator {
     const tone = 1 - Math.exp(-TAU * (480 + 16000 * (cc[74] / 16256) ** 2) / this.rate);
     const l = gain * Math.cos(pan), r = gain * Math.sin(pan);
     const mod = cc[1] / 16256 * .012 + param.pressure / 127 * .003;
-    const { x, y, re, im, pickup } = this;
+    const { x, y, re, im, pickup, neckPickup } = this;
     for (let i = start; i < start + count; i++, this.age++) {
       // Retire at the same sample even when a neighbouring event splits a block.
       if (this.age >= this.retire) return false;
@@ -475,7 +502,7 @@ class Resonator {
         this.tune(pitch * (shift + this.strain));
       }
       this.stretch *= this.strikeDecay;
-      let wave = 0;
+      let wave = 0, neck = 0;
       for (let n = 0; n <= this.modes; n++) {
         const a = x[n] * re[n] + y[n] * im[n];
         y[n] = y[n] * re[n] - x[n] * im[n];
@@ -485,11 +512,18 @@ class Resonator {
         // retain the pickup nulls and the phase of each contributing mode.
         const sensed = this.velocityPickup ? y[n] : a;
         wave += pickup && n < this.modes ? sensed * pickup[n] : sensed;
+        if (neckPickup) neck += n < this.modes ? sensed * neckPickup[n] : sensed;
       }
+      if (neckPickup) wave=this.circuit!.sense(wave,neck);
       const noise = this.white();
       this.noise += this.noiseCut * (noise - this.noise);
       this.low += this.response * .46 * (noise - this.low);
       const band = this.noise - this.low;
+      let drag=0;
+      if (this.releasePatch) {
+        drag=this.releasePatch.step(y);
+        if (this.releasePatch.done) this.releasePatch=undefined;
+      }
       if (this.contactModel) {
         this.collision = this.contact?.scatter(x,y,this.release,band) ?? 0;
       } else {
@@ -511,7 +545,7 @@ class Resonator {
       }
       this.body += this.response * (this.low - this.body);
       const sound = wave + this.buzz * (this.contactModel ? 4 * this.collision : this.collision + .014 * band) +
-        this.impact * (band + .62 * this.body) + this.scrape * band;
+        this.impact * (band + .62 * this.body + this.attackTexture * (noise-this.noise)) + this.scrape * band + drag * band;
       if (!this.contactModel) this.buzz *= this.buzzDecay;
       this.impact *= this.contactDecay;
       this.scrape *= this.scrapeDecay;
@@ -536,6 +570,7 @@ class Resonator {
         const excess = Math.abs(value) - .14;
         value = Math.sign(value) * (.14 + .09 * excess / (.09 + excess));
       }
+      if (this.contour) value=this.contour.process(value);
       if (this.age > this.fade) value *= Math.max(0, (this.end - this.age) / (this.end - this.fade));
       if (this.delay) {
         const delayed = this.delay[this.cursor];

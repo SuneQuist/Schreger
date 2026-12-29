@@ -4,7 +4,8 @@
   import type { OutputMonitor } from '../audio/monitor';
   import { patchId, type ArrangementSection, type Project, type SoundSettings, type Track } from '../core/project';
   import { formatNumber } from '../ui/numbers';
-  import { PPQ } from '../core/project';
+  import SoundKnob from './SoundKnob.svelte';
+  import { PPQ, DEFAULT_DRUM_CLARITY } from '../core/project';
   import { sectionSourceStart } from '../core/arrangement-render';
   import { attachTransportKeys } from '../ui/transport-keys';
   import ArticulationPanel from './ArticulationPanel.svelte';
@@ -16,7 +17,8 @@
   import type { StruckSettings } from '../core/struck';
   import MusicianPanel from './MusicianPanel.svelte';
   import SpacePanel from './SpacePanel.svelte';
-  import type { RecordingSpace } from '../core/space';
+  import DrumMic from './DrumMic.svelte';
+  import { usesSpace, type RecordingSpace } from '../core/space';
   import SustainedPanel from './SustainedPanel.svelte';
   import {isSustained, type Sustained} from '../core/sustained';
   import ReferencePanel from './ReferencePanel.svelte';
@@ -28,6 +30,8 @@
   import ProcessingPanel from './ProcessingPanel.svelte';
   import type { MeterReading } from '../core/processing';
   import MasterPanel from './MasterPanel.svelte';
+  import ExcitationPanel from './ExcitationPanel.svelte';
+  import ContourPanel from './ContourPanel.svelte';
   import VariationPanel from './VariationPanel.svelte';
   import type { MixEffects, Feel } from '../core/mix';
   import type { Patch, Variation } from '../core/project';
@@ -39,13 +43,15 @@
   import { advancedPages, panelNames, type Page, type Stage, type SearchResult } from '../ui/sound-search';
   import { revealSetting } from '../ui/reveal-setting';
 
-  let { score, selection, onSpace, onPerformance, name, presets, initialKey, onSustained, onImpact, onFamily, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
-    notice, onEnable, onAudition, onPlay, onStop, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized,
+  let { score, selection, onSpace, onPerformance, onDrumClarity, onDrumRoom, name, presets, initialKey, onSustained, onImpact, onFamily, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
+    notice, onEnable, onAudition, onPlay, onStop, showPause, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized,
     reference = $bindable() }: {
     reference?: ReferenceRecording;
     score:Project;
     selection:readonly string[];
     onPerformance:(next:Project)=>void;
+    onDrumClarity:(value:number)=>void;
+    onDrumRoom:(id:string,inRoom:boolean)=>void;
     onSpace:(space:RecordingSpace)=>void;
     presets: Patch[];
     initialKey?: number;
@@ -78,6 +84,7 @@
     settings: SoundSettings;
     engine?: AudioEngine;
     playing: boolean;
+    showPause: boolean;
     disabled: boolean;
     repetitionDisabled: boolean;
     canEnable: boolean;
@@ -93,6 +100,11 @@
 
   const fallbackTexture = `${import.meta.env.BASE_URL}textures/soundboard-wood.svg`;
   const textureUrl = `${import.meta.env.BASE_URL}textures/soundboard-wood.webp`;
+
+  let clarity = $derived(track.drumClarity ?? DEFAULT_DRUM_CLARITY);
+  $effect(() => {
+    if (track.instrument.isDrum) engine?.setDrumClarity(track.id, clarity);
+  });
 
   let dialog!: HTMLDialogElement;
   let closeButton!: HTMLButtonElement;
@@ -301,7 +313,7 @@
           <h2 id="soundboard-title">Soundboard</h2>
           <span title={name}>{name}</span>
         </div>
-        <SoundSearch {family} bind:this={search} onChoose={jumpToSetting} />
+        <SoundSearch {family} isDrum={track.instrument.isDrum} bind:this={search} onChoose={jumpToSetting} />
         <div class="board-history" role="group" aria-label="Soundboard edit history">
           <button disabled={disabled || !canUndo} title="Undo (Ctrl+Z)" onclick={onUndo}>Undo</button>
           <button disabled={disabled || !canRedo} title="Redo (Ctrl+Shift+Z)" onclick={onRedo}>Redo</button>
@@ -390,10 +402,23 @@
         <div class="board-panels">
           <div class="board-pane" class:inactive={panel !== 'sound'} inert={panel !== 'sound'}>
             <SoundPanel {settings} {automated} {disabled} {repetitionDisabled} {onPreview} {onChange} />
+            {#if track.instrument.isDrum}
+              <section class="hardware-module drum-clarity" aria-label="Drum attack">
+                <SoundKnob label="Drum clarity" help="Brings out the attack and tames distant reverb."
+                  value={clarity} defaultValue={DEFAULT_DRUM_CLARITY} min={0} max={100} unit="%" {disabled}
+                  onPreview={v=>engine?.setDrumClarity(track.id, v)} onChange={onDrumClarity} />
+                <div>
+                  <DrumMic {track} roomEnabled={usesSpace(score.space)} {disabled} {onDrumRoom}/>
+                  <p>Drum clarity shapes kicks and snares from the next hit. Set it to 0% to bypass that processing.</p>
+                </div>
+              </section>
+            {/if}
           </div>
           <div class="board-pane" class:inactive={panel !== 'shaping'} inert={panel !== 'shaping'}>
             <SoundPanel {settings} {automated} shaping {disabled} {repetitionDisabled} {onPreview} {onChange} />
             {#if panel === 'shaping'}
+              <ExcitationPanel project={score} {track} {selection} disabled={disabled || playing} onChange={onPerformance}/>
+              <ContourPanel project={score} {track} {selection} disabled={disabled || playing} onChange={onPerformance}/>
               <VariationPanel bind:auditionVelocity {track} {presets} disabled={repetitionDisabled} onChange={onVariation} />
             {/if}
           </div>
@@ -406,7 +431,7 @@
             </div>
           {:else if panel==='space'}
             <div class="board-pane">
-              <SpacePanel project={score} {trackId} {disabled} onChange={onSpace} onPreview={s=>engine?.setSpace(score,s)}/>
+              <SpacePanel project={score} {trackId} {disabled} {onDrumRoom} onChange={onSpace} onPreview={s=>engine?.setSpace(score,s)}/>
             </div>
           {:else if panel === 'model'}
             <div class="board-pane">
@@ -478,7 +503,7 @@
       <div class="board-transport">
         {#if engine}
           <button disabled={disabled || testing || playing || Boolean(monitorStatus)} onclick={() => onAudition(auditionVelocity, panel === 'articulation' ? technique : undefined, panel==='impact' && family==='drums' ? drumKey : undefined)}>Audition note</button>
-          <button class="primary board-play" class:transport-running={playing} disabled={disabled || testing} onclick={onPlay}>{playing ? 'Ⅱ Pause song' : '▶ Play song'}</button>
+          <button class="primary board-play" class:transport-running={playing} disabled={disabled || testing} onclick={onPlay}>{showPause ? 'Ⅱ Pause song' : '▶ Play song'}</button>
           <button disabled={disabled} onclick={onStop}>■ Stop</button>
         {:else}
           <button class="primary" disabled={!canEnable} onclick={onEnable}>Enable audio</button>
@@ -594,6 +619,13 @@
   .board-panels { display:grid; min-width:0; }
   .board-pane { grid-area:1/1; display:flex; flex-direction:column; gap:7px; min-width:0; }
   .board-pane.inactive { display:none; }
+  .drum-clarity {
+    display:grid; grid-template-columns:minmax(94px, 1fr) minmax(0, 2fr);
+    align-items:center; gap:14px; padding:12px; min-width:0;
+    background:#222; border:1px solid #333; box-shadow:inset 0 1px 0 #ffffff06;
+  }
+  .drum-clarity > div { max-width:44ch; min-width:0; }
+  .drum-clarity p { margin:10px 0 0; color:#dad5cb; font-size:12px; line-height:1.45; }
   .board-parameter-note { color:#bcbcbc; font-size:12px; }
   .board-header { position:relative; z-index:12; display: flex; align-items: center; gap: 16px; padding: 8px 4px 12px; }
   .search-hint { display:flex; align-items:center; gap:8px; padding-left:8px; border-left:2px solid #91c8d6; color:#c8ecf5; }

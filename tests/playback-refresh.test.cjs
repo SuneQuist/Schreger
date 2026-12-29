@@ -3,7 +3,21 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const build = process.env.STUDIO_TEST_BUILD || path.resolve('.test-build');
-const { PLAYHEAD_PAINT_INTERVAL_MS, shouldRefreshPlayhead } = require(path.join(build, 'ui/playback-refresh.js'));
+const { PLAYHEAD_PAINT_INTERVAL_MS, playheadTick, shouldRefreshPlayhead } = require(path.join(build, 'ui/playback-refresh.js'));
+const { createProject, PPQ, songTicks } = require(path.join(build, 'core/project.js'));
+const { TempoMap } = require(path.join(build, 'core/tempo.js'));
+
+test('playback lands exactly on the last tick during release without eating a late pause', () => {
+  const project = { ...createProject(), bars: 1, bpm: 135 };
+  const end = songTicks(project);
+  for (const tempoChanges of [[], [{ tick: PPQ, bpm: 119 }]]) {
+    const tempo = new TempoMap({ ...project, tempoChanges });
+    assert.equal(playheadTick(tempo, tempo.duration, end), end);
+    assert.equal(playheadTick(tempo, tempo.duration + 1, end), end);
+    const late = end - 0.1;
+    assert.ok(Math.abs(playheadTick(tempo, tempo.secondsAt(late), end) - late) < 1e-8);
+  }
+});
 
 test('playhead refresh uses 30 fps maximum while independent audio clock continues', () => {
   assert.equal(PLAYHEAD_PAINT_INTERVAL_MS, 1000 / 30);

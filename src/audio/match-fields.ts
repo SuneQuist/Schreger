@@ -1,3 +1,5 @@
+import { characterFields } from './match-character';
+import { contourKnobs, contourValue, setContour } from '../core/contour';
 import type { Note, Track } from '../core/project';
 import { colour } from './reference';
 import { physicalControls } from './match-physical';
@@ -47,13 +49,20 @@ export function matchFields(track:Track, depth:MatchDepth, scope:MatchScope, mod
       return field ? [{...field,label:knob.label}] : [];
     });
   }
+  const contours:MatchField[]=contourKnobs.filter(k=>k.group!=='Motion'||(depth==='deep'&&!track.instrument.isDrum)).map(k=>({
+    id:'contour.'+k.key,label:k.label,panel:'Shaping',stage:'vibration',unit:' '+k.unit,
+    value:contourValue(k,track.contour), min:k.min,max:k.max,step:k.step,note:true,
+    set:(t,value)=>({...t,contour:setContour(t.contour,k,value)})
+  }));
   return eligible.filter(f=>depth==='deep' || (sound ? f.stage==='shaping' : matchStages.indexOf(f.stage)<3))
-    .sort((a,b)=>matchStages.indexOf(a.stage)-matchStages.indexOf(b.stage));
+    .sort((a,b)=>matchStages.indexOf(a.stage)-matchStages.indexOf(b.stage)).concat(contours,depth==='deep'?characterFields(track,scope):[]);
 }
 
 export function adjustField(field:MatchField,value:number,fraction:number) {
   const {min,max,step}=field;
   const raw=field.log ? value*(max/min)**fraction : value+(max-min)*fraction;
   // Snap only trials. Preserve precise untouched values (e.g. Q 0.707).
-  return Math.min(max,Math.max(min,Number((Math.round(raw/step)*step).toFixed(6))));
+  const snapped = Math.min(max,Math.max(min,Number((Math.round(raw/step)*step).toFixed(6))));
+  // Keep the sampled layer in an existing hybrid. Model-only is a manual choice.
+  return field.id==='model.blend' && value<100 ? Math.min(99,snapped) : snapped;
 }

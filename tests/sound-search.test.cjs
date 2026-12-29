@@ -78,6 +78,10 @@ test('search accepts aliases and reordered words, ignoring punctuation and accen
   assert.ok(robin.some(item => item.label === 'Switching' && item.requires === 'Alternate preset'));
   assert.equal(find('midi cc74')[0]?.parameter, 'tone');
   assert.equal(find('fft')[0]?.analyzer, 'spectrum');
+  assert.equal(find('fundamental')[0]?.label, 'Harmonic reference');
+  assert.equal(find('H1 tuning')[0]?.panel,'shaping');
+  assert.equal(find('ring air')[0]?.panel,'shaping');
+  assert.equal(find('matching priorities')[0]?.panel,'reference');
 });
 
 test('hidden controls identify how to reveal the requested setting', () => {
@@ -91,5 +95,13 @@ test('hidden controls identify how to reveal the requested setting', () => {
     const [best] = searchSettings(indexes[family], query);
     assert.equal(best?.requires, parent, query);
     assert.ok(best.hint, query);
+  }
+});
+
+test('advanced excitation and fingerprint search targets work across families',()=>{
+  for (const index of Object.values(indexes)) {
+    assert.equal(searchSettings(index,'advanced excitation')[0]?.summary,'[data-excitation] > summary');
+    assert.equal(searchSettings(index,'contact stiffness')[0]?.panel,'shaping');
+    assert.equal(searchSettings(index,'fingerprint')[0]?.summary,'[data-fingerprint] > summary');
   }
 });

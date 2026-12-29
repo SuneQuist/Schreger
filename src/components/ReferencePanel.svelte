@@ -1,13 +1,17 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
   import { MEDIA, clamp, type Track, type Project } from '../core/project';
+  import { directKit } from '../core/space';
   import { noteName } from '../core/instruments';
   import { isFretted } from '../core/families';
   import { isSustained } from '../core/sustained';
   import { familyOf,isStruck } from '../core/modelling';
   import { matchReference, applyMatch, clearNoteAdjustments, type MatchResult, type MatchScope } from '../audio/match-reference';
+  import FingerprintPanel from './FingerprintPanel.svelte';
+  import type { Fingerprint } from '../core/fingerprint';
   import MatchLocks from './MatchLocks.svelte';
   import { matchFields, isLocked, type MatchDepth } from '../audio/match-fields';
+  import { defaultPriorities, objectiveKeys, type Objective, type Priorities } from '../audio/match-objectives';
   import StringInspection from './StringInspection.svelte';
   import SignalInspection from './SignalInspection.svelte';
   import { clipAudio, type SignalTrace } from '../audio/inspect-render';
@@ -59,6 +63,23 @@
   let matchScope=$state<MatchScope>('notes');
   let scope=$derived(mode==='notes'?matchScope:'instrument');
   let depth=$state<MatchDepth>('quick');
+  const objectives:Record<Objective,[string,string]>={
+    attack:['Attack texture','The first few milliseconds of contact.'],
+    fundamental:['Fundamental','The strength of the base pitch.'],
+    harmonics:['Harmonic strength','How loudly individual overtones ring.'],
+    decay:['Harmonic decay','How quickly the overtones fade.'],
+    noise:['Mechanical noise','Broad noise between the harmonic peaks.'],
+    brightness:['Sustained brightness','Energy at 2–4, 4–10 and 10–16 kHz after the attack.'],
+    waveform:['Waveform','The aligned signal shape, allowing either polarity.'],
+    envelope:['Loudness envelope','How the level rises and falls over time.']
+  };
+  let priorities=$state.raw<Priorities>({...defaultPriorities});
+  let customPriorities=$derived(objectiveKeys.some(k=>priorities[k]!==defaultPriorities[k]));
+  let noPriorities=$derived(depth==='deep'&&!objectiveKeys.some(k=>priorities[k]>0));
+  function setPriorities(next:Priorities) {
+    priorities=next;
+    matched=undefined;
+  }
   let fields=$derived(matchFields(original,depth,scope,route==='model'));
   let locked=$state.raw<string[]>([]);
   let lockKey=$derived('schreger.reference.locks.1.'+source.id+'.'+profile.id);
@@ -88,7 +109,8 @@
   let adjustedNotes=$derived.by(()=>{
     if (!selection.length) return 0;
     const ids=new Set(selection);
-    return source.notes.filter(n=>!n.protected && n.noteColour && ids.has(n.id)).length;
+    return source.notes.filter(n=>!n.protected && ids.has(n.id) &&
+      (n.noteColour || n.fingerprint || n.excitation || (n.contour && Object.keys(n.contour).length))).length;
   });
   let rows=$derived([ref,before,after].filter((x):x is Reading=>!!x));
   let advice=$derived(route!=='sample'&&ref&&before?suggestion(ref,before,original):undefined);
@@ -245,9 +267,56 @@
     return cut(generated,0,seconds);
   }
 
+  // The saved track can include a profile or per-note overrides. Measure
+  // the source before those corrections to avoid learning them twice.
+  async function renderFingerprint(fingerprint?:Fingerprint) {
+    if (!engine||!before||blocked||proposed) throw Error('Compare audio again before working on the fingerprint.');
+    if (!fingerprint && !source.fingerprint && !source.notes.some(n=>n.fingerprint)) return before.clip;
+    const job=begin(fingerprint?'Rendering fingerprint…':'Measuring the instrument without its fingerprint…');
+    try {
+      const excerptProject=auditionProject(score,source,excerpt());
+      const t=excerptProject.tracks[0];
+      const dry={...t,fingerprint,notes:t.notes.map(n=>n.fingerprint ? {...n,fingerprint:undefined}:n)};
+      return await renderClip(engine,{...excerptProject,tracks:[dry]},job,()=>{});
+    } finally {
+      if(request===job) stop();
+    }
+  }
+  async function previewFingerprint(fp:Fingerprint) {
+    const original=before;
+    const clip=await renderFingerprint(fp);
+    if(before!==original||!before||!engine||blocked) return;
+    await listen(2,analyse(clip));
+  }
+  function applyFingerprint(fp?:Fingerprint) {
+    if(blocked||proposed) return;
+    stop();
+    const t={...source};
+    if(fp) t.fingerprint=fp;
+    else delete t.fingerprint;
+    onPerformance({...score,tracks:score.tracks.map(other=>other.id===source.id?t:other)});
+  }
+  let selectedProfiles=$derived.by(()=>{
+    const ids=new Set(selection);
+    return source.notes.filter(n=>ids.has(n.id)&&n.fingerprint);
+  });
+  function removeLocalProfiles() {
+    if(blocked||proposed) return;
+    stop();
+    const selected=new Set(selectedProfiles.filter(n=>!n.protected).map(n=>n.id));
+    if(!selected.size) return;
+    const notes=source.notes.map(n=>{
+      if(!selected.has(n.id))return n;
+      const clean={...n};
+      delete clean.fingerprint;
+      return clean;
+    });
+    onPerformance({...score,tracks:score.tracks.map(t=>t.id===source.id?{...source,notes}:t)});
+  }
+
   async function findMatch(){
     const audio=engine;
-    if(!audio||!file||blocked||route==='sample'||!available||proposed)return;
+    if(!audio||!file||blocked||route==='sample'||!available||noPriorities||proposed)return;
     const job=begin('Measuring A and B…');
     try {
       const target=readRef();
@@ -258,6 +327,7 @@
       before=initial;info=details;
       const result=await matchReference({
         session,seconds:length,scope,depth,locked,original,modelOnly:route==='model',
+        priorities:depth==='deep'?priorities:undefined,
         reference:target.clip,before:initial.clip,signal:job.signal,
         onImprovement:result=>{interim=result;},
         render:(trial,index,limit,label)=>{
@@ -342,18 +412,18 @@
       active='inspection';
     }catch(e){report(e,job);}
   }
-  async function listen(index:number){
+  async function listen(index:number,preview?:Reading){
     if(!engine||blocked)return;
     const job=begin('Preparing…');
     try{
       readRef();
-      const row=rows[index];
+      const row=preview??rows[index];
       const ctx=engine.voiceContext;
       await ctx.resume();
       if(job.signal.aborted)return;
       const c=row.clip;
       const buffer=ctx.createBuffer(2,c.left.length,c.rate);
-      const volume=match?matchTarget(rows)/row.rms:Math.min(1,.95/row.peak);
+      const volume=match?matchTarget(preview?[...rows,preview]:rows)/row.rms:Math.min(1,.95/row.peak);
       for(let ch=0;ch<2;ch++){
         const out=buffer.getChannelData(ch),x=ch?c.right:c.left;
         for(let i=0;i<out.length;i++)out[i]=x[i]*volume*Math.min(1,i/(.002*c.rate),(out.length-i-1)/(.003*c.rate));
@@ -365,7 +435,7 @@
       play=node;
       node.start();
       progress='';
-      active=title[index];
+      active=preview?'Fingerprint preview':title[index];
     }catch(e){report(e,job);}
   }
 
@@ -390,6 +460,31 @@
     }).join(' ');
   }
 </script>
+
+{#snippet fitted(name:string,fp:Fingerprint)}
+  <p>{name} · {fmt(fp.blend)}% blend</p>
+  <small>{fp.modes.map(m=>fmt(m.hz)+' Hz ('+(m.db>0?'+':'')+fmt(m.db)+' dB)').join(' · ')}</small>
+{/snippet}
+
+{#snippet scores(initial:Priorities, adjusted:Priorities)}
+  <details data-match-scores>
+    <summary>Deep match scores · before and after</summary>
+    <small>Each score measures a difference from A on a scale of 0 to 100. Lower is closer. A higher priority gives that quality more influence.</small>
+    <table aria-label="Deep matching differences from the reference">
+      <thead><tr><th>Quality</th><th>Weight</th><th>Before</th><th>After</th></tr></thead>
+      <tbody>
+        {#each objectiveKeys as k}
+          <tr>
+            <th scope="row">{objectives[k][0]}</th>
+            <td>{priorities[k]}</td>
+            <td>{fmt(100*initial[k])}</td>
+            <td class={{closer:adjusted[k]<initial[k]-.0001,farther:adjusted[k]>initial[k]+.0001}}>{fmt(100*adjusted[k])}</td>
+          </tr>
+        {/each}
+      </tbody>
+    </table>
+  </details>
+{/snippet}
 
 {#snippet wave(values:number[],label:string,color:string)}
   <svg class="wave" role="img" aria-label={label} viewBox="0 0 600 100" preserveAspectRatio="none">
@@ -472,7 +567,9 @@
           </select>
         </label>
       {/if}
-      {#if score.space?.enabled}
+      {#if score.space?.enabled && directKit(source)}
+        <small>Direct kit bypasses Recording Space. Choose Room under Sound → Drum mic to include stage placement.</small>
+      {:else if score.space?.enabled}
         <label class="inline"><input type="checkbox" disabled={blocked} bind:checked={room} onchange={()=>invalidate()}/> Include Recording Space</label>
       {/if}
       {#if score.mixEffects}
@@ -490,9 +587,13 @@
       {/if}
     </div>
   </div>
+  <FingerprintPanel track={source} reference={ref?.clip} before={before?.clip} pitch={info?.key??key}
+    disabled={blocked||proposed} getBaseline={()=>renderFingerprint()} onPreview={previewFingerprint}
+    selected={selectedProfiles[0]?.fingerprint} removable={selectedProfiles.some(n=>!n.protected)}
+    onRemoveLocal={removeLocalProfiles} onChange={applyFingerprint}/>
   <div class="matching">
     <div class="row">
-      <button class="match-button" disabled={!file||!engine||blocked||proposed||route==='sample'||!available}
+      <button class="match-button" disabled={!file||!engine||blocked||proposed||route==='sample'||!available||noPriorities}
         onclick={findMatch}>Match reference</button>
       <label class="inline">Matching depth
         <select value={depth} disabled={blocked||proposed} onchange={e=>changeDepth(e.currentTarget.value as MatchDepth)}>
@@ -520,7 +621,7 @@
         {#if depth==='quick'}
           Quick tries the main tone controls. Align the first attack in A and B for the best result.
         {:else}
-          {depth==='deep'?'Deep also compares the aligned waveform and its level over time.':'Detailed explores more controls on the active sound source.'}
+          {depth==='deep'?'Deep compares the attack, overtones, noise, brightness and waveform over time.':'Detailed explores more controls on the active sound source.'}
           {#if scope==='notes'}
             Choose Notes + shared controls to include {depth==='deep'?'instrument effects and enabled EQ or dynamics':'shared knobs'}.
           {:else if depth==='deep'}
@@ -529,6 +630,31 @@
           Longer searches can take several minutes. You can preview the best result early.
         {/if}
       </small>
+      {#if depth==='deep'}
+        <small>Deep can refine excitation and fit up to ten resonance bands. Lock Fingerprint to keep its current settings.
+          {scope==='notes'?'Each selected note can carry a private fingerprint.':'The fingerprint is shared by the instrument. Existing note fingerprints take precedence.'}</small>
+        {#if !track.instrument.isDrum}
+          <small>On isolated notes, Deep can also adjust the phase and decay of audible harmonics. Lock Shaping to keep these settings fixed.</small>
+        {/if}
+        <details data-match-priorities>
+          <summary>Matching priorities · {noPriorities?'All off':customPriorities?'Custom':'Balanced'}</summary>
+          <div class="row">
+            <button disabled={blocked||proposed||!customPriorities} onclick={()=>setPriorities({...defaultPriorities})}>Reset priorities</button>
+            <small>Raise a weight to focus on that quality. Zero removes its weight. All start at 50.</small>
+          </div>
+          <div class="priority-grid">
+            {#each objectiveKeys as k}
+              <label>
+                <span>{objectives[k][0]}<b>{priorities[k]}</b></span>
+                <input type="range" min="0" max="100" step="1" value={priorities[k]} aria-label={objectives[k][0]+' priority'}
+                  disabled={blocked||proposed} oninput={e=>setPriorities({...priorities,[k]:+e.currentTarget.value})}/>
+                <small>{objectives[k][1]}</small>
+              </label>
+            {/each}
+          </div>
+        </details>
+        {#if noPriorities}<small>Raise at least one matching priority above zero to run Deep.</small>{/if}
+      {/if}
       <MatchLocks {fields} {scope} {locked} disabled={blocked||proposed} onchange={saveLocks}/>
       {#if !available}<small>Unlock a knob or panel to match.</small>{/if}
       {#if !canApply}<small>Preview only. Enable the physical model on the instrument to keep a match.</small>{/if}
@@ -563,7 +689,7 @@
       {#if proposed}
         <strong>C · Adjusted preview</strong>
         <small>Measured difference from A fell by {fmt(100*(1-matched.error/matched.initialError))}% across {matched.trials} {matched.trials===1?'trial':'trials'}.
-          {depth==='deep'?'Deep weighs tone, dynamics and waveform shape.':'This compares tone, attack and decay at matched levels.'} Listen before keeping it.</small>
+          {depth==='deep'?'Deep used your matching priorities.':'This compares tone, attack and decay at matched levels.'} Listen before keeping it.</small>
         {#if depth==='deep'}
           <div class="alignment">
             <span>Waveform correlation · {fmt(matched.waveBefore.correlation)} → {fmt(matched.waveAfter.correlation)}</span>
@@ -572,16 +698,30 @@
           </div>
           <small>Correlation closer to ±1 means a similar shape. Negative values mean opposite polarity. Lower envelope error is better.
             Alignment measures up to 8 ms of lag without moving notes.</small>
+          {#if matched.initialComponents && matched.components}
+            {@render scores(matched.initialComponents,matched.components)}
+          {/if}
         {/if}
         {#if scope==='notes'}
           <small>{matched.rows.length} of {selection.length} selected notes would change · {matched.groups} {matched.groups===1?'window':'windows'}.
             Adjustments follow the instrument knobs. Protected notes stay unchanged.</small>
         {:else}
-          {#if matched.patch.instrument}<small>Shared settings affect the whole instrument, including unselected notes.</small>
+          {#if matched.patch.instrument || matched.patch.prints?.shared}<small>Shared settings affect the whole instrument, including unselected notes.</small>
           {:else}<small>Only selected notes would change.</small>{/if}
         {/if}
         {#if ref.confidence>.65 && before.confidence>.65 && Math.abs(ref.hz/before.hz-1)>.055}
           <small>The detected pitches differ. Check the trim and selected notes. Matching never rewrites pitch.</small>
+        {/if}
+        {#if matched.patch.prints}
+          <details data-fit>
+            <summary>Proposed resonance bands</summary>
+            {#if matched.patch.prints.shared}
+              {@render fitted('Whole instrument',matched.patch.prints.shared)}
+            {/if}
+            {#each [...(matched.patch.prints.local??[])] as [id,fp]}
+              {@render fitted(noteName(source.notes.find(n=>n.id===id)?.key??fp.keys[0]),fp)}
+            {/each}
+          </details>
         {/if}
         <div class="changes">
           {#each matched.rows as row}
@@ -604,6 +744,9 @@
       {:else}
         <small>{matched.initialError<.005?'A and B already measure very close.':'No tested settings brought B closer to A. Try a tighter trim or a more isolated recording.'}
           Your instrument is unchanged.</small>
+        {#if depth==='deep' && matched.initialComponents && matched.components}
+          {@render scores(matched.initialComponents,matched.components)}
+        {/if}
       {/if}
     </div>
   {/if}
@@ -742,6 +885,17 @@
   .matching select{max-width:100%;min-width:0}
   .match-button{background:#324641;color:#b5eddf;border-color:#587d74}
   .match-button:enabled:hover{background:#405b53}
+  details[data-match-priorities]{background:#222727;border-color:#414a48;padding:0 10px 7px;line-height:1.4}
+  [data-match-priorities] summary{color:#bfdfd9;padding-top:7px}
+  .priority-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(204px,100%),1fr));gap:10px 18px}
+  .priority-grid label{align-content:start;border-top:1px solid #414a48;padding-top:7px;gap:2px}
+  .priority-grid span{display:flex;justify-content:space-between;align-items:baseline;gap:6px;overflow-wrap:anywhere}
+  .priority-grid b,.closer{color:#a6e3d6;font-weight:500}
+  .priority-grid small{color:#b4bfbe}
+  .farther{color:#ebbd7a}
+  [data-match-scores] th,[data-match-scores] td{padding:6px 2px}
+  [data-match-scores] summary{color:#d1cbfc}
+  @media (pointer:coarse){.priority-grid input[type=range]{min-height:36px}}
   .results{background:#2c2932;--ink:#d1cbfc;border-color:#bcb7fc}
   .changes{max-height:210px;overflow:auto;overscroll-behavior:contain}
   .change{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:5px 12px;border-top:1px solid #484550;padding:7px 4px;line-height:1.55}

@@ -3,8 +3,9 @@
   import type { Family } from '../core/families';
   import { searchSettings, settingIndex, type SearchResult } from '../ui/sound-search';
 
-  let { family, onChoose }: {
+  let { family, isDrum=false, onChoose }: {
     family: Family;
+    isDrum?: boolean;
     onChoose: (result: SearchResult) => void;
   } = $props();
 
@@ -15,7 +16,7 @@
   let query = $state('');
   let active = $state(0);
   let focused = $state(false);
-  let index = $derived(settingIndex(family));
+  let index = $derived(settingIndex(family,isDrum));
   let results = $derived(searchSettings(index, query));
   let expanded = $derived(focused && query.trim().length > 0);
 

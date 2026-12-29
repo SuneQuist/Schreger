@@ -1,3 +1,7 @@
+import { resolveExcitation, type Excitation, type Fingerprint } from '../core/fingerprint';
+import type { Note, Track } from '../core/project';
+import { resolvedContour, type Contour } from '../core/contour';
+import { straight } from '../core/mix';
 import type { Feel } from '../core/mix';
 
 // Stable per-note/per-voice random number, unaffected by unrelated edits.
@@ -16,7 +20,7 @@ export function random01(seed: number, id: string, voice: number): number {
   return (hash >>> 0) / 4294967296;
 }
 
-export interface Touch extends Feel { seed: number; vibrato?: number; noteTone?: number }
+export interface Touch extends Feel { seed: number; vibrato?: number; noteTone?: number; contour?: Contour; excitation?: Excitation; fingerprint?: Fingerprint }
 
 // Fixed, independent streams. Editing a range does not re-roll the others.
 // A shared effort component relates loudness, brightness and attack speed.
@@ -37,4 +41,17 @@ export function blendAttenuation(velocity: number, threshold: number, width: num
   const t = Math.max(0, Math.min(1, .5 + (velocity - threshold + .5) / (2 * width)));
   const weight = alternate ? t : 1 - t;
   return weight === 0 ? Infinity : -100 * Math.log10(weight);
+}
+
+export function withContour(touch:Touch|undefined, settings?:Contour, delta?:Contour):Touch {
+  return {...(touch??{...straight,seed:0}),contour:resolvedContour(settings,delta)};
+}
+
+export function voiceTouch(touch:Touch|undefined,track:Track,note?:Note):Touch {
+  const shaped=withContour(touch,track.contour,note?.contour);
+  const excitation=resolveExcitation(track.excitation,note?.excitation);
+  if (excitation) shaped.excitation=excitation;
+  const fp=note?.fingerprint??track.fingerprint;
+  if (fp?.blend && fp.modes.length) shaped.fingerprint=fp;
+  return shaped;
 }

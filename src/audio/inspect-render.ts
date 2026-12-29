@@ -1,7 +1,7 @@
 import type { Project } from '../core/project';
 import { hasProcessing } from '../core/processing';
 import { hasStudioFX, type MixEffects } from '../core/mix';
-import { usesSpace } from '../core/space';
+import { directKit, usesSpace } from '../core/space';
 import { activeStroke } from './articulation';
 import { attackVelocity, type PlaybackPlan } from './plan';
 import type { MasterEffects } from './master-effects';
@@ -83,7 +83,7 @@ export class RenderInspection {
       effects('Instrument',insert,track.mixEffects);
       tap(insert.output,'Instrument output','After all active inserts, before placement in the room.');
     }
-    const room=usesSpace(project.space);
+    const room=usesSpace(project.space) && project.tracks.some(t=>!directKit(t));
     tap(master.input,room?'Recording Space':'Master input',room?'Room output and shared returns, before mastering.':'Full stereo sum before master processing.');
     effects('Master',master.inspectionNodes,project.mixEffects);
     const observer=new AudioWorkletNode(ctx,'schreger-inspection',{

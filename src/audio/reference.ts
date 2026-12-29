@@ -3,7 +3,7 @@ import { defaultVibration } from '../core/physical';
 import { ARTICULATIONS, DEFAULT_ARTICULATION } from '../core/articulation';
 import { activeStroke, replacesSample } from './articulation';
 import { attackVelocity, buildPlan } from './plan';
-import { usesSpace } from '../core/space';
+import { directKit, usesSpace } from '../core/space';
 import { hasStudioFX, type MixEffects } from '../core/mix';
 import { sliceAutomation,hasAutomation } from '../core/automation';
 import { notesForWindow } from '../core/arrangement-render';
@@ -196,6 +196,7 @@ function processingNames(fx?:MixEffects) {
   if(!fx)return [];
   const s=fx.processing;
   return [fx.model!=='clean'&&fx.blend&&fx.model,fx.body&&'body',fx.noise&&'mechanics',
+    fx.transformer&&'transformer',fx.grain&&'tape texture',fx.drift&&'level drift',
     fx.cabinet&&'cabinet',fx.harmonics&&'harmonic saturation',fx.room&&'reflections',
     hasStudioFX(fx)&&(fx.wow||fx.flutter||fx.mic||fx.crosstalk||fx.hiss)&&'recording colour',
     s?.eq.enabled&&'EQ',s?.compressor.enabled&&'compressor',s?.limiter?.enabled&&'limiter'].filter(Boolean);
@@ -214,7 +215,10 @@ export function auditionInfo(session:Project){
   const physical=string?.settings.physical;
   const gesture=s?.expression?.attack || ARTICULATIONS.find(a=>a.id===(s?.strike??s?.kind))?.label;
   const stages=processingNames(session.tracks[0].mixEffects);
-  if(usesSpace(session.space)) stages.push('Recording Space');
+  if(event.touch?.fingerprint) stages.unshift('fingerprint');
+  if(event.touch?.contour) stages.unshift('harmonic shaping');
+  if(event.touch?.excitation) stages.unshift('excitation');
+  if(usesSpace(session.space) && !directKit(session.tracks[0])) stages.push('Recording Space');
   stages.push(...processingNames(session.mixEffects).map(name=>'master '+name),'output safety');
   return {key:event.key,velocity:attackVelocity(event),blend,
     technique:!model?'SoundFont':[gesture??'Normal',s.mute,s.transition].filter(Boolean).join(' · '),
@@ -245,7 +249,7 @@ export function auditionProject(score:Project,track:Track,q:Excerpt):Project {
   // A written gesture can otherwise opt the key back into simulation.
   if(q.path==='sample') part.notes=part.notes.map(n=>({...n,actions:undefined,articulation:undefined}));
   if(!part.notes.some(n=>n.velocity)) throw Error('No audible notes in this source window.');
-  const space=q.room&&score.space ? {...score.space,ambience:undefined}:undefined;
+  const space=q.room&&score.space&&!directKit(part) ? {...score.space,ambience:undefined}:undefined;
   return {...score,bpm,tempoChanges,bars:Math.ceil(length/PPQ),timeSignature:[1,4],meterChanges:undefined,
     tracks:[part],patterns:undefined,audioTracks:undefined,space,ensemble:undefined,mixEffects:q.master?score.mixEffects:undefined,masterVolume:q.master?score.masterVolume:65};
 }

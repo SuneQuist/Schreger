@@ -1,4 +1,6 @@
+import { flushWorklet } from './processing-stage';
 import { MasterEffects } from './master-effects';
+import { drumClarity } from './drum-clarity';
 import type { AttackShape } from './voice-touch';
 import { resolveNoteColour } from './articulation';
 import { hasEffects, type MixEffects } from '../core/mix';
@@ -16,6 +18,7 @@ interface Insert {
 
 export class InstrumentRoutes {
   private owners = new Map<number, string>();
+  private kits = new Map<number,{value:number;direct:number}>();
   private inserts = new Map<string, Insert>();
 
   private comparing = new Set<string>();
@@ -55,17 +58,32 @@ export class InstrumentRoutes {
     this.node.port.postMessage({ type: 'attackShape', id: channel * 128 + key, shape, time });
   }
 
+  kit(channel:number, value?:number, direct=1) {
+    const previous=this.kits.get(channel);
+    if (value===undefined) {
+      if (!this.kits.delete(channel)) return;
+    } else {
+      if (previous?.value===value && previous.direct===direct) return;
+      this.kits.set(channel,{value,direct});
+    }
+    this.node.port.postMessage({type:'drumClarity',channel,settings:value ? drumClarity(value,direct) : undefined});
+  }
+
+  setDrumClarity(trackId:string,value:number) {
+    for (const [channel,kit] of this.kits)
+      if (this.owners.get(channel)===trackId) this.kit(channel,value,kit.direct);
+  }
+
+  setDrumDistance(channel:number,direct:number) {
+    const kit=this.kits.get(channel);
+    if (kit) this.kit(channel,kit.value,direct);
+  }
+
   // Only for the offline renderer, which has no real-time lookahead.
-  flush() {
-    return new Promise<void>((resolve, reject) => {
-      const { port1, port2 } = new MessageChannel();
-      const timeout = setTimeout(() => {
-        port1.close();
-        reject(Error('Offline audio processor did not respond. Try real-time WAV export.'));
-      }, 10000);
-      port1.onmessage = () => { clearTimeout(timeout); port1.close(); resolve(); };
-      this.node.port.postMessage({ type: 'flush', port: port2 }, [port2]);
-    });
+  flush(firstBatch=false) {
+    const ready:Promise<unknown>[]=[flushWorklet(this.node)];
+    if (firstBatch) for(const {effects} of this.inserts.values()) ready.push(effects.flush());
+    return Promise.all(ready);
   }
 
   boundary(time: number) {
@@ -109,6 +127,7 @@ export class InstrumentRoutes {
     const id = this.owners.get(channel);
     if (id === undefined) return;
     this.owners.delete(channel);
+    this.kit(channel);
     const insert = this.inserts.get(id);
     if (!insert) return;
     this.route(channel, 0);

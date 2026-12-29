@@ -1,3 +1,5 @@
+import { readExcitation, readFingerprint, type Fingerprint, type Excitation } from './fingerprint';
+import { readContour, type Contour } from './contour';
 import { readSpace, type RecordingSpace } from './space';
 import { readEnsemble, readMusician, type Ensemble, type Musician } from './musicians';
 import { readModelling, type Modelling } from './modelling';
@@ -37,6 +39,9 @@ export interface Fingering {
 }
 
 export interface Note {
+  contour?: Contour;
+  excitation?: Partial<Excitation>;
+  fingerprint?: Fingerprint;
   protected?: boolean;
   id: string;
   key: number;
@@ -101,7 +106,15 @@ export interface Variation {
   alternate: Pick<Patch, 'name' | 'program' | 'bankMSB' | 'bankLSB'>;
 }
 
+export const DEFAULT_DRUM_CLARITY = 65;
+
 export interface Track {
+  drumClarity?: number;
+  /** Opt the whole kit into the saved Recording Space placement. */
+  drumInRoom?: boolean;
+  contour?: Contour;
+  excitation?: Partial<Excitation>;
+  fingerprint?: Fingerprint;
   musician?: Musician;
   modelling?: Modelling;
   articulation?: ArticulationSettings;
@@ -663,6 +676,9 @@ export function parseProject(text: string): Project {
     }
 
     if (noteData.actions !== undefined) note.actions = readActions(noteData.actions);
+    if (noteData.excitation !== undefined) note.excitation=readExcitation(noteData.excitation,true);
+    if (noteData.fingerprint !== undefined) note.fingerprint=readFingerprint(noteData.fingerprint);
+    if (noteData.contour !== undefined) note.contour = readContour(noteData.contour,true);
     if (noteData.noteColour !== undefined) note.noteColour = readNoteColour(noteData.noteColour);
     if (noteData.fingering !== undefined)
       note.fingering = { string: readNumber(readObject(noteData.fingering).string, 0, 11, true) };
@@ -748,9 +764,14 @@ export function parseProject(text: string): Project {
       if (raw.physical !== undefined) settings.physical = readPhysical(raw.physical);
       return settings;
     }
+    if (trackData.drumInRoom !== undefined) track.drumInRoom = readBoolean(trackData.drumInRoom);
+    if (trackData.drumClarity !== undefined) track.drumClarity = readNumber(trackData.drumClarity, 0, 100);
     if (trackData.musician !== undefined) track.musician = readMusician(trackData.musician);
     if (trackData.articulation !== undefined) track.articulation = readStringProfile(trackData.articulation);
     if (trackData.modelling !== undefined) track.modelling = readModelling(trackData.modelling, readStringProfile);
+    if (trackData.excitation !== undefined) track.excitation=readExcitation(trackData.excitation);
+    if (trackData.fingerprint !== undefined) track.fingerprint=readFingerprint(trackData.fingerprint);
+    if (trackData.contour !== undefined) track.contour = readContour(trackData.contour);
     if (trackData.feel !== undefined) {
       const rawFeel = readObject(trackData.feel);
       const feel = {} as Feel;

@@ -14,10 +14,10 @@ function channel() {
 function hit(family, values = {}, seed = 127) {
   return { stringId:'track/voice', seed, duration:.42, struck:{ ...defaultStruck(family), blend:100, ...values } };
 }
-function signal(stroke, key, velocity = 100, frames = 12000, block = 128, events = [], ch = channel()) {
+function signal(stroke, key, velocity = 100, frames = 12000, block = 128, events = [], ch = channel(), clarity) {
   const out = [[new Float32Array(frames),new Float32Array(frames)]];
   const model = new StruckModel(rate);
-  model.press(0,key,velocity,stroke);
+  model.press(0,key,velocity,stroke,undefined,clarity);
   let frame = 0;
   for (const [at,event] of [...events,[frames]]) {
     while (frame<at) {
@@ -143,4 +143,21 @@ test('polyphonic strikes route by channel, bound resonator counts and decay clea
   m.lift(1,45);
   for(let i=0;i<120 && m.size;i++) m.render(channels,1,slots,out,0,512);
   assert.equal(m.size,0);
+});
+
+test('model clarity preserves non-kit voices and cymbals and gives the drum contact more definition',()=>{
+  const render=(key,amount,family='drums',block=128)=>{
+    const ch=channel();
+    ch.midiControllers[74]=8192;
+    return signal(hit(family),key,100,4096,block,[],ch,amount);
+  };
+  const attackEnergy=data=>data.subarray(1,240).reduce((sum,v,i)=>sum+(v-data[i])**2,0);
+  for(const key of [35,36,38,40]) {
+    const original=render(key),clear=render(key,.65);
+    assert.deepEqual(original,render(key,0));
+    assert.deepEqual(clear,render(key,.65,'drums',47));
+    assert.ok(attackEnergy(clear)>attackEnergy(original));
+    assert.deepEqual(render(key,1,'piano'),render(key,0,'piano'));
+  }
+  for(const key of [37,39,41,42,49]) assert.deepEqual(render(key,1),render(key,0));
 });

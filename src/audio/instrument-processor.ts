@@ -1,3 +1,5 @@
+import { installSampleContours } from './sample-contour';
+import { drumHit, type DrumClarity } from './drum-clarity';
 import { SynthTrace, finishProbe, pair, type ProbeRequest, type DynamicsProbe, type Pair } from './probe';
 import './space-dsp';
 import './voice-input';
@@ -18,9 +20,10 @@ declare const sampleRate: number;
 declare class AudioWorkletProcessor { readonly port: MessagePort }
 declare function registerProcessor(name: string, processor: typeof ProbeBus | typeof StudioProcessor | typeof StudioBus | typeof ProcessingBus): void;
 type Route = ProbeRequest | { type: 'instrumentOutput'; channel: number; slot: number }
+  | { type:'drumClarity'; channel:number; settings?:DrumClarity }
   | { type: 'mechanics'; slot: number; settings?: MixEffects }
   | { type: 'attackShape'; id: number; shape: AttackShape; time?: number }
-  | { type: 'flush'; port: MessagePort }
+  | FlushRequest
   | { type: 'stringBoundary'; time: number };
 
 class StudioCore extends BasicSynthesizerCore {
@@ -36,16 +39,24 @@ class StudioCore extends BasicSynthesizerCore {
   private continuous?: SustainedModel;
   private boundaries: number[] = [];
   private pending = new Map<number, AttackShape[]>();
+  private drums = new Map<number,DrumClarity>();
 
-  // Only the call to getVoices is version-specific. Apply offsets to a
+  // The getVoices and assignVoice adapters are version-specific. Apply offsets to a
   // private copy at note-on, before SpessaSynth initializes envelopes.
   private installTouch() {
     const synth = this.synthesizer as typeof this.synthesizer & Partial<VoiceSource>;
     const get = synth.getVoices?.bind(synth);
     let shape: AttackShape | undefined;
+    let drums:DrumClarity|undefined;
+    let activeKey=0, activeVelocity=0;
+    installSampleContours(synth,sampleRate,()=>{
+      const t=shape?.touch;
+      return drums || t?.contour || t?.excitation || t?.fingerprint
+        ? {key:activeKey,velocity:activeVelocity,settings:t?.contour,excitation:t?.excitation,fingerprint:t?.fingerprint,drums} : undefined;
+    });
     if (get) synth.getVoices = (channel, key, velocity) => {
       const voices = get(channel, key, velocity);
-      return shape ? shapeVoices(voices, shape, synth.midiChannels[channel].midiControllers[74] >> 7) : voices;
+      return shape ? shapeVoices(voices, shape, synth.midiChannels[channel].midiControllers[74] >> 7,drums?.amount) : voices;
     };
     const on = synth.noteOn.bind(synth);
     const off = synth.noteOff.bind(synth);
@@ -63,6 +74,8 @@ class StudioCore extends BasicSynthesizerCore {
     synth.noteOn = (channel, key, velocity) => {
       const id = channel * 128 + key;
       const queue = this.pending.get(id);
+      activeKey=key; activeVelocity=velocity;
+      drums=drumHit(key) ? this.drums.get(channel) : undefined;
       shape = queue?.shift();
       if (queue && !queue.length) this.pending.delete(id);
       const slot = this.slots.get(channel);
@@ -74,7 +87,7 @@ class StudioCore extends BasicSynthesizerCore {
               (this.continuous ??= new SustainedModel(sampleRate)).press(channel,key,velocity,stroke,shape?.touch);
           } else if (stroke.struck) {
             if (activeStroke(stroke) && !stroke.sampleOnly)
-              (this.struck ??= new StruckModel(sampleRate)).press(channel,key,velocity,stroke,shape?.touch);
+              (this.struck ??= new StruckModel(sampleRate)).press(channel,key,velocity,stroke,shape?.touch,drums?.amount);
           } else this.strings.press(channel, key, velocity, stroke, shape?.touch, this.trace?.data);
         }
         if (activeStroke(stroke)) {
@@ -83,7 +96,7 @@ class StudioCore extends BasicSynthesizerCore {
         } else if (slot && !shape?.companion) this.mechanics.get(slot)?.press(id, velocity, shape?.touch?.seed ?? 0);
         if(this.trace) this.trace.data.sampleAttacks++;
         on(channel, key, velocity);
-      } finally { shape = undefined; }
+      } finally { shape = undefined; drums=undefined; }
     };
     synth.noteOff = (channel, key) => {
       const slot = this.slots.get(channel);
@@ -122,6 +135,9 @@ class StudioCore extends BasicSynthesizerCore {
           const queue = this.pending.get(data.id);
           if (queue) queue.push(data.shape);
           else this.pending.set(data.id, [data.shape]);
+        } else if (data.type === 'drumClarity') {
+          if (data.settings?.amount) this.drums.set(data.channel,data.settings);
+          else this.drums.delete(data.channel);
         } else if (data.type === 'mechanics') {
           const noise = this.mechanics.get(data.slot);
           if (!data.settings) this.mechanics.delete(data.slot);
@@ -220,7 +236,12 @@ class StudioBus extends AudioWorkletProcessor {
   private silence = new Float32Array(128);
   constructor() {
     super();
-    this.port.onmessage = ({ data }: MessageEvent<StudioMessage>) => {
+    this.port.onmessage = ({ data }: MessageEvent<StudioMessage | FlushRequest>) => {
+      if ('type' in data) {
+        data.port.postMessage(true);
+        data.port.close();
+        return;
+      }
       if (data.close) this.closed = true;
       else this.dsp.update(data);
     };
@@ -237,7 +258,7 @@ class StudioBus extends AudioWorkletProcessor {
 registerProcessor('schreger-studio-bus', StudioBus);
 
 import { StereoProcessor } from './processing';
-import type { ProcessingMessage } from './processing-stage';
+import type { ProcessingMessage, FlushRequest } from './processing-stage';
 
 class ProcessingBus extends AudioWorkletProcessor {
   private probe?:{request:ProbeRequest;data:DynamicsProbe};
@@ -248,8 +269,9 @@ class ProcessingBus extends AudioWorkletProcessor {
   private silence = new Float32Array(128);
   constructor() {
     super();
-    this.port.onmessage = ({ data }: MessageEvent<ProcessingMessage | ProbeRequest>) => {
+    this.port.onmessage = ({ data }: MessageEvent<ProcessingMessage | ProbeRequest | FlushRequest>) => {
       switch (data.type) {
+        case 'flush': data.port.postMessage(true); data.port.close(); break;
         case 'inspect': this.probe={request:data,data:{eq:pair(data.end),compressor:pair(data.end)}}; break;
         case 'close': this.closed = true; break;
         case 'settings': this.processor.set(data.value); break;

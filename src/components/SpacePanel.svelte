@@ -3,15 +3,17 @@
   import { formatNumber } from '../ui/numbers';
   import { soundHelp } from '../ui/sound-help';
   import { backgrounds } from '../audio/ambience';
+  import DrumMic from './DrumMic.svelte';
   import type { Project } from '../core/project';
   import {
-    SPACE_PRESETS, SURFACES, GEOMETRIES, PERSPECTIVES, spacePreset, placementFor, withPerspective,
+    directKit, SPACE_PRESETS, SURFACES, GEOMETRIES, PERSPECTIVES, spacePreset, placementFor, withPerspective,
     sourceDistance, acoustics, usesSpace, type Placement, type Receiver, type RecordingSpace,
     type Geometry, type Perspective, type SpacePreset, type Surface
   } from '../core/space';
 
-  let { project, trackId, disabled, onChange, onPreview }:{
+  let { project, trackId, disabled, onDrumRoom, onChange, onPreview }:{
     project:Project; trackId:string; disabled:boolean;
+    onDrumRoom:(id:string,inRoom:boolean)=>void;
     onChange:(s:RecordingSpace)=>void; onPreview:(s?:RecordingSpace)=>void;
   }=$props();
 
@@ -34,6 +36,8 @@
   const position=(i:number):Placement|Receiver=>i===-1?s.listener:i===-2?s.mic:
     placementFor(s,sources[i].id,i,sources.length);
   const name=(i:number)=>i===-1?'Listener / main mic':i===-2?'Room mic B':sources[i].name;
+  let kit=$derived(index>=0 && project.tracks[index]?.instrument.isDrum ? project.tracks[index] : undefined);
+  let direct=$derived(kit && directKit(kit));
   let point=$derived(position(index));
   let focused=$derived(index<0 ? 0 : index);
   let source=$derived(position(focused) as Placement);
@@ -133,18 +137,20 @@
     </label>
   </div>
 
-  <p>Environment sets the room for the whole mix. Perspective changes where you hear it from. Move points during playback to hear them live.</p>
+  <p>Move a source or microphone to change its sound during playback. Kits set to Direct keep their saved positions for Room mode.</p>
   <div class="stage">
     <div class="diagram">
       <div class="legend"><span>{formatNumber(s.width)} × {formatNumber(s.length)} m</span><strong>STAGE</strong><span>{usesSpace(s)?'LIVE ROOM':'BYPASS'}</span></div>
       <div class={["surface",{bypass:!usesSpace(s)}]}>
         <div class="floor" bind:this={floor} style:--gx={100/Math.min(32,Math.ceil(s.width))+'%'} style:--gy={100/Math.min(28,Math.ceil(s.length))+'%'}>
+          {#if !direct}
           <svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
             <line x1={source.x} y1={source.y} x2={s.listener.x} y2={s.listener.y} stroke="#8fd3c4" />
             {#if s.micBlend}
               <line x1={source.x} y1={source.y} x2={s.mic.x} y2={s.mic.y} stroke="#dda396" />
             {/if}
           </svg>
+          {/if}
           {#each [...sources.map((_,i)=>i),-1,-2] as i (i)}
             <button type="button" class={['pin',{receiver:i===-1,second:i===-2,
               chosen:i===index,quiet:(i===-2 && !s.micBlend) || sources[i]?.muted}]}
@@ -158,7 +164,7 @@
           {/each}
         </div>
       </div>
-      <div class="legend"><span>{distance.toFixed(2)} m · {(distance/343*1000).toFixed(1)} ms</span>
+      <div class="legend"><span>{#if direct}Direct kit · stage bypassed{:else}{distance.toFixed(2)} m · {(distance/343*1000).toFixed(1)} ms{/if}</span>
         <span title="Estimated mid-frequency decay time">RT60 ≈ {info.rt60.toFixed(2)} s</span></div>
     </div>
 
@@ -169,6 +175,9 @@
           <option value={-1}>A · Listener / main mic</option><option value={-2}>B · Room mic</option>
         </select>
       </label>
+      {#if kit}
+        <DrumMic track={kit} roomEnabled={usesSpace(s)} {disabled} {onDrumRoom}/>
+      {/if}
       <div class="duo">
         {@render slider('Left to right',point.x,x=>move({x}),0,100,.1)}
         {@render slider('Front to back',point.y,y=>move({y}),0,100,.1)}

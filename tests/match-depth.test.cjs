@@ -37,7 +37,11 @@ test('modes expose the active signal path, preserve user automation and bound lo
   const detailed=ids('detailed','notes');
   assert.ok(detailed.includes('material.density') && detailed.includes('articulation.strength'));
   assert.ok(!detailed.includes('effects.drive'));
-  assert.deepEqual(ids('deep','notes'),detailed);
+  const deep=ids('deep','notes');
+  const motion=/^contour\.(phase|settle|tail)\d+$/;
+  assert.equal(deep.filter(k=>motion.test(k)).length,24);
+  assert.deepEqual(deep.filter(k=>!/^(excitation|fingerprint)\./.test(k)&&!motion.test(k)),detailed);
+  assert.ok(deep.includes('excitation.blend') && deep.includes('fingerprint.blend'));
   assert.ok(!ids('deep','instrument',true).includes('model.blend'));
   assert.ok(!ids('deep','instrument',true).includes('sound.attack'));
   const all=matchFields(t,'deep','combined');

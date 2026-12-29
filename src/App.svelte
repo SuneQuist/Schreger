@@ -122,7 +122,7 @@
   import { attachFileDrop } from './ui/file-drop';
   import { WorkspaceViews } from './ui/workspace-views';
   import { attachTransportKeys } from './ui/transport-keys';
-  import { shouldRefreshPlayhead } from './ui/playback-refresh';
+  import { playheadTick, shouldRefreshPlayhead } from './ui/playback-refresh';
   import { COMPACT_WORKSPACE_QUERY, TABLET_SIDEBAR_QUERY } from './ui/adaptive-layout';
   import { selectScoreFile } from './import/score-file';
   import type { ScorePlacement } from './core/import/placement';
@@ -416,6 +416,7 @@
   let busy = $derived(playing || transportLocked);
 
   let elapsed = $derived(tempo.secondsAt(positionTick));
+  let showPause = $derived(playing && (loop || positionTick < totalTicks));
   let frame = 0;
   let lastFrameRefresh = -Infinity;
   let destroyed = false;
@@ -522,7 +523,9 @@
     clampNavigation();
     if (audioSelection && !project.audioTracks?.some(t => t.id === audioSelection?.trackId && t.clips.some(c => c.id === audioSelection?.clipId)))
       audioSelection = null;
-    setSelection([]);
+    // Keep the Soundboard focused on the same notes through undo and redo.
+    // selectedNotes also drops IDs removed by a structural history entry.
+    setSelection(soundboardOpen ? selectedNotes.map(note => note.id) : []);
   }
 
   function undo() {
@@ -1396,7 +1399,7 @@
 
     if (!document.hidden && shouldRefreshPlayhead(lastFrameRefresh, timestamp)) {
       lastFrameRefresh = timestamp;
-      const current = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
+      const current = playheadTick(tempo, engine.elapsed, totalTicks);
       if (current !== positionTick)
         positionTick = current;
       // Do not chase the source cursor thirty times per second. The editor
@@ -1414,6 +1417,21 @@
     cancelAnimationFrame(frame);
   }
 
+  function togglePlayback() {
+    if (transportLocked)
+      return;
+
+    if (playing) {
+      // Pause samples the live clock, even when the last frame is stale.
+      // Once only the release tail remains, the same press starts a new pass.
+      pause();
+      if (loop || positionTick < totalTicks)
+        return;
+    }
+
+    void playFromWorkspace();
+  }
+
   async function playFromWorkspace() {
     // Only the Track ruler asks for a particular source placement.
     if (trackTime && workspaceView === 'editor' && !soundboardOpen && sourceSeekPending &&
@@ -1427,8 +1445,8 @@
     if (!engine || !ready || busy)
       return;
 
-    if (positionTick >= totalTicks)
-      positionTick = 0;
+    if (!loop && positionTick >= totalTicks)
+      resetPosition();
 
     if (loop && (positionTick < loopStart || positionTick >= loopEnd))
       positionTick = loopStart;
@@ -1471,7 +1489,7 @@
     if (!playing || !engine)
       return;
 
-    positionTick = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
+    positionTick = playheadTick(tempo, engine.elapsed, totalTicks);
     captureSourceCursor();
 
     engine.stop();
@@ -1484,7 +1502,10 @@
 
     engine?.stop();
     finish();
+    resetPosition();
+  }
 
+  function resetPosition() {
     positionTick = 0;
     sourceCursorTick = 0;
     preferredSourceSectionId = null;
@@ -1497,7 +1518,7 @@
   function panic() {
     // Unlike Stop, this does not reposition the marker or change the score.
     if (playing && engine) {
-      positionTick = clamp(tempo.tickAt(engine.elapsed), 0, totalTicks);
+      positionTick = playheadTick(tempo, engine.elapsed, totalTicks);
       captureSourceCursor();
     }
 
@@ -1732,6 +1753,12 @@
     if (!tracks.some((track, i) => track !== project.tracks[i])) return;
     engine?.stopPreview();
     if (commit({ ...project, tracks })) engine?.syncTrackSound(selected);
+  }
+
+  function changeDrumRoom(id:string, drumInRoom:boolean) {
+    const track=project.tracks.find(t=>t.id===id);
+    if (!track?.instrument.isDrum || !!track.drumInRoom===drumInRoom) return;
+    if (commit(updateTrack(project,id,t=>({...t,drumInRoom})),true)) engine?.setSpace(project);
   }
 
   function changeSpace(space:RecordingSpace) {
@@ -2214,13 +2241,7 @@
   onMount(() => attachTransportKeys(window, {
     isBlocked: () => scoreImportOpen || commandReferenceOpen || harmonyOpen || theoryOpen || noteActionsOpen || mobileSettingsOpen || soundboardOpen || performanceOpen || aboutOpen ||
       Boolean(document.querySelector('dialog[open]')),
-    onToggle: () => {
-      if (playing) {
-        pause();
-      } else if (!transportLocked) {
-        void playFromWorkspace();
-      }
-    },
+    onToggle: togglePlayback,
     onReset: stop
   }));
 
@@ -2398,10 +2419,7 @@
     if (!ready)
       return;
 
-    if (playing)
-      pause();
-    else
-      await playFromWorkspace();
+    togglePlayback();
   }
 
   function rewind() {
@@ -2830,7 +2848,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.31">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.35">Schreger</div>
 
       <input
         class="project-name"
@@ -2895,9 +2913,9 @@
           {loading ? 'Initializing audio…' : 'Enable audio'}
         </button>
       {:else}
-        <button class="primary transport-play" class:transport-running={playing} disabled={transportLocked} onclick={() => playing ? pause() : void playFromWorkspace()} aria-label={playing ? 'Pause' : 'Play'}>
-          <span class="desktop-label">{playing ? 'Ⅱ Pause' : positionTick > 0 && positionTick < totalTicks ? '▶ Resume' : '▶ Play'}</span>
-          <span class="compact-label" aria-hidden="true">{playing ? 'Ⅱ' : '▶'}</span>
+        <button class="primary transport-play" class:transport-running={playing} disabled={transportLocked} onclick={togglePlayback} aria-label={showPause ? 'Pause' : 'Play'}>
+          <span class="desktop-label">{showPause ? 'Ⅱ Pause' : positionTick > 0 && positionTick < totalTicks ? '▶ Resume' : '▶ Play'}</span>
+          <span class="compact-label" aria-hidden="true">{showPause ? 'Ⅱ' : '▶'}</span>
         </button>
         <button disabled={exporting} onclick={stop} title="Stop and return to start (Ctrl+Space)" aria-label="Stop"><span class="desktop-label">■ Stop</span><span class="compact-label" aria-hidden="true">■</span></button>
       {/if}
@@ -2938,7 +2956,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.31">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.35">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -2979,9 +2997,9 @@
             <button class="mobile-icon mobile-rewind" disabled={transportLocked} aria-label="Return to beginning" title="Return to beginning" onclick={rewind}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M5 5h3v14H5zM19 5 9 12l10 7z" /></svg>
             </button>
-            <button class="mobile-icon primary" class:transport-running={playing} disabled={transportLocked || catalogLoading} aria-label={playing ? 'Pause' : ready ? 'Play' : 'Enable audio and play'} title={playing ? 'Pause' : 'Play'} onclick={() => void toggleMobilePlayback()}>
+            <button class="mobile-icon primary" class:transport-running={playing} disabled={transportLocked || catalogLoading} aria-label={showPause ? 'Pause' : ready ? 'Play' : 'Enable audio and play'} title={showPause ? 'Pause' : 'Play'} onclick={() => void toggleMobilePlayback()}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor">
-                {#if playing}<path d="M6 5h4v14H6zm8 0h4v14h-4z" />{:else}<path d="M8 4 20 12 8 20z" />{/if}
+                {#if showPause}<path d="M6 5h4v14H6zm8 0h4v14h-4z" />{:else}<path d="M8 4 20 12 8 20z" />{/if}
               </svg>
             </button>
             <button class="mobile-icon mobile-stop" disabled={exporting || loading} aria-label="Stop" title="Stop" onclick={stop}>
@@ -3537,11 +3555,12 @@
     onArticulation={changeArticulation} initialArticulation={selectedNotes[0]?.articulation} onPreset={changeRealism} onMaster={changeMaster} onEffects={changeEffects}
     onFeel={feel => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, feel })); }}
     onVariation={variation => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, variation })); }}
+    onDrumRoom={changeDrumRoom} onDrumClarity={v=>commit(updateTrack(project, selected.id, t=>({...t, drumClarity:v})), true)}
     onInstrumentEffects={changeInstrumentEffects} name={selected.name} trackId={selected.id} track={soundboardTrack} project={soundboardProject} marker={soundboardMarker} settings={soundboardTrack.sound}
     sections={soundSections} sectionId={soundSection?.id ?? null} onScope={changeSoundScope} onInherit={resetSectionSound}
     sectionCustomized={Boolean(soundSection?.sound || soundSection?.automation)}
     onAutomation={changeAutomation} onUndo={() => soundboardHistory('undo')} onRedo={() => soundboardHistory('redo')} canUndo={past.length > 0} canRedo={future.length > 0}
-    engine={ready ? engine : undefined} {playing} disabled={transportLocked} repetitionDisabled={busy}
+    engine={ready ? engine : undefined} {playing} {showPause} disabled={transportLocked} repetitionDisabled={busy}
     canEnable={!transportLocked && !catalogLoading} notice={error || storageError}
     onEnable={() => void initialize()} onAudition={auditionSound}
     onPlay={() => void toggleMobilePlayback()} onStop={stop}

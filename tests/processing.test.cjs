@@ -181,3 +181,27 @@ test('Changing live settings and bypass settles without dropping audio or leavin
   const out = feed(p, 10000, constant);
   near(out.at(-1), .15, .0001);
 });
+
+test('first offline batch waits for every instrument effect port before rendering',async()=>{
+  const { InstrumentRoutes }=load('audio/instrument-routes');
+  const { MasterEffects }=load('audio/master-effects');
+  const waiting=[];
+  const node=()=>({port:{postMessage({type,port}){assert.equal(type,'flush');waiting.push(port);}}});
+  const routes=new InstrumentRoutes(node(),{});
+  const effects=Object.create(MasterEffects.prototype);
+  effects.studio=node();
+  effects.stage={inspectionNode:node()};
+  routes.inserts.set('bass',{effects});
+  let done=false;
+  const first=routes.flush(true).then(()=>done=true);
+  assert.equal(waiting.length,3);
+  const ack=()=>{const p=waiting.shift();p.postMessage(true);p.close();};
+  ack();ack();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(done,false);
+  ack();await first;
+  assert.equal(done,true);
+  const next=routes.flush();
+  assert.equal(waiting.length,1);
+  ack();await next;
+});

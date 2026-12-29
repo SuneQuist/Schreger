@@ -116,7 +116,9 @@ export function modelSettings(family: Family): Setting[] {
       add('strings', ['Pickup preset']);
       add('strings', [
         'Active electronics', 'Neck blend', 'Pickup height', 'Pickup angle', 'Sensing width',
-        'Magnetic pull', 'Electrical resonance', 'Cable capacitance', 'Pickup tone', 'Pickup volume'
+        'Magnetic pull', 'Electrical resonance', 'Cable capacitance', 'Pickup tone', 'Pickup volume',
+        'Bridge distance', 'Neck distance', 'Bridge aperture', 'Neck aperture',
+        'Bridge tone', 'Neck tone', 'Magnetic saturation'
       ], {
         group: 'Pickup circuit', requires: 'Pickup preset',
         hint: 'Choose a single-coil, humbucker or split-coil pickup to edit its circuit.'
@@ -125,7 +127,8 @@ export function modelSettings(family: Family): Setting[] {
 
     add('strings', ['Dynamic fret contact']);
     add('strings', [
-      'Fret material', 'Fret hardness', 'Restitution', 'Fret friction', 'Strike direction', 'Residual energy'
+      'Fret material', 'Fret hardness', 'Restitution', 'Fret friction', 'Strike direction', 'Residual energy',
+      'Rebound time', 'Fret chatter', 'Attack texture'
     ], {
       group: 'Fret contact', requires: 'Dynamic fret contact',
       hint: 'Enable Dynamic fret contact to edit this setting.'

@@ -1,3 +1,8 @@
+import { motionField, motionHints, sharedMotion, type MotionHints } from './harmonic-motion';
+import { readExcitation, type ExcitationKey, type Fingerprint } from '../core/fingerprint';
+import { captureTargets, printPatch, type Prints } from './match-character';
+import { describeObjectives, compareObjectives, defaultPriorities, objectiveKeys, type Priorities } from './match-objectives';
+import { readContour } from '../core/contour';
 import { clamp, type Note, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
 import { noteName } from '../core/instruments';
@@ -7,19 +12,22 @@ import { compareMatch, describeMatch, type MatchWindow } from './match-distance'
 import { matchFields, adjustField, isLocked, type MatchDepth, type MatchScope, type MatchField } from './match-fields';
 import { compareWave, type WaveComparison } from './match-wave';
 export type { MatchScope } from './match-fields';
-type Target = { note?: Note; start: number; window: number; base: Colour; initial: Colour };
+type Target = { print?: Fingerprint; note?: Note; start: number; window: number; base: Colour; initial: Colour };
 type Segment = MatchWindow & { notes: Note[] };
 type Change = { label: string; panel:string; unit?:string; from: number; to: number };
 export type MatchRow = { name: string; start?: number; changes: Change[] };
 export type MatchPatch = {
   profile: string;
   instrument?: Colour;
+  prints?: Prints;
   // Keys are original piano-roll IDs, never indexes into the trimmed excerpt.
   notes: Map<string, Colour>;
 };
 export type MatchResult = {
   patch: MatchPatch;
   rows: MatchRow[];
+  initialComponents?: Priorities;
+  components?: Priorities;
   initialError: number;
   waveBefore: WaveComparison;
   waveAfter: WaveComparison;
@@ -71,13 +79,17 @@ function targets(session: Project, fields: MatchField[], scope: MatchScope, segm
   for (const [window,segment] of segments.entries()) {
     if (!audible[window]) continue;
     for (const note of segment.notes) {
-      if (note.protected || (note.noteColour && note.noteColour.profile !== profile.id)) continue;
+      if (note.protected) continue;
+      const dormant=note.noteColour && note.noteColour.profile!==profile.id;
       const base:Colour={}, initial:Colour={};
       for (const f of local) {
+        if (dormant && !/^(contour|excitation|fingerprint)\./.test(f.id)) continue;
         base[f.id]=f.noteBase?.(note) ?? f.value;
-        initial[f.id]=clamp(base[f.id]+(note.noteColour?.offsets[f.id]??0),f.min,f.max);
+        const delta=f.id.startsWith('excitation.') ? note.excitation?.[f.id.slice(11) as ExcitationKey] :
+          f.id.startsWith('contour.') ? note.contour?.[f.id.slice(8)] : note.noteColour?.offsets[f.id];
+        initial[f.id]=clamp(base[f.id]+(delta??0),f.min,f.max);
       }
-      result.push({note,start:tempo.secondsAt(note.start),window,base,initial});
+      if (Object.keys(base).length) result.push({note,start:tempo.secondsAt(note.start),window,base,initial});
     }
   }
   if (!result.some(t=>t.note)) throw Error('No matching attacks. Check the trim, protected notes and existing adjustments for other models.');
@@ -89,10 +101,18 @@ function targets(session: Project, fields: MatchField[], scope: MatchScope, segm
 function patchFor(profile:string, items:Target[], values:Colour[]):MatchPatch {
   const patch:MatchPatch={profile,notes:new Map()};
   items.forEach(({note,initial,base},i)=>{
+    const fp=printPatch(items[i],values[i]);
+    if (fp) {
+      const prints=patch.prints??={};
+      if (note) (prints.local??=new Map()).set(note.id,fp);
+      else prints.shared=fp;
+    }
     const offsets = {...note?.noteColour?.offsets};
+    for (const [k,v] of Object.entries(note?.excitation??{})) offsets['excitation.'+k]=v;
+    for (const [k,v] of Object.entries(note?.contour??{})) offsets['contour.'+k]=v;
     let changed = false;
     for (const [id,value] of Object.entries(values[i])) {
-      if (value === initial[id]) continue;
+      if (value === initial[id] || id.startsWith('fingerprint.')) continue;
       if (!note) {
         (patch.instrument ??= {})[id]=value;
         continue;
@@ -114,13 +134,30 @@ export function applyMatch(track:Track, patch:MatchPatch):Track {
       if (Number.isFinite(value)) track=field.set(track,clamp(value,field.min,field.max));
     }
   }
-  if (!patch.notes.size) return track;
+  if (patch.prints?.shared) track={...track,fingerprint:patch.prints.shared};
+  if (!patch.notes.size && !patch.prints?.local?.size) return track;
   return {...track,notes:track.notes.map(n=>{
-    const offsets=patch.notes.get(n.id);
-    if (!offsets || n.protected) return n;
+    const edits=patch.notes.get(n.id);
+    if(n.protected) return n;
+    const fp=patch.prints?.local?.get(n.id);
+    if (!edits) return fp?{...n,fingerprint:fp}:n;
+    const offsets:Colour={}, contour:Colour={}, excitation:Colour={};
+    for (const [id,v] of Object.entries(edits)) {
+      if (id.startsWith('contour.')) contour[id.slice(8)]=v;
+      else if (id.startsWith('excitation.')) excitation[id.slice(11)]=v;
+      else offsets[id]=v;
+    }
     const next={...n};
-    if (Object.keys(offsets).length) next.noteColour={profile:patch.profile,offsets};
-    else delete next.noteColour;
+    if(fp) next.fingerprint=fp;
+    if(Object.keys(excitation).length) next.excitation=readExcitation(excitation,true);
+    else delete next.excitation;
+    if (Object.keys(contour).length) next.contour=readContour(contour,true);
+    else delete next.contour;
+    // A note copied from a different family retains its dormant model edits.
+    if (!n.noteColour || n.noteColour.profile===patch.profile) {
+      if (Object.keys(offsets).length) next.noteColour={profile:patch.profile,offsets};
+      else delete next.noteColour;
+    }
     return next;
   })};
 }
@@ -139,6 +176,7 @@ interface MatchOptions {
   original?: Track;
   seconds: number;
   scope: MatchScope;
+  priorities?: Partial<Priorities>;
   depth?: MatchDepth;
   modelOnly?: boolean;
   locked?: readonly string[];
@@ -183,33 +221,49 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
   const items=targets(session,fields,scope,segments,audible);
   const independent=scope!=='instrument' && segments.length>1;
   const deep=depth==='deep';
+  const objectives=deep ? describeObjectives(reference,segments) : undefined;
+  const priorities={...defaultPriorities,...options.priorities};
+  const weights=objectiveKeys.map(k=>Number.isFinite(priorities[k])?clamp(priorities[k],0,100):0);
+  if (deep && !weights.some(v=>Number.isFinite(v)&&v>0)) throw Error('Raise at least one matching priority.');
+  // At equal priorities retain the broad timbre score as a guard. As the
+  // listener isolates one objective this fades out, so a zero means zero.
+  const balance=.42*clamp(Math.min(...weights)/Math.max(1,...weights),0,1);
   const improves=(a:number,b:number)=>a < b - (depth==='quick'? Math.max(.0005,b*.005) : Math.max(.00008,b*.0008));
   function measure(clip:Clip,features:ReturnType<typeof describeMatch>) {
     const tone=compareMatch(target,features);
     const wave=deep ? compareWave(reference,clip) : undefined;
-    const error=wave ? deepError(tone.error,wave) : tone.error;
-    const perWindow=wave && independent ? tone.perWindow.map((v,i)=>
-      deepError(v,compareWave(portion(reference,segments[i]),portion(clip,segments[i])))) : tone.perWindow;
-    return {clip,error,perWindow,wave,tone:tone.error};
+    const perWave=wave && independent ? segments.map(s=>compareWave(portion(reference,s),portion(clip,s))) : undefined;
+    const measured=objectives && compareObjectives(objectives,describeObjectives(clip,segments),priorities,wave,perWave);
+    const weighted=(broad:number,focus:number)=>balance*broad+(1-balance)*focus;
+    const error=wave && measured ? weighted(deepError(tone.error,wave),measured.error) : tone.error;
+    const perWindow=perWave && measured ? tone.perWindow.map((v,i)=>
+      weighted(deepError(v,perWave[i]),measured.perWindow[i])) : tone.perWindow;
+    return {clip,error,perWindow,wave,tone:tone.error,components:measured?.components};
   }
   const baseline=measure(before,initial);
   const waveBefore=baseline.wave??compareWave(reference,before);
   let best={values:items.map(item=>item.initial),...baseline};
   let trials=0;
   const first=matchFields(source,'quick',scope,modelOnly).filter(f=>!isLocked(f,locked));
-  const others=fields.filter(f=>!first.some(q=>q.id===f.id));
+  const excitation=fields.filter(f=>f.panel==='Excitation');
+  const resonance=fields.filter(f=>f.panel==='Fingerprint');
+  const motion=fields.filter(f=>motionField.test(f.id));
+  const others=fields.filter(f=>!motionField.test(f.id)&&!excitation.includes(f)&&!resonance.includes(f)&&!first.some(q=>q.id===f.id));
   const steps=profile.fields.length===1 ? [.38,.16,.06,.02] : [.32,.12,.04];
   const refine=depth==='quick'?0:Math.min(fields.length,deep?10:6);
-  const limit=(steps.length*first.length+others.length+2*refine)*(independent?3:2);
+  const extra=excitation.length+resonance.length;
+  const limit=(steps.length*first.length+others.length+2*refine+motion.length+2*Math.min(6,motion.length)+
+    (extra ? extra+15+Math.min(8,extra)*2 : 0))*(independent?3:2);
   const same=(a:Colour[], b:Colour[], id:string)=>a.every((v,i)=>v[id]===b[i][id]);
   const result=():MatchResult=>({
     patch:patchFor(profile.id,items,best.values), rows:report(fields,items,best.values),
+    initialComponents:baseline.components,components:best.components,
     initialError:baseline.error, error:best.error, trials, groups:segments.length,
     initialTone:baseline.tone,tone:best.tone,waveBefore,waveAfter:best.wave??(best.clip===before?waveBefore:compareWave(reference,best.clip)),
     clip:best.clip
   });
   const gains=new Map<MatchField,number>();
-  async function probe(field:MatchField,step:number) {
+  async function probe(field:MatchField,step:number,activateBand=false,hints?:MotionHints[]) {
     signal.throwIfAborted();
     if (best.error < (deep ? .0005 : .005)) return;
     const {id}=field,current=best;
@@ -226,7 +280,14 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
       if (Number.isFinite(score.error)) candidates.push({values,...score});
     };
     for (const sign of [-1,1]) {
-      await evaluate(current.values.map(v=>v[id]===undefined?v:{...v,[id]:adjustField(field,v[id],sign*step)}));
+      await evaluate(current.values.map((v,i)=>{
+        if (v[id]===undefined) return v;
+        const size=hints ? (hints[i].get(id)?.step??0)*step/(field.max-field.min) : step;
+        if(!size) return v;
+        const next={...v,[id]:adjustField(field,v[id],sign*size)};
+        if (activateBand && !v['fingerprint.blend'] && next[id]!==v[id]) next['fingerprint.blend']=55;
+        return next;
+      }));
     }
     let winner;
     if (independent && field.note) {
@@ -243,19 +304,90 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
   }
 
   for (const step of steps) for (const field of first) await probe(field,step);
-  for (const field of others) await probe(field,coarse(field));
+  for (const field of others) {
+    // Time constants have no audible effect on a flat contour.
+    if (/^contour\.(fast|slow|transition)$/.test(field.id)) {
+      const depends=field.id==='contour.fast'?['strike']:['ring','air'];
+      if (!track.notes.some(n=>n.contour) && !track.contour &&
+        !best.values.some(v=>depends.some(k=>v['contour.'+k]))) continue;
+    }
+    await probe(field,coarse(field));
+  }
   // Limit fine passes to controls with a verified effect on this recording.
   const ranked=[...gains.keys()].sort((a,b)=>gains.get(b)!-gains.get(a)!).slice(0,refine);
   for (const scale of [.36,.12]) for (const field of ranked) await probe(field,coarse(field)*scale);
+  // Fit the residual after the dry search. Repeated passes always begin
+  // with the saved profile and never stack a second bank on top of it.
+  if(extra && best.error>=.0005) {
+    const active=(id:string)=>best.values.some(v=>v[id]>0);
+    const blend=excitation.find(f=>f.id==='excitation.blend');
+    if(blend) {
+      await probe(blend,.33);
+      if(!active(blend.id)) await probe(blend,.11);
+    }
+    if(blend?active(blend.id):track.excitation?.blend||track.notes.some(n=>n.excitation?.blend)) {
+      for(const field of excitation) if(field!==blend) await probe(field,.23);
+    }
+    if(resonance.length) {
+      captureTargets(track,items,best.values,resonance,segments,audible,reference,best.clip,portion);
+      const mix=resonance.find(f=>f.id==='fingerprint.blend');
+      if(mix) {
+        await probe(mix,.55);
+        await probe(mix,.45);
+      }
+      const heard=items.some((item,i)=>item.print && (best.values[i]['fingerprint.blend']??item.print.blend)>0);
+      // When the whole measured curve hurts, try one peak at a time from
+      // a flat response. Never zero an existing profile or bypass a mix lock.
+      const isolate=!heard && !!mix && !track.fingerprint && !items.some(t=>t.note?.fingerprint)
+        && items.some(t=>t.print?.modes.length);
+      if (isolate) for (const [i,t] of items.entries()) {
+        if (!t.print) continue;
+        t.print={...t.print,modes:t.print.modes.map(m=>({...m,db:0}))};
+        for(const field of resonance) if(field!==mix && field.id in t.initial)
+          t.initial[field.id]=best.values[i][field.id]=0;
+      }
+      if(heard || isolate) for(const field of resonance) if(field!==mix)
+        await probe(field,.145,isolate);
+    }
+    // A changed contact or resonance can expose a better treble balance.
+    for(const field of fields) if(['contour.ring','contour.air','contour.strike','contour.transition'].includes(field.id))
+      await probe(field,.095);
+    const focus=[...gains.keys()].filter(f=>excitation.includes(f)||resonance.includes(f))
+      .sort((a,b)=>gains.get(b)!-gains.get(a)!).slice(0,8);
+    for(const step of [.10,.035]) for(const field of focus) await probe(field,step);
+  }
+  if(motion.length && best.error>=.0005) {
+    // All proposals use the same residual. Only rotate a harmonic if both
+    // recordings contain it and a single note can account for the attack.
+    const windows=segments.map((s,i):MotionHints=>{
+      if(!audible[i] || s.notes.length!==1) return new Map();
+      return motionHints(portion(reference,s),portion(best.clip,s),s.notes[0].key);
+    });
+    const combined=sharedMotion(windows);
+    const hints=items.map(t=>t.note?windows[t.window]:combined);
+    const suggested=motion.filter(f=>combined.has(f.id))
+      .sort((a,b)=>combined.get(b.id)!.weight-combined.get(a.id)!.weight);
+    for(const f of suggested) await probe(f,1,false,hints);
+    const winners=suggested.filter(f=>gains.has(f))
+      .sort((a,b)=>gains.get(b)!-gains.get(a)!).slice(0,6);
+    // A close starting match can reject every coarse change. Spend the
+    // same bounded refinement budget on the strongest remaining partials.
+    const fine=winners.length?winners:suggested.slice(0,6);
+    for(const scale of (winners.length?[.45,.16]:[.30,.10]))
+      for(const f of fine) await probe(f,scale,false,hints);
+  }
   signal.throwIfAborted();
   return result();
 }
 export function clearNoteAdjustments(track: Track, selection: readonly string[]): Track {
   const ids = new Set(selection);
   return {...track,notes:track.notes.map(n=>{
-    if (!n.noteColour || n.protected || !ids.has(n.id)) return n;
+    if ((!n.noteColour && !n.contour && !n.excitation && !n.fingerprint) || n.protected || !ids.has(n.id)) return n;
     const next = {...n};
     delete next.noteColour;
+    delete next.contour;
+    delete next.excitation;
+    delete next.fingerprint;
     return next;
   })};
 }

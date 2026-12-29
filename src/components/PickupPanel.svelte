@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { defaultVibration, pickupPreset, PICKUPS, type Coil, type PhysicalSettings, type PickupSettings } from '../core/physical';
+  import { defaultVibration, pickupPreset, pickupDetailDefaults, PICKUPS, type Coil, type PhysicalSettings, type PickupSettings } from '../core/physical';
   import type { Family } from '../core/families';
   import AdvancedControls from './AdvancedControls.svelte';
   import SoundKnob from './SoundKnob.svelte';
@@ -25,6 +25,16 @@
     ['cable','Cable capacitance',50,1500,10,' pF', 'Higher values lower the bright peak, especially with passive pickups.'],
     ['tone','Pickup tone',0,100,1,'%', 'Turn down to soften the highs before the signal reaches the amp.'],
     ['volume','Pickup volume',0,100,1,'%', 'Adjust the electric string signal without changing the SoundFont level.']
+  ] as const;
+
+  const coilControls = [
+    ['bridgeDistance','Bridge distance','Move the bridge coil farther from the string to soften its treble and magnetic pull.'],
+    ['neckDistance','Neck distance','Move the neck coil farther from the string to soften its treble and magnetic pull.'],
+    ['bridgeAperture','Bridge aperture','Widen the sensing field at the bridge to average out shorter waves.'],
+    ['neckAperture','Neck aperture','Widen the sensing field at the neck to average out shorter waves.'],
+    ['bridgeTone','Bridge tone','Reduce high frequencies from the bridge coil before blending.'],
+    ['neckTone','Neck tone','Reduce high frequencies from the neck coil before blending.'],
+    ['saturation','Magnetic saturation','Compress strong excursions separately at each pickup before the two signals mix.']
   ] as const;
 
   function adjust(patch: Partial<PickupSettings>, preview=false) {
@@ -76,6 +86,14 @@
       <div class="knobs">
         {#each controls as [key,label,min,max,step,unit,help]}
           <SoundKnob {label} {help} value={e[key]} defaultValue={defaults[key]} {min} {max} {step} {unit} {disabled}
+            onPreview={n=>adjust({[key]:n},true)} onChange={n=>adjust({[key]:n})} />
+        {/each}
+      </div>
+      <small>Neck blend sets how much each pickup contributes. Distance and aperture at 50% follow the common height and sensing width.</small>
+      <div class="knobs">
+        {#each coilControls as [key,label,help]}
+          <SoundKnob {label} {help} value={e[key] ?? pickupDetailDefaults[key]} defaultValue={pickupDetailDefaults[key]}
+            min={0} max={100} unit="%" {disabled}
             onPreview={n=>adjust({[key]:n},true)} onChange={n=>adjust({[key]:n})} />
         {/each}
       </div>

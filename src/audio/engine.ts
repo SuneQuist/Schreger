@@ -6,7 +6,7 @@ import { companionVelocity } from '../core/physical';
 import { expressionTail } from './plan';
 import { activeStroke, auditionStroke, type Stroke } from './articulation';
 import { DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from '../core/articulation';
-import { MEDIA } from '../core/project';
+import { DEFAULT_DRUM_CLARITY, MEDIA } from '../core/project';
 import { audibleAudio } from '../core/audio-clips';
 import { MAX_VOLUME, type MixEffects } from '../core/mix';
 import { INSTRUMENT_OUTPUTS, InstrumentRoutes } from './instrument-routes';
@@ -28,7 +28,7 @@ import {
   buildClicks, countInClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
   catchUpMissedEvents, WindowCursor, type Click, type PlaybackWindow, type TransportOptions
 } from './transport';
-import { performanceFor, blendAttenuation } from './feel';
+import { performanceFor, voiceTouch, blendAttenuation } from './feel';
 import { attackAttenuation, attackVelocity, buildPlan, voiceSettings, channelPitch, type Event, type PlaybackPlan } from './plan';
 import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type SoundSettings } from '../core/project';
 import { pcmWav, stereoWav } from '../export/wav';
@@ -481,7 +481,7 @@ export class AudioEngine {
   // Leave the normal output path entirely intact until a room is requested.
   private openRoom(project:Project, settings:RecordingSpace, preview=false) {
     const ids=[...project.tracks,...project.audioTracks ?? []].map(t=>t.id);
-    const bus=new SpaceBus(this.effects?.input ?? this.limiter, settings, ids);
+    const bus=new SpaceBus(this.effects?.input ?? this.limiter, settings, ids, project.tracks);
     if (preview) this.previewRoom=bus;
     else this.room=bus;
     return bus;
@@ -503,12 +503,16 @@ export class AudioEngine {
   setSpace(project:Project, value?:RecordingSpace) {
     if (this.recording || this.closed) return;
     const settings=value ?? project.space;
-    if (this.previewRoom && settings) this.previewRoom.update(settings);
+    if (this.previewRoom && settings) {
+      this.previewRoom.update(settings,project.tracks);
+      if (this.previewTrack?.instrument.isDrum)
+        this.previewBank?.routes?.setDrumDistance(0,this.previewRoom.directGain(this.previewTrack.id));
+    }
     if (!settings) this.stopPreview();
     const session=this.session;
     if (!session) return;
     if (this.room) {
-      this.room.update(settings ?? spacePreset('dry'));
+      this.room.update(settings ?? spacePreset('dry'),project.tracks);
     } else if (usesSpace(settings)) {
       const room=this.openRoom(project,settings);
       session.plan.lanes.forEach((lane,i)=>{
@@ -519,6 +523,12 @@ export class AudioEngine {
       });
       session.audio.forEach((player,i)=>player.route(room.input(session.audioIds[i])));
     }
+    const activeRoom=this.room;
+    if (activeRoom) session.plan.lanes.forEach((lane,i)=>{
+      if (!lane.track.instrument.isDrum) return;
+      const {bank,channel}=session.channels[i];
+      bank.routes?.setDrumDistance(channel,activeRoom.directGain(lane.sourceTrackId ?? lane.track.id));
+    });
     session.tailSeconds=Math.max(.8,spaceTail(settings)+session.ringSeconds);
     const {window:w}=session;
     this.startBackground(project,settings,session.start,w.start,w.loop ? Infinity : w.end-w.start);
@@ -537,6 +547,12 @@ export class AudioEngine {
       delete cell.technique;
       Object.assign(cell,settings);
     }
+  }
+
+  setDrumClarity(id:string,value:number) {
+    if (this.recording || this.closed) return;
+    for (const bank of this.banks.values()) bank.routes?.setDrumClarity(id,value);
+    this.updateMonitor(target=>target.routes?.setDrumClarity(id,value));
   }
 
   setInstrumentEffects(id: string, settings?: MixEffects) {
@@ -564,9 +580,10 @@ export class AudioEngine {
     this.updateMonitor(target => target.synth?.setSystemParameter('gain', masterGain(this.masterVolume)));
   }
 
-  private configure(bank: Bank, channel: number, track: Track, voice: number, preview = false) {
+  private configure(bank: Bank, channel: number, track: Track, voice: number, preview = false, directGain=1) {
     const synthesizer = bank.synth;
     const patch = track.instrument;
+    bank.routes?.kit(channel,patch.isDrum ? track.drumClarity ?? DEFAULT_DRUM_CLARITY : undefined,directGain);
 
     synthesizer.controllerChange(channel, 120, 0); // all sound off on this channel only
     synthesizer.controllerChange(channel, 121, 0); // reset controllers before reusing it
@@ -799,7 +816,8 @@ export class AudioEngine {
         if (velocity <= 0) return;
         const v = track.variation;
         index++;
-        const touch = track.feel && performanceFor(track.feel, index, track.id, key);
+        const performanceTouch = track.feel && performanceFor(track.feel, index, track.id, key);
+        const touch = track.contour || track.excitation || track.fingerprint ? voiceTouch(performanceTouch,track) : performanceTouch;
         const stroke = auditionStroke(track, key, velocity);
         if (stroke) {
           // A live key has no planned duration or fingering. Give each held
@@ -868,19 +886,20 @@ export class AudioEngine {
     this.stopPreview(false, reuse);
     if (reuse) {
       bank.routes?.set(track.id, track.mixEffects);
-      if (room) this.previewRoom?.update(room);
+      if (room) this.previewRoom?.update(room,scene?.tracks);
     } else {
       const bus=scene && usesSpace(room) ? this.openRoom(scene,room,true) : undefined;
       bank.routes?.assign(0, track.id, track.mixEffects,bus?.input(track.id));
     }
-    this.configure(bank, 0, track, 0, true);
+    this.configure(bank, 0, track, 0, true,this.previewRoom?.directGain(track.id));
 
     this.previewBank = bank;
     this.previewTrack = track;
 
     const monitor = this.monitorTarget?.player;
 
-    const touch = track.feel && performanceFor(track.feel, ++this.auditionIndex, track.id, key);
+    const performanceTouch = track.feel && performanceFor(track.feel, ++this.auditionIndex, track.id, key);
+    const touch = track.contour || track.excitation || track.fingerprint ? voiceTouch(performanceTouch,track) : performanceTouch;
     const stroke = auditionStroke(sourceTrack, key, velocity, kind, stringIndex, actions);
     velocity = clamp(velocity + (touch?.velocity ?? 0), 1, 127);
     const press = (pitch: number, attack?: Stroke) => {
@@ -1014,7 +1033,7 @@ export class AudioEngine {
         const track = liveSound.trackAt(lane, region.start);
         const id=lane.sourceTrackId ?? track.id;
         bank.routes?.assign(channel,id,track.mixEffects,room?.input(id));
-        this.configure(bank, channel, track, lane.voice);
+        this.configure(bank, channel, track, lane.voice,false,room?.directGain(id));
         appliedSound.push(track.sound);
       });
 
@@ -1278,7 +1297,7 @@ export class AudioEngine {
         const { bank, channel } = channels[i];
         const id=lane.sourceTrackId ?? lane.track.id;
         bank.routes?.assign(channel,id,lane.track.mixEffects,room?.input(id));
-        renderer.configure(bank, channel, lane.track, lane.voice);
+        renderer.configure(bank, channel, lane.track, lane.voice,false,room?.directGain(id));
       });
       const region = { start: 0, loop: false, loopStart: 0, end: plan.end };
       let collect:((result:AudioBuffer)=>Promise<void>)|undefined;
@@ -1309,7 +1328,10 @@ export class AudioEngine {
           renderer.sendEvent(bank, channel, event, start + event.time);
         }
         // Wait until each port has consumed its batch before running ahead.
-        await abortable(Promise.all([...renderer.banks.values()].map(bank => bank.routes?.flush())), stop);
+        await abortable(Promise.all([
+          ...[...renderer.banks.values()].map(bank => bank.routes?.flush(frame===0)),
+          frame===0 ? renderer.effects.flush() : undefined
+        ]), stop);
         const pause = until < context.length ? context.suspend((until + .5) / rate) : undefined;
         if (!done) done = context.startRendering();
         else await context.resume();

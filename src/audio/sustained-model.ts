@@ -1,3 +1,5 @@
+import { excitationLoad, type ExcitationLoad } from './excitation';
+import { ContourVoice } from './contour-voice';
 import { replacesSample, type Stroke } from './articulation';
 import type { StringChannel } from './bass-model';
 import type { Sustained } from '../core/sustained';
@@ -45,6 +47,11 @@ function spectrum(s:Sustained,n:number,f:number,energy:number) {
   return amplitude*peak(f,0,corner)+(n===1?.26:0);
 }
 class Voice {
+  private exciter?:ExcitationLoad;
+  private flow=1;
+  private turbulence=1;
+  private grainLoss=.998;
+  private contour?:ContourVoice;
   private rng:number;
   private weights=new Float32Array(24);
   private phase=0;
@@ -71,17 +78,24 @@ class Voice {
   private drift:number;
   constructor(private rate:number,readonly channel:number,readonly key:number,readonly stroke:Stroke,
     velocity:number,private s:Sustained,private touch?:Touch,old?:Voice) {
+    if (touch?.contour || touch?.fingerprint) this.contour=new ContourVoice(rate,key,touch.contour,touch.fingerprint,velocity);
     const e=this.expr=stroke.expression??{};
     this.rng=stroke.seed || 17;
     this.base=440*2**((key-69+(touch?.pitch??0)/100)/12);
     const energy=this.effort=(velocity/127)**.78*(.22+.012*s.drive);
     this.gain=.068*(replacesSample(stroke)?1:s.blend/100)*energy;
+    this.exciter=excitationLoad(touch?.excitation,energy);
+    const tip=this.exciter;
     this.breath=(s.noise/100)*(s.family==='flute'?.48:s.family==='synth'?.12:.23);
     this.drift=this.random()*s.motion*.000028;
     const sharp=['Tongue','Accent','Pluck','Pizzicato'].includes(e.attack??'');
     const linked=stroke.from!==undefined;
     this.attackNoise=linked?.02:sharp?.94:e.attack==='Aspirate'?1.5:.23;
-    const time=linked?.005:sharp?.003:s.family==='bowed'?.039:s.family==='synth'?.008:.022;
+    let time=linked?.005:sharp?.003:s.family==='bowed'?.039:s.family==='synth'?.008:.022;
+    if (tip) {
+      time*=tip.duration;
+      this.grainLoss=Math.exp(-1/(rate*(.004+.028*tip.residual)*Math.sqrt(tip.duration)));
+    }
     this.attack=1-Math.exp(-1/(rate*time*(1+(touch?.attack??0)/100)/(1+.7*energy)));
     const pluck=e.attack==='Pizzicato'||e.attack==='Pluck';
     this.taper=pluck?Math.exp(-(1.8+6*(1-s.release/100))/(rate*(1+(touch?.decay??0)/100))):1;
@@ -98,7 +112,14 @@ class Voice {
     let mass=.1;
     for(let i=0;i<this.weights.length;i++){
       const n=i+1;
-      const w=spectrum(s,n,this.base*n,energy);
+      let w=spectrum(s,n,this.base*n,energy);
+      // A wide bow ribbon or air jet averages over a larger part of
+      // the string or opening. An angled excitation breaks symmetry.
+      if (tip) {
+        const aperture=s.family==='bowed' ? .086 : s.family==='flute' ? .062 : .045;
+        const patch=Math.exp(-.5*((n-1)*aperture*tip.width)**2);
+        w*=1+tip.blend*(patch*(1+tip.angle*(n%2===0 ? .29 : -.11))-1);
+      }
       this.weights[i]=w;mass+=w*w;
     }
     this.gain/=Math.sqrt(mass);
@@ -138,6 +159,22 @@ class Voice {
         if(e.harmonic) this.amp*=1-.15*motion*e.harmonic/100;
         this.brightness=clip(.06+.55*this.effort+.22*Math.exp(-20*t)+
           .08*Math.sin(17*t)*s.motion/100+(this.touch?.tone??0)/100+p.pressure/670);
+        const tip=this.exciter;
+        if (tip) {
+          // A loaded bow catches before slipping. A tongue or reed opens
+          // toward the steady jet. Linked attacks keep already-built flow.
+          const bowed=s.family==='bowed', air=s.family==='flute' || s.family==='voice';
+          const tau=(bowed ? .019 : air ? .012 : .006)*tip.release;
+          const start=this.stroke.from===undefined ? Math.exp(-t/tau) : 0;
+          const trail=Math.exp(-t/(.018+.12*tip.residual));
+          const surge=tip.pressure*(1-start)*trail;
+          const drag=tip.slip*(start+.52*trail);
+          const onset=(bowed ? .64 : air ? .46 : .34)*start*tip.grip;
+          this.flow=tip.work*(1+tip.blend*(.23*surge-onset-.07*drag));
+          this.turbulence=1+tip.blend*((air ? 1.35 : .8)*drag+.23*surge);
+          this.brightness=clip(this.brightness+.19*(tip.edge-1)+tip.blend*(.17*surge-.16*drag));
+          if (bowed) this.amp*=1+tip.blend*drag*.17*Math.tanh(this.air*4);
+        }
         this.motion=motion*(e.harmonic??0)/100;
       }
       this.phase+=this.step;
@@ -154,13 +191,14 @@ class Voice {
       }
       this.air+=.53*(this.random()-this.air);
       this.low+=.09*(this.air-this.low);
-      this.attackNoise*=.998;
+      this.attackNoise*=this.grainLoss;
       this.last+=this.attack*(1-this.last);
       this.env*=this.released?this.releaseLoss:this.taper;
-      const pressure=this.last*this.env;
-      const sound=sum*this.amp*pressure+(this.air-this.low)*this.breath*(pressure+this.attackNoise*this.env);
+      const pressure=this.last*this.env*this.flow;
+      const sound=sum*this.amp*pressure+(this.air-this.low)*this.breath*(pressure+this.attackNoise*this.env)*this.turbulence;
       this.filtered+=tone*(sound*this.gain-this.filtered);
-      l[i]+=left*this.filtered; r[i]+=right*this.filtered;
+      const out=this.contour ? this.contour.process(this.filtered) : this.filtered;
+      l[i]+=left*out; r[i]+=right*out;
     }
     return true;
   }

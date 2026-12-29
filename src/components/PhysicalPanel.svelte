@@ -4,7 +4,7 @@
   import { familyOf, newStringModel } from '../core/modelling';
   import { FAMILIES } from '../core/families';
   import PickupPanel from './PickupPanel.svelte';
-  import { FRET_MATERIALS, defaultVibration, defaultFrets, MATERIALS, DEFAULT_PHYSICAL as defaults, materialPreset, eightStringBass,
+  import { FRET_MATERIALS, fretDetailDefaults, defaultVibration, defaultFrets, MATERIALS, DEFAULT_PHYSICAL as defaults, materialPreset, eightStringBass,
     type MaterialId, type PhysicalSettings, type CompanionSettings } from '../core/physical';
   import AdvancedControls from './AdvancedControls.svelte';
   import SoundKnob from './SoundKnob.svelte';
@@ -28,6 +28,11 @@
   const fretControls=[
     ['hardness','Fret hardness'],['restitution','Restitution'],['friction','Fret friction'],
     ['direction','Strike direction'],['residual','Residual energy']
+  ] as const;
+  const fretDetailControls=[
+    ['reboundTime','Rebound time','Lengthen the release of a compressed contact between fret and string.'],
+    ['chatter','Fret chatter','Let the fret ring after a collision. A returning string can graze it again.'],
+    ['texture','Attack texture','Bring out short bursts of grain during the strike and each fret impact.']
   ] as const;
   let choices = $derived(presets.filter(a => a.bankId === track.instrument.bankId && !a.isDrum));
   let sample = $derived(c.alternate ? patchId({ ...track.instrument, ...c.alternate }) : '');
@@ -186,6 +191,10 @@
           <div class="physical-knobs">
             {#each fretControls as [key,label]}
               {@render knob(label,frets[key],fretDefaults[key],(v,live)=>update({frets:{...frets,[key]:v}},live))}
+            {/each}
+            {#each fretDetailControls as [key,label,help]}
+              {@render knob(label,frets[key] ?? fretDetailDefaults[key],fretDetailDefaults[key],
+                (v,live)=>update({frets:{...frets,[key]:v}},live),0,100,1,'%',help)}
             {/each}
           </div>
         </AdvancedControls>

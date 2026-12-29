@@ -27,6 +27,7 @@
   const studio: [StudioControl, string][] = [['hiss', 'Tape hiss'], ['wow', 'Wow'], ['flutter', 'Flutter'],
     ['crosstalk', 'Crosstalk'], ['mic', 'Microphone'], ['room', 'Room']];
   const colour: [StudioControl, string][] = [['harmonics', 'Harmonic saturation'], ['cabinet', 'Cabinet'], ['room', 'Room']];
+  const analogue: [StudioControl, string][] = [['transformer', 'Transformer'], ['grain', 'Tape texture'], ['drift', 'Level drift']];
   const noise: [StudioControl, string][] = [['noise', 'Noise level'], ['brightness', 'Brightness'], ['tail', 'Noise tail']];
   const names = { pick: 'Guitar · pick', hammer: 'Piano · hammer', breath: 'Flute · breath', bow: 'Strings · bow' };
   const initial = (key: StudioControl) => key === 'brightness' || key === 'tail' ? 50 : 0;
@@ -80,6 +81,10 @@
   {:else}
     <AdvancedControls label="Harmonics, cabinet and room">
       {@render knobs(colour)}
+    </AdvancedControls>
+    <AdvancedControls label="Analogue texture">
+      {@render knobs(analogue)}
+      <p>These controls work with Clean, Tape and Amp. Set each to zero to bypass it. Deep matching can tune the ones you turn up.</p>
     </AdvancedControls>
     <AdvancedControls label="Mechanical noise">
       <header>

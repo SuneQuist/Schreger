@@ -7,7 +7,7 @@ import type { Sustained } from '../core/sustained';
 import { activeStroke, sustainedStroke, impactStroke, strokeFor, type Stroke } from './articulation';
 import { stringLayout } from './string-layout';
 import type { Note } from '../core/project';
-import { random01, blendAttenuation, type Touch } from './feel';
+import { random01, voiceTouch, blendAttenuation, type Touch } from './feel';
 import { musicianPlan, timedNote } from './musicians';
 export { random01 } from './feel';
 import { MAX_VOLUME, straight } from '../core/mix';
@@ -174,6 +174,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
       // Shapes are queued per channel and pitch. If a later strike has a
       // private filter change, earlier plain strikes need a neutral entry
       // so they cannot consume its shape during scheduler lookahead.
+      const contourKeys = new Set(track.notes.filter(n=>n.contour||n.excitation||n.fingerprint).map(n=>n.key));
       const toneKeys = new Set<number>();
       if (colourProfile.endsWith(':sound') && !hasAutomation(track, 'tone')) {
         for (const note of track.notes)
@@ -204,8 +205,10 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
           const stroke = sustained?.enabled ? sustainedStroke(source,note,voice,sustained,project.seed,finish-start,links.get(note)) : struck ? impactStroke(source,note,voice,struck,project.seed,finish-start) : position && strokeFor(source, note, voice, position, settings, project.seed, finish - start, tempo);
           const offsets = note.noteColour?.profile === colourProfile ? note.noteColour.offsets : undefined;
           if (offsets && stroke && !colourProfile.endsWith(':sound')) stroke.noteOffsets = offsets;
-          const touch = toneKeys.has(note.key)
+          let touch = toneKeys.has(note.key)
             ? { ...(performance ?? { ...straight, seed: 0 }), noteTone: offsets?.tone ?? 0 } : performance;
+          if (source.contour || source.excitation || source.fingerprint || contourKeys.has(note.key))
+            touch=voiceTouch(touch,source,note);
           const offs: Event[] = [];
           if (position) {
             const voices = timings.get(note) ?? [];

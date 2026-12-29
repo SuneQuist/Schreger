@@ -1,5 +1,21 @@
 import type { MeterReading, ProcessingSettings } from '../core/processing';
 
+export type FlushRequest = { type:'flush'; port:MessagePort };
+
+// Offline rendering can consume a whole short excerpt in one batch.
+// Each processor has its own queue, so wait on every active port.
+export function flushWorklet(node:AudioWorkletNode) {
+  return new Promise<void>((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel();
+    const timeout = setTimeout(() => {
+      port1.close();
+      reject(Error('Offline audio processor did not respond. Try real-time WAV export.'));
+    }, 10000);
+    port1.onmessage = () => { clearTimeout(timeout); port1.close(); resolve(); };
+    node.port.postMessage({ type: 'flush', port: port2 }, [port2]);
+  });
+}
+
 export type ProcessingMessage =
   | { type: 'settings'; value?: ProcessingSettings }
   | { type: 'monitor'; value: boolean }

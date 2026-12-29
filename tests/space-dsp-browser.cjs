@@ -14,10 +14,11 @@ const assert=require('node:assert/strict');
       const {SpaceBus}=await import('/src/audio/space.ts');
       const {spacePreset,placementFor,acousticPaths}=await import('/src/core/space.ts');
       const rate=44100;
-      async function impulse(room,extra=false,update) {
+      async function impulse(room,extra=false,update,kitSwitch) {
         const ctx=new OfflineAudioContext(2,rate*2,rate);
         await ctx.audioWorklet.addModule('/audio/spessasynth_processor.min.js');
-        const bus=new SpaceBus(ctx.destination,room,['one','two']);
+        const kit=enabled=>[{id:'one',instrument:{isDrum:true},drumInRoom:enabled}];
+        const bus=new SpaceBus(ctx.destination,room,['one','two'],kitSwitch?kit(kitSwitch==='toDry'):[]);
         for(const id of extra?['one','two']:['one']) {
           const input=bus.input(id);
           if(input!==bus.input(id)) throw Error('Must share each instrument path across banks and channels');
@@ -33,7 +34,7 @@ const assert=require('node:assert/strict');
         const done=ctx.startRendering();
         if (mid) {
           await mid;
-          bus.update(update);
+          bus.update(update,kitSwitch?kit(kitSwitch==='toRoom'):undefined);
           await ctx.resume();
         }
         const wave=await done;
@@ -57,6 +58,10 @@ const assert=require('node:assert/strict');
       const reposition=await impulse(test,false,moved);
       const mic=await impulse({...test,micBlend:40});
       const secondMic=Math.round(rate*acousticPaths(test,test.sources.one,test.mic)[0].delay);
+      // Switching just one kit must not depend on the global space changing.
+      // Compare a second impulse with the original stage response or dry signal.
+      const kitDry=await impulse(studio,false,studio,'toDry');
+      const kitRoom=await impulse(studio,false,studio,'toRoom');
       const switched=await impulse(test,false,spacePreset('dry'));
       const restored=await impulse(spacePreset('dry'),false,church);
       return {
@@ -64,6 +69,8 @@ const assert=require('node:assert/strict');
         predicted:model.delay*rate,observed:single[0].findIndex(x=>Math.abs(x)>1e-8),
         added:delta(single[1],duo[1]),pan:power(line[0])/power(line[1]),
         mirror:delta(line[0],mirror[1]),drag:delta(line[0].subarray(0,rate),reposition[1].subarray(rate)),mic:power(mic[0],secondMic-1,secondMic+3),
+        kitBypass:kitDry[0][rate],kitEcho:power(kitDry[0],rate+1),
+        kitRestored:delta(single[1].subarray(0,rate),kitRoom[1].subarray(rate)),
         liveBypass:switched[0][rate],liveTail:power(restored[0],rate+22050),
         room:power(a,rate),booth:power(booth,rate),repeat:Math.max(delta(a,c),delta(b,d))
       };
@@ -74,6 +81,7 @@ const assert=require('node:assert/strict');
     assert.ok(Math.abs(data.predicted-data.observed)<1.02);
     assert.ok(data.added>.03 && data.pan>1.3);
     assert.ok(data.mirror<.0001 && data.drag<.001 && data.mic>.00001);
+    assert.ok(data.kitBypass>.999 && data.kitEcho<1e-8 && data.kitRestored<.0001);
     assert.ok(data.liveBypass>.999 && data.liveTail>1e-7);
     assert.ok(data.room>1e-7 && data.booth<1e-15);
     assert.ok(data.repeat<1e-6);

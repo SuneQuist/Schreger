@@ -22,7 +22,7 @@ export interface VoiceSource {
   getVoices(channel: number, key: number, velocity: number): SourceVoice[];
 }
 
-export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 64) {
+export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 64, clarity = 0) {
   const { touch, attenuation } = shape;
   if (!voices.length || voices.some(v => !(v.generators instanceof Int16Array) || v.generators.length < 54))
     return voices;
@@ -77,7 +77,10 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 
       // sample onset as its weight decreases. Leave a zero blend untouched.
       const wet = (shape.stroke.struck ?? shape.stroke.sustained!).blend / 100;
       g[48] = Math.min(1440,g[48] + Math.round(-200 * Math.log10(Math.max(.001,1-wet))));
-      if (g[34] !== -32768) g[34] = Math.max(g[34],Math.round(1200*Math.log2(.001 + .006*wet)));
+      // A several-millisecond taper on a short drum hit can remove the
+      // beater completely. Ease only the added taper, never the bank attack.
+      const taper=shape.stroke.struck?.family==='drums' ? (1-clarity)**2 : 1;
+      if (g[34] !== -32768 && taper) g[34] = Math.max(g[34],Math.round(1200*Math.log2((.001 + .006*wet)*taper)));
     } else if (activeStroke(shape.stroke)) {
       const { settings } = shape.stroke;
       const kind = shape.stroke.kind === 'normal' ? 'finger' : shape.stroke.kind;

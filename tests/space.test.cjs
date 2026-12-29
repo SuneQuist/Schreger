@@ -137,3 +137,49 @@ test('shared late field is stable, stereo, reproducible and independent of block
   assert.ok(acoustics(loud).rt60===6);
   for(const channel of ring(loud,128,48000)) assert.ok(power(channel)>0 && power(channel)<2);
 });
+
+test('a kit defaults to Direct without changing its saved placement, instrument pan or MIDI automation',()=>{
+  const {gm,makeTrack}=load('core/project');
+  const {directKit}=load('core/space');
+  const {canApplySoundHistory}=load('ui/sound-history');
+  const p=createProject(), kit=makeTrack(gm(0,'Standard kit',true));
+  kit.sound.pan=17;
+  kit.automation=[{tick:0,parameter:'pan',value:-32,curve:'step'}];
+  p.tracks.push(kit);
+  p.space=spacePreset('field');
+  p.space.sources[kit.id]={...placementFor(p.space,kit.id,1,2),x:82};
+  const old=parseProject(JSON.stringify(p));
+  assert.equal(old.tracks[1].drumInRoom,undefined);
+  assert.ok(directKit(old.tracks[1]));
+  assert.ok(!directKit(p.tracks[0]));
+  const session=JSON.stringify(old);
+  for(const enabled of [true,false]){
+    const next=JSON.parse(session);
+    next.tracks[1].drumInRoom=enabled;
+    assert.ok(canApplySoundHistory(old,next) && canApplySoundHistory(next,old));
+    const native=parseProject(JSON.stringify(next));
+    const midi=parseMidi(exportMidi(native,true)).embeddedProject;
+    const xml=parseMusicXml(exportMusicXml(native,true)).embeddedProject;
+    for(const result of [native,midi,xml]){
+      assert.equal(directKit(result.tracks[1]),!enabled);
+      assert.deepEqual(result.space,old.space);
+      assert.deepEqual(result.tracks[1],{...old.tracks[1],drumInRoom:enabled});
+    }
+  }
+  kit.drumInRoom='false';
+  assert.throws(()=>parseProject(JSON.stringify(p)));
+});
+
+test('the reference audition only includes the room on kits that requested it',()=>{
+  const {gm,makeTrack}=load('core/project');
+  const {auditionProject,auditionInfo}=load('audio/reference');
+  const p=createProject(), kit=makeTrack(gm(0,'Standard kit',true));
+  p.tracks=[kit]; p.space=spacePreset('studio');
+  const q={mode:'pitch',key:38,velocity:100,seconds:.25,room:true,path:'current',selection:[]};
+  const direct=auditionProject(p,kit,q);
+  assert.equal(direct.space,undefined);
+  assert.ok(!auditionInfo(direct).stages.includes('Recording Space'));
+  const stage=auditionProject(p,{...kit,drumInRoom:true},q);
+  assert.ok(usesSpace(stage.space));
+  assert.ok(auditionInfo(stage).stages.includes('Recording Space'));
+});

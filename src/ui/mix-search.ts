@@ -129,6 +129,11 @@ const effects: Control[] = [
   { label: 'Harmonic saturation', keywords: 'harmonics overtones' },
   { label: 'Cabinet', keywords: 'speaker amp' },
   { label: 'Room', keywords: 'reverb ambience' },
+  ...group('Analogue texture', [
+    { label: 'Transformer', keywords: 'analog warmth even harmonic saturation asymmetry' },
+    { label: 'Tape texture', keywords: 'analog tape grain modulation noise' },
+    { label: 'Level drift', keywords: 'analog slow gain fluctuation volume' }
+  ]),
   ...group('Mechanical noise', [
     { label: 'Noise source', keywords: 'contact guitar pick piano hammer flute breath strings bow' },
     { label: 'Noise level', keywords: 'contact volume' },

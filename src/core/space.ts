@@ -1,3 +1,9 @@
+import type { Track } from './project';
+
+// This only changes the path after the inserts. Preserve intentional pan,
+// stereo samples, automation and the saved position for an optional room mic.
+export const directKit = (track: Track) => track.instrument.isDrum && !track.drumInRoom;
+
 // Device-independent control data and geometry. X/Y are percentages of the
 // floor plan, Z is metres above the floor, angles run clockwise from up.
 export const SPACE_PRESETS = [

@@ -17,6 +17,16 @@ export class StringCircuit {
   private p=0;
   private q=0;
   readonly pull: number;
+  readonly split: boolean;
+  private bridgeDistance: number;
+  private neckDistance: number;
+  private bridgeWidth: number;
+  private neckWidth: number;
+  private bridgeTone: number;
+  private neckTone: number;
+  private bridgeState=0;
+  private neckState=0;
+  private drive: number;
 
   constructor(p: PickupSettings, rate:number, position:number, open:number, fret:number) {
     // Fretting shortens the vibrating section while the coils stay fixed.
@@ -30,7 +40,20 @@ export class StringCircuit {
     this.spacing = p.coil==='double' ? .0108*Math.PI*length : 0;
     this.blend = p.blend/100;
     const field = (.32+p.height*.011)**2;
-    this.pull = p.magnet*.01*field;
+    // A wider field averages a longer section of the vibrating string.
+    // Extra distance lowers sensitivity and suppresses short wavelengths.
+    this.bridgeDistance=((p.bridgeDistance ?? 50)-50)/50;
+    this.neckDistance=((p.neckDistance ?? 50)-50)/50;
+    this.bridgeWidth=this.width * 2 ** (((p.bridgeAperture ?? 50)-50)/36);
+    this.neckWidth=this.width * 2 ** (((p.neckAperture ?? 50)-50)/36);
+    const pole=(tone=100)=>tone===100 ? 1 : 1-Math.exp(-2*Math.PI*370*2**(tone/17)/rate);
+    this.bridgeTone=pole(p.bridgeTone);
+    this.neckTone=pole(p.neckTone);
+    this.drive=(p.saturation ?? 0)*.24*Math.sqrt(field);
+    this.split=!!(this.bridgeDistance || this.neckDistance || this.bridgeWidth!==this.width ||
+      this.neckWidth!==this.width || this.bridgeTone!==1 || this.neckTone!==1 || this.drive);
+    const pull=(1-this.blend)*2**(-this.bridgeDistance)+this.blend*2**(-this.neckDistance);
+    this.pull = p.magnet*.01*field*(this.split ? pull : 1);
     this.gain = p.volume/100 * (.7+field*.43) * (p.coil==='double'?1.06:1);
     // Relative pickup inductance and cable capacitance set the upper pole.
     // The active buffer isolates the coil from most of the cable.
@@ -45,9 +68,36 @@ export class StringCircuit {
   }
 
   weight(n:number) {
+    if (this.split) return (1-this.blend)*this.coilWeight(n,false)+this.blend*this.coilWeight(n,true);
     const bridge = Math.sin(n*this.centre)/Math.max(.26,Math.sin(this.centre));
     const neck = Math.sin(n*this.neck)/Math.max(.44,Math.sin(this.neck));
     return ((1-this.blend)*bridge+this.blend*neck)*sinc(n*this.width)*Math.cos(n*this.spacing);
+  }
+  // Precomputed once per mode. Preserve signed pickup nulls even when
+  // a coil is tilted or has two opposing sensing points.
+  coilWeight(n:number, neck:boolean) {
+    const centre=neck ? this.neck : this.centre;
+    const distance=neck ? this.neckDistance : this.bridgeDistance;
+    const width=neck ? this.neckWidth : this.bridgeWidth;
+    const gain=2**(-.64*distance)*Math.exp(-Math.max(0,distance)*(n-1)*.025);
+    return gain*Math.sin(n*centre)/Math.max(neck ? .44 : .26,Math.sin(centre))*sinc(n*width)*Math.cos(n*this.spacing);
+  }
+  sense(bridge:number,neck:number) {
+    // Limit flux separately before mixing. Opposite excursions can still
+    // cancel, but neither coil can push the other into saturation.
+    if (this.drive) {
+      bridge/=Math.sqrt(1+(this.drive*bridge)**2);
+      neck/=Math.sqrt(1+(this.drive*neck)**2);
+    }
+    if (this.bridgeTone!==1) {
+      this.bridgeState+=this.bridgeTone*(bridge-this.bridgeState);
+      bridge=this.bridgeState;
+    }
+    if (this.neckTone!==1) {
+      this.neckState+=this.neckTone*(neck-this.neckState);
+      neck=this.neckState;
+    }
+    return (1-this.blend)*bridge+this.blend*neck;
   }
   process(x:number) {
     const input=x-this.q;

@@ -32,6 +32,9 @@ class Crown {
   inverseNorm = 0;
   curvature = 0;
   lastGap = 0;
+  // Small impact-driven motion of this fret relative to the neck.
+  motion = 0;
+  velocity = 0;
   stored = 0;
   reading?: CrownReading;
   changes?: Float64Array;
@@ -83,6 +86,12 @@ export class FretContact {
   private frequency: number;
   private drag: number;
   private recover: number;
+  private rebound: number;
+  private chatter: number;
+  private ringCos=0;
+  private ringSin=0;
+  private texture: number;
+  private grain=0;
   private band = 0;
   private edge = 0;
   private smoothing: number;
@@ -102,6 +111,15 @@ export class FretContact {
     this.frequency = Math.min(.60, 2 * Math.PI * 1950 * rigid / rate) * Math.sqrt(pressure);
     this.recover = (.15 + settings.restitution * .0083) ** 2 * rebound ** 2;
     this.drag = Math.min(.9, settings.friction / 100 * texture * roughness);
+    this.rebound=(settings.reboundTime ?? 0)*.01;
+    this.chatter=(settings.chatter ?? 0)*.01;
+    this.texture=(settings.texture ?? 0)*.01;
+    if (this.chatter) {
+      const phase=2*Math.PI*Math.min(.35,(710+1180*rigid)/rate);
+      const loss=Math.exp(-1/(rate*(.0012+.006*this.rebound)));
+      this.ringCos=loss*Math.cos(phase);
+      this.ringSin=loss*Math.sin(phase);
+    }
     this.colour = Math.min(1.6, rigid);
     this.smoothing = 1 - Math.exp(-2 * Math.PI * Math.min(.28, 4300 * rigid / rate));
     if (observe) this.diagnostics = { points:[], before:[], after:[], maxImpulse:0, transferred:0, dissipated:0, stored:0 };
@@ -169,7 +187,10 @@ export class FretContact {
     const spring = this.frequency * Math.min(1.2, Math.sqrt(depth * 3500));
     const compression = depth * inverseNorm / this.step;
     const damping = .08 + .36 * (1 - this.recover) + .4 * this.drag;
-    const force = spring * (spring * compression + damping * Math.max(0, speed));
+    // A longer rebound unloads the compressed contact more gradually.
+    // The energy cap below still applies, even if a crown touches twice.
+    const unloading = speed<0 && this.rebound ? 1/(1+3*this.rebound) : 1;
+    const force = spring * (spring * compression + damping * Math.max(0, speed))*unloading;
     // The reaction changes kinetic energy by J² - 2 J v along a unit
     // projection. Cap J by this crown's elastic work. No surface noise
     // or other fret can feed the spring, even at simultaneous contacts.
@@ -181,6 +202,10 @@ export class FretContact {
     const work = impulse * (2 * speed - impulse);
     const loss = (incoming * incoming - outgoing * outgoing) * (1 - this.recover);
     c.stored = Math.max(0, c.stored + work - loss);
+    // Drive chatter only from an actual collision. Ringing moves the
+    // contact threshold but cannot supply work to the vibrating string.
+    if (this.chatter && impulse>0)
+      c.velocity=Math.min(.35,c.velocity+this.chatter*impulse*15);
     const reaction = impulse * inverseNorm;
     let gain = 0;
     for (let i=0; i<this.active; i++) {
@@ -210,7 +235,7 @@ export class FretContact {
   // endpoint while the string is still approaching the fret, so even this
   // impulse changes only velocity and obeys the same passive energy bound.
   // Ignore damping and controller motion over the fraction of a sample.
-  private graze(c: Crown, x: Float64Array, y: Float64Array, release: number, gap: number) {
+  private graze(c: Crown, x: Float64Array, y: Float64Array, release: number, gap: number, clearance:number) {
     // All crowns share one half-step rotation table between retunes.
     const half = this.halfStep!;
     if (!this.prepared) {
@@ -228,8 +253,8 @@ export class FretContact {
       midpoint += c.position[i] * mid;
       end += c.position[i] * (2 * cos * mid - x[i]);
     }
-    const depth = midpoint * release - c.clearance;
-    if (depth <= 0 || end * release > c.clearance) return 0;
+    const depth = midpoint * release - clearance;
+    if (depth <= 0 || end * release > clearance) return 0;
     if (c.reading) {
       c.reading.minGap = Math.min(c.reading.minGap, -depth);
       c.reading.maxDisplacement = Math.max(c.reading.maxDisplacement, midpoint * release);
@@ -243,7 +268,15 @@ export class FretContact {
 
   private visit(c: Crown, x: Float64Array, y: Float64Array, release: number, displacement: number) {
     let impulse = 0;
-    const gap = displacement * release - c.clearance;
+    let clearance=c.clearance;
+    if (this.chatter && (c.motion || c.velocity)) {
+      const next=c.motion*this.ringCos+c.velocity*this.ringSin;
+      c.velocity=c.velocity*this.ringCos-c.motion*this.ringSin;
+      c.motion=next;
+      clearance*=1+Math.max(-.34,Math.min(.34,next));
+      if (Math.abs(next)+Math.abs(c.velocity)<1e-8) c.motion=c.velocity=0;
+    }
+    const gap = displacement * release - clearance;
     const last = c.lastGap;
     if (c.reading) {
       c.reading.maxDisplacement = Math.max(c.reading.maxDisplacement, displacement * release);
@@ -259,7 +292,7 @@ export class FretContact {
     // 3/8 times maximum acceleration on a free stretch. The expensive
     // rotation is only needed close to a possible crossing.
     else if (this.contiguous && gap + .5 * (gap - last) + 3 * this.step ** 2 * c.curvature * release > 0)
-      impulse = this.graze(c, x, y, release, gap);
+      impulse = this.graze(c, x, y, release, gap, clearance);
     c.lastGap = gap;
     return impulse;
   }
@@ -296,6 +329,12 @@ export class FretContact {
     // The short acoustic tick is downstream of actual contact work.
     this.band += this.smoothing * (impulse - this.band);
     this.edge += this.smoothing * .19 * (this.band - this.edge);
-    return this.colour * (this.band - this.edge + this.band * this.drag * surfaceNoise);
+    const tick=this.band - this.edge + this.band * this.drag * surfaceNoise;
+    if (!this.texture) return this.colour*tick;
+    // The same deterministic surface grain is heard through the scrape and
+    // the short high-frequency edge of each rebound, never during silence.
+    const grit=surfaceNoise-this.grain;
+    this.grain+=.24*grit;
+    return this.colour*(tick+this.texture*(impulse+this.band)*grit);
   }
 }

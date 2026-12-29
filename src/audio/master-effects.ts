@@ -1,4 +1,4 @@
-import { ProcessingStage } from './processing-stage';
+import { ProcessingStage, flushWorklet } from './processing-stage';
 import { cleanMix, hasStudioFX, type MixEffects } from '../core/mix';
 
 type Colour = Exclude<MixEffects['model'], 'clean'>;
@@ -42,6 +42,11 @@ export class MasterEffects {
 
   get inspectionNodes() {
     return { colour:this.sum, studio:this.output, dynamics:this.stage.inspectionNode };
+  }
+
+  flush() {
+    const nodes=[this.studio,this.stage.inspectionNode];
+    return Promise.all(nodes.map(node=>node && flushWorklet(node)));
   }
 
   start(start: number, seed: number, volume: number) {

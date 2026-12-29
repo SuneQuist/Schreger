@@ -63,7 +63,9 @@ export interface CompanionSettings {
 }
 // An absent fret contact configuration preserves the RC23 resonator.
 export const FRET_MATERIALS = ['steel', 'nickel', 'brass', 'wood'] as const;
-export interface FretSettings {
+// Missing values retain the original response and do not rewrite older projects.
+export const fretDetailDefaults = { reboundTime:0, chatter:0, texture:0 };
+export interface FretSettings extends Partial<typeof fretDetailDefaults> {
   enabled: boolean;
   material: typeof FRET_MATERIALS[number];
   hardness: number;
@@ -91,7 +93,11 @@ export const PICKUPS = [
   { id:'split', label:'Split-coil' }
 ] as const;
 export type Coil = typeof PICKUPS[number]['id'];
-export interface PickupSettings {
+export const pickupDetailDefaults = {
+  bridgeDistance:50, neckDistance:50, bridgeAperture:50, neckAperture:50,
+  bridgeTone:100, neckTone:100, saturation:0
+};
+export interface PickupSettings extends Partial<typeof pickupDetailDefaults> {
   coil: Coil;
   active: boolean;
   blend: number;
@@ -188,9 +194,14 @@ function enabled(raw: unknown) {
   if (typeof raw !== 'boolean') throw Error('Invalid physical enable switch.');
   return raw;
 }
+function readDetail(raw:Record<string,unknown>, defaults:Record<string,number>) {
+  const values:Record<string,number>={};
+  for (const key of Object.keys(defaults)) if (raw[key]!==undefined) values[key]=number(raw[key]);
+  return values;
+}
 function readFrets(raw: unknown): FretSettings {
   const f = record(raw);
-  return { enabled:enabled(f.enabled), material:choice(f.material,FRET_MATERIALS),
+  return { ...readDetail(f,fretDetailDefaults), enabled:enabled(f.enabled), material:choice(f.material,FRET_MATERIALS),
     hardness:number(f.hardness), restitution:number(f.restitution), friction:number(f.friction),
     direction:number(f.direction), residual:number(f.residual) };
 }
@@ -201,6 +212,7 @@ function readVibration(raw: unknown): VibrationSettings {
 function readPickup(raw: unknown): PickupSettings {
   const v=record(raw);
   return {
+    ...readDetail(v,pickupDetailDefaults),
     coil:choice(v.coil,PICKUPS.map(c=>c.id)),active:enabled(v.active), blend:number(v.blend),
     height:number(v.height), angle:number(v.angle,-30,30), width:number(v.width), magnet:number(v.magnet),
     resonance:number(v.resonance), cable:number(v.cable,50,1500), volume:number(v.volume), tone:number(v.tone)

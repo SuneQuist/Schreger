@@ -1,3 +1,6 @@
+import { excitationLoad, StrikePulse } from './excitation';
+import { drumHit } from './drum-clarity';
+import { ContourVoice } from './contour-voice';
 import { impactFor, type StruckFamily, type StruckSettings } from '../core/struck';
 import type { Expression } from '../core/expression';
 import { replacesSample, type Stroke } from './articulation';
@@ -103,6 +106,8 @@ class Modes {
 }
 
 class ImpactVoice {
+  private pulse?:StrikePulse;
+  private contour?:ContourVoice;
   readonly id: string;
   readonly family: StruckFamily;
   private playerVibrato: number;
@@ -123,6 +128,7 @@ class ImpactVoice {
   private contactLevel: number;
   private contactDecay: number;
   private contactTone: number;
+  private clarity:number;
   private snare: number;
   private rattle = 0;
   private noise = 0;
@@ -140,7 +146,8 @@ class ImpactVoice {
   private liftGain=1;
 
   constructor(private rate:number, readonly channel:number, readonly key:number, velocity:number,
-    stroke:Stroke, s:StruckSettings, touch?:Touch, old?:ImpactVoice) {
+    stroke:Stroke, s:StruckSettings, touch?:Touch, old?:ImpactVoice, clarity=0) {
+    if (touch?.contour || touch?.fingerprint) this.contour=new ContourVoice(rate,key,touch.contour,touch.fingerprint,velocity);
     this.id = stroke.stringId;
     this.family = s.family;
     const e=this.gesture=stroke.expression;
@@ -150,6 +157,7 @@ class ImpactVoice {
       :e?.attack==='Stick'?{...hit,hardness:70+.3*hit.hardness,position:.68*hit.position+30}:hit;
     const drum = s.family === 'drums', piano = s.family === 'piano', keys = s.family === 'keys';
     const part = drum ? kit(key) : undefined;
+    this.clarity = drum && drumHit(key) ? clarity : 0;
     const plate = part === 'hat' || part === 'cymbal';
     const technique = drum ? e?.attack==='Ghost'?'ghost':e?.attack==='Brush'?'brush':e?.attack==='Rim'?'rim':p.technique : undefined;
     const brush = technique === 'brush', rim = technique === 'rim' || part === 'snare' && key === 37;
@@ -161,18 +169,26 @@ class ImpactVoice {
       (technique === 'ghost' ? .38 : brush ? .6 : 1);
     // Heavier strikers carry more momentum. A compressed felt tip stiffens
     // under load, shortening the contact and admitting higher modes.
+    const tip=excitationLoad(touch?.excitation,speed);
     const mass = 2 ** ((p.mass - 50) / 52);
-    const energy = .5 * mass * speed ** 2;
+    const energy = .5 * mass * speed ** 2 * (tip ? tip.work**2 : 1);
     const compression = Math.cbrt(energy);
     const hardness = 2 ** ((p.hardness - 50) / 38) * (rim ? 1.65 : brush ? .27 : 1) *
       (.58 + (piano ? 1.35 : .94) * compression);
-    const position = clip(p.position / 100 + gesture * .035,0,1);
-    const duration = Math.sqrt(mass / hardness) / hardness ** .35;
+    const position = clip(p.position / 100 + gesture * .035 + (tip ? tip.angle*tip.blend*.16 : 0),0,1);
+    const duration = Math.sqrt(mass / hardness) / hardness ** .35 * (tip?.duration ?? 1);
+    if (tip) {
+      // Soft felt yields for longer than a metal tip. Spread only the
+      // compliant part over time, retaining a direct initial impact.
+      const seconds=(piano ? .0008 : keys ? .00046 : brush ? .0022 : drum ? .00038 : .00024)*duration;
+      const share=tip.blend*clip((.52+.22*tip.grip+.17*tip.residual)/Math.sqrt(tip.stiff),.18,.96);
+      this.pulse=new StrikePulse(rate,seconds,share);
+    }
     const force = Math.sqrt(2 * energy) * 2 / (1 + mass);
     const strike = (piano ? .058 : keys ? .065 : .063) * force;
     const stiffness = p.stiffness / 100, body = p.resonance / 100, colour = p.character / 100;
     const loss = 2 ** ((p.damping - 50) / 30) / (.63 + .77 * body) / (1 + (touch?.decay ?? 0) / 100);
-    const tilt = 1 + (touch?.tone ?? 0) / 100;
+    const tilt = (1 + (touch?.tone ?? 0) / 100)*(tip ? tip.edge/Math.sqrt(tip.width) : 1);
     const base = drum ? kitPitch(key,part!) * 2 ** ((stiffness - .5) * 1.45) : hz(key);
     const cutoff = Math.max(1.15 * base,(piano ? 2350 : keys ? 3700 : 7300) * tilt / duration);
     const pulse = (frequency:number) => 1 / (1 + (frequency / cutoff) ** 2);
@@ -237,22 +253,27 @@ class ImpactVoice {
       add(.76,body * .44,loss0 * .88);
       add(rim ? 5.1 : 2.74,body * (rim ? .94 : .37),loss0 * 2.6);
       if (rim) add(9.4,.69,loss0 * 4.5);
-      this.stretch = (kick ? 1.35 : .35) * energy / (.65 + stiffness);
+      // Tension rebounds quickly after the hit. A long downward sweep
+      // through the body of the drum sounds like portamento.
+      this.stretch = (kick ? 1.35 : .35) * energy / (.65 + stiffness) * (1-.85*this.clarity);
     }
 
     this.playerVibrato = touch?.vibrato ? 2 ** (touch.vibrato / 1200) - 1 : 0;
     this.tuning = 2 ** ((touch?.pitch ?? 0) / 1200);
-    this.recovery = Math.exp(-1 / (rate * .022));
+    this.recovery = Math.exp(-1 / (rate * (.022-.016*this.clarity)));
     this.tail = Math.round(rate * Math.min(14, .1 + 9 / (loss * loss0)));
     this.end = this.tail;
     this.fade = this.end - Math.ceil(.012 * rate);
     const lift = .012 + .082 * (1 - p.damping / 100) ** 2;
     this.releaseLoss = 1 / (rate * lift * (1 + (touch?.release ?? 0) / 100));
     this.attack = 1 - Math.exp(-1 / (rate * duration * (piano ? .0017 : .00055) * (1 + (touch?.attack ?? 0) / 100)));
-    this.contactTone = 1 - Math.exp(-TAU * Math.min(rate * .4, 4400 / duration) / rate);
-    this.contactDecay = Math.exp(-1 / (rate * duration * (brush ? .065 : plate ? .095 : .008)));
+    this.contactTone = 1 - Math.exp(-TAU * Math.min(rate * .4, (4400+4100*this.clarity) / duration) / rate);
+    const linger=tip ? 1+tip.blend*tip.residual*(.48+tip.slip) : 1;
+    this.contactDecay = Math.exp(-1 / (rate * duration * (brush ? .065 : plate ? .095 : .008)*linger));
     this.contactLevel = (p.noise / 100) * strike * Math.sqrt(hardness) *
-      (brush ? 4.2 : plate ? 2.4 : piano ? .62 : part === 'snare' ? 1.35 : .9);
+      (brush ? 4.2 : plate ? 2.4 : piano ? .62 : part === 'snare' ? 1.35 : .9) *
+      (tip ? 1+tip.blend*(tip.slip-.15) : 1);
+    if (!brush) this.contactLevel*=1+this.clarity*(part==='kick' ? .58 : .22);
     this.snare = part === 'snare' ? colour * p.noise / 100 : 0;
     if (old) {
       this.modes.inherit(old.modes,old.release * old.envelope * (.22 + .58 * body));
@@ -276,7 +297,7 @@ class ImpactVoice {
     return x / 2147483648;
   }
   private strike(force:number) {
-    this.modes.excite(force);
+    this.modes.excite(this.pulse ? this.pulse.start(force) : force);
     this.contact = this.contactLevel * force;
   }
   couple(key:number, velocity:number) {
@@ -304,7 +325,7 @@ class ImpactVoice {
     const bend = (param.pitchWheel - 8192) * param.pitchWheelRange / 8192;
     const tuning = this.tuning * 2 ** ((bend + system.fineTune / 100) / 12);
     const mod = cc[1] / 16256 * .012 + param.pressure / 127 * .003;
-    const tone = 1 - Math.exp(-TAU * (480 + 16000 * (cc[74]/16256) ** 2) / this.rate);
+    const tone = 1 - Math.exp(-TAU * (480 + (16000+15000*this.clarity) * (cc[74]/16256) ** 2) / this.rate);
     const pedal = this.family === 'keys' || this.family === 'piano' ? clip(cc[64]/16256,0,1) : 0;
     const lift = this.off && this.gesture?.release==='gradual' ? this.liftGain : this.off && this.family !== 'drums' ? Math.exp(-this.releaseLoss * (1 - pedal)**2) : 1;
     const choke = Math.exp(-1 / (.004 * this.rate));
@@ -335,6 +356,8 @@ class ImpactVoice {
         this.modes.tune(tuning * (1 + this.stretch + vibrato + movement));
       }
       this.stretch *= this.recovery;
+      const impulse=this.pulse?.step();
+      if (impulse) this.modes.excite(impulse);
       const wave = this.modes.step();
       // Snare wires rattle only while the rear membrane exceeds their gap.
       const collision = Math.max(0,Math.abs(wave) - .0015);
@@ -347,7 +370,8 @@ class ImpactVoice {
       this.filter += tone * (this.envelope * sound - this.filter);
       this.release *= this.choke || this.age >= this.muteAt ? choke : lift;
       const fade = this.age > this.fade ? (this.end - this.age) / (this.end - this.fade) : 1;
-      const out = this.filter * this.release * fade * this.level;
+      const signal=this.filter*this.release;
+      const out=(this.contour ? this.contour.process(signal) : signal)*fade*this.level;
       left[i] += l * out;
       right[i] += r * out;
     }
@@ -371,7 +395,7 @@ export class StruckModel {
   private voices: ImpactVoice[] = [];
   constructor(private rate:number) {}
   get size() { return this.voices.length; }
-  press(channel:number, key:number, velocity:number, stroke:Stroke, touch?:Touch) {
+  press(channel:number, key:number, velocity:number, stroke:Stroke, touch?:Touch, clarity=0) {
     const s = stroke.struck;
     if (!s?.enabled || !s.blend || stroke.sampleOnly || !velocity) return;
     let old:ImpactVoice | undefined;
@@ -386,7 +410,7 @@ export class StruckModel {
       else if (s.family === 'piano') other.couple(key,velocity);
     }
     if (this.voices.length >= 64) this.voices.shift();
-    this.voices.push(new ImpactVoice(this.rate, channel, key, velocity, stroke, s, touch, old));
+    this.voices.push(new ImpactVoice(this.rate, channel, key, velocity, stroke, s, touch, old, clarity));
   }
   lift(channel:number, key:number) {
     for (const voice of this.voices) if (voice.channel === channel && voice.key === key) voice.lift();

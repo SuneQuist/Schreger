@@ -1,4 +1,5 @@
-import { acousticPaths, acoustics, placementFor, spaceTail, usesSpace,
+import type { Track } from '../core/project';
+import { acousticPaths, acoustics, directKit, placementFor, spaceTail, usesSpace,
   type AcousticPath, type Placement, type Receiver, type RecordingSpace } from '../core/space';
 
 // Web Audio runs the graph for both real-time and offline contexts. Update
@@ -68,7 +69,7 @@ class LateField extends Graph {
 
 class Path extends Graph {
   private delay:DelayNode;
-  private level=this.gain();
+  private level=this.gain(0);
   private treble=this.shelf('highshelf');
   private bass?:BiquadFilterNode;
   private pan=this.keep(this.ctx.createStereoPanner());
@@ -99,6 +100,10 @@ class Path extends Graph {
     set(this.level.gain,path.gain*blend,now);
     set(this.pan.pan,path.pan,now);
   }
+  mute(now?:number) {
+    set(this.level.gain,0,now);
+    if (this.diffuse) set(this.diffuse.gain,0,now);
+  }
   close() {
     this.from.disconnect(this.delay);
     super.close();
@@ -107,6 +112,7 @@ class Path extends Graph {
 
 class Source extends Graph {
   readonly input=this.gain();
+  directGain=1;
   private bypass=this.gain(0);
   private stereo=this.gain();
   private mono=this.gain(1,true);
@@ -121,10 +127,16 @@ class Source extends Graph {
     this.input.connect(this.mono).connect(this.focused);
   }
 
-  update(s:RecordingSpace,p:Placement,room:LateField|undefined,now?:number) {
-    const enabled=usesSpace(s);
+  update(s:RecordingSpace,p:Placement,room:LateField|undefined,direct:boolean,now?:number) {
+    const enabled=usesSpace(s) && !direct;
+    this.directGain=enabled?0:1;
     set(this.bypass.gain,enabled?0:1,now);
-    if (!enabled) return;
+    if (!enabled) {
+      // The room may still be live for other instruments. Silence every
+      // return and late send on this source, including pending delay taps.
+      for (const tap of this.paths.values()) tap.mute(now);
+      return;
+    }
     const time=this.active?now:undefined;
     this.active=true;
     const width=s.perspective==='soundboard'?1:p.width/100;
@@ -140,6 +152,7 @@ class Source extends Graph {
     const route=(r:Receiver,blend:number,prefix:string)=>{
       if (!blend) return;
       const [direct,...early]=acousticPaths(s,p,r);
+      this.directGain+=blend*direct.gain;
       if (early.length>limit) early.sort((a,b)=>Math.abs(b.gain)-Math.abs(a.gain));
       // Diffuse radiation falls off more slowly than the direct path. It
       // reaches the network via the same propagation delay as that receiver.
@@ -188,13 +201,17 @@ export class SpaceBus {
   private sources=new Map<string,Source>();
   private late?:LateField;
   private wet:GainNode;
-  constructor(private destination:AudioNode,private settings:RecordingSpace,private trackIds:readonly string[]=[]) {
+  private directIds:Set<string>;
+  constructor(private destination:AudioNode,private settings:RecordingSpace,private trackIds:readonly string[]=[],
+    private tracks:readonly Track[]=[]) {
+    this.directIds=new Set(tracks.filter(directKit).map(t=>t.id));
     this.wet=destination.context.createGain();
     this.wet.gain.value=usesSpace(settings)?1:0;
     this.wet.connect(destination);
     if (usesSpace(settings) && settings.late) this.late=new LateField(this.wet,settings);
   }
   get tail() { return spaceTail(this.settings); }
+  directGain(id:string) { return this.sources.get(id)?.directGain ?? 1; }
   private position(id:string) {
     return placementFor(this.settings,id,Math.max(0,this.trackIds.indexOf(id)),this.trackIds.length);
   }
@@ -202,22 +219,28 @@ export class SpaceBus {
     let source=this.sources.get(id);
     if (!source) {
       source=new Source(this.destination,this.wet,Math.max(1,this.trackIds.length));
-      source.update(this.settings,this.position(id),this.late);
+      source.update(this.settings,this.position(id),this.late,this.directIds.has(id));
       this.sources.set(id,source);
     }
     return source.input;
   }
-  update(s:RecordingSpace) {
+  update(s:RecordingSpace,tracks=this.tracks) {
+    const previousIds=this.directIds;
+    if (tracks!==this.tracks) {
+      this.tracks=tracks;
+      this.directIds=new Set(tracks.filter(directKit).map(t=>t.id));
+    }
     const now=this.destination.context.currentTime;
     const enabled=usesSpace(s);
     const previous=this.settings;
     this.settings=s;
     // The stage emits immutable snapshots. Dragging just one pin should
     // never schedule hundreds of unrelated delay and EQ changes per frame.
-    if (s!==previous && (Object.keys(s) as (keyof RecordingSpace)[]).every(k=>
+    if ((Object.keys(s) as (keyof RecordingSpace)[]).every(k=>
       k==='sources' || k==='ambience' || s[k]===previous[k])) {
       if (enabled) for (const [id,source] of this.sources) {
-        if (previous.sources[id]!==s.sources[id]) source.update(s,this.position(id),this.late,now);
+        if (previous.sources[id]!==s.sources[id] || previousIds.has(id)!==this.directIds.has(id))
+          source.update(s,this.position(id),this.late,this.directIds.has(id),now);
       }
       return;
     }
@@ -228,7 +251,7 @@ export class SpaceBus {
       // each existing direct path. Reconnect those sends without replacing
       // source nodes owned by the instrument and audio-track graph.
     } else if (this.late && enabled) this.late.update(s,now);
-    for (const [id,source] of this.sources) source.update(s,this.position(id),this.late,now);
+    for (const [id,source] of this.sources) source.update(s,this.position(id),this.late,this.directIds.has(id),now);
   }
   close() {
     for (const source of this.sources.values()) source.close();

@@ -2,7 +2,7 @@ import { FAMILIES, isFretted } from './families';
 import { impactControls, STRUCK_FAMILIES, type ImpactSettings } from './struck';
 import { isSustained, timbreKeys, type Timbre } from './sustained';
 import type { ArticulationSettings } from './articulation';
-import type { PhysicalSettings } from './physical';
+import { fretDetailDefaults, pickupDetailDefaults, type PhysicalSettings } from './physical';
 
 // Relative to the active instrument so later edits to shared knobs still work.
 // Retain the family tag if a note is pasted onto an unrelated instrument.
@@ -20,7 +20,7 @@ export const sustainId = (key: Timbre) => ['colour','resonance','release'].inclu
 type Groups = Pick<PhysicalSettings, 'contact'|'strings'|'frets'|'material'|'vibration'|'electronics'|'companion'>
   & { articulation: ArticulationSettings };
 type PhysicalGroup = Exclude<keyof Groups,'articulation'>;
-type NumberKey<T> = { [K in keyof T]-?: T[K] extends number ? K : never }[keyof T] & string;
+type NumberKey<T> = { [K in keyof T]-?: NonNullable<T[K]> extends number ? K : never }[keyof T] & string;
 
 // One allowlist for matching, project validation and playback. Never resolve
 // arbitrary paths from a project file or write into shared performance cells.
@@ -32,7 +32,8 @@ function knob<S extends keyof Groups>(section:S, key:NumberKey<NonNullable<Group
   function get(a:ArticulationSettings):number|undefined {
     const source=group(a);
     if (!source || ('enabled' in source && !source.enabled)) return;
-    return Reflect.get(source,key);
+    return Reflect.get(source,key) ?? (section==='frets'? Reflect.get(fretDetailDefaults,key) :
+      section==='electronics'? Reflect.get(pickupDetailDefaults,key) : undefined);
   }
   function set(a:ArticulationSettings, value:number):ArticulationSettings {
     const n=Math.max(min, Math.min(max,value));
@@ -81,6 +82,9 @@ export const stringKnobs = [
   knob('frets','friction','Fret friction'),
   knob('frets','direction','Strike direction'),
   knob('frets','residual','Residual energy'),
+  knob('frets','reboundTime','Rebound time'),
+  knob('frets','chatter','Fret chatter'),
+  knob('frets','texture','Attack texture'),
   knob('vibration','coupling','Bridge coupling'),
   knob('vibration','body','Body tuning'),
   knob('companion','volume','Companion volume'),
@@ -101,7 +105,14 @@ export const stringKnobs = [
   knob('electronics','resonance','Electrical resonance','pickup'),
   knob('electronics','cable','Cable capacitance','pickup',undefined,50,1500,10,' pF'),
   knob('electronics','tone','Pickup tone','pickup'),
-  knob('electronics','volume','Pickup volume','pickup')
+  knob('electronics','volume','Pickup volume','pickup'),
+  knob('electronics','bridgeDistance','Bridge distance','pickup'),
+  knob('electronics','neckDistance','Neck distance','pickup'),
+  knob('electronics','bridgeAperture','Bridge aperture','pickup'),
+  knob('electronics','neckAperture','Neck aperture','pickup'),
+  knob('electronics','bridgeTone','Bridge tone','pickup'),
+  knob('electronics','neckTone','Neck tone','pickup'),
+  knob('electronics','saturation','Magnetic saturation','pickup')
 ];
 const byId = new Map(stringKnobs.map(k=>[k.id,k]));
 export function offsetStrings(a:ArticulationSettings, offsets:Record<string,number>) {

@@ -26,10 +26,13 @@ export function effectControls(track: Track): MatchField[] {
   const inserts = [
     ['blend','Blend'], ['drive','Drive'], ['body','Body'], ['harmonics','Harmonic saturation'],
     ['cabinet','Cabinet'], ['room','Room'], ['noise','Noise level'],
-    ['brightness','Noise brightness'], ['tail','Noise tail']
+    ['brightness','Noise brightness'], ['tail','Noise tail'],
+    ['transformer','Transformer'], ['grain','Tape texture'], ['drift','Level drift']
   ] as const;
   for (const [key,label] of inserts) {
     if ((key === 'drive' || key === 'blend') && fx.model === 'clean') continue;
+    // Analogue texture is opt-in, independently for each knob.
+    if ((key === 'transformer' || key === 'grain' || key === 'drift') && !fx[key]) continue;
     const fallback = key === 'brightness' || key === 'tail' ? 50 : 0;
     fields.push({
       id:'effects.'+key, label, panel:'Effects', stage:'effects', note:false,
