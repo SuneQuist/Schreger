@@ -187,6 +187,61 @@ function fixture(target) {
     assert.deepEqual(await snapshot(), saved);
     assert.deepEqual(errors, []);
     console.log('Keep, clear, undo and redo preserved the unselected attack and shared controls');
+    await click('Undo');
+    // Undo clears piano-roll selection. Restore the two source attacks for the next search.
+    await click('Close Soundboard');
+    await board.waitFor({state:'detached'});
+    await selectHits(2);
+    await setLength(1);
+    const depth=select('Matching depth');
+    assert.equal(await depth.inputValue(),'quick');
+    const locks=panel.locator('[data-match-locks]');
+    const lock=name=>locks.getByRole('checkbox',{name:'Lock '+name,exact:true});
+    await locks.locator('summary').click();
+    await lock('Material Harmonic decay').check();
+    await lock('Material panel').check();
+    assert.ok(await lock('Material Upper harmonics').isDisabled());
+    await depth.selectOption('detailed');
+    assert.ok(await lock('Material Stiffness').isDisabled());
+    await lock('Material panel').uncheck();
+    assert.ok(await lock('Material Harmonic decay').isChecked());
+    await depth.selectOption('deep');
+    await select('Audition source').selectOption('current');
+    await scope.selectOption('combined');
+    await lock('Effects panel').check();
+    assert.ok(await lock('Effects Cabinet').isDisabled());
+    await lock('Strings panel').check();
+    assert.ok(await lock('Articulation Fret buzz').isDisabled());
+    await page.setViewportSize({width:320,height:740});
+    for(const area of [locks,panel,board.locator('.board-scroll')])
+      assert.ok(await area.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Deep matching overflow');
+    await page.setViewportSize(desktop);
+    await click('Clear all locks');
+    await scope.selectOption('notes');
+    await select('Audition source').selectOption('model');
+    await click('Lock all knobs');
+    assert.ok(await button('Match reference').isDisabled());
+    await lock('Material Upper harmonics').uncheck();
+    await locks.locator('summary').click();
+    await match();
+    assert.ok(await depth.isDisabled());
+    assert.match(await report.innerText(),/Waveform correlation/);
+    assert.equal(await report.locator('.value').count(),2);
+    assert.equal(await page.locator('iframe[data-match-trial]').count(),0);
+    await click('Keep changes');
+    await button('Clear note adjustments').waitFor();
+    const deep=await snapshot();
+    const hits=deep.tracks[0].notes;
+    assert.ok(hits[0].noteColour.offsets.harmonics>0 && hits[1].noteColour.offsets.harmonics<0);
+    for(const n of hits.slice(0,2)){
+      assert.deepEqual(Object.keys(n.noteColour.offsets),['harmonics']);
+      delete n.noteColour;
+    }
+    assert.deepEqual(deep,original);
+    await click('Undo');
+    assert.deepEqual(await snapshot(),original);
+    assert.deepEqual(errors,[]);
+    console.log('Depth, panel/knob locks, 320px layout, Deep audio trials, report, keep and undo passed');
   } catch (e) {
     console.error(await panel.locator('[role=status]').allInnerTexts().catch(() => []));
     throw e;

@@ -188,11 +188,11 @@ export class AudioEngine {
     return { synth, routes };
   }
 
-  private async loadBank(id: string, name: string, data: Blob, validated?: ArrayBuffer): Promise<void> {
+  private async loadBank(id: string, name: string, data: Blob, validated?: ArrayBuffer, outputs = INSTRUMENT_OUTPUTS): Promise<void> {
     // Read the immutable Blob before constructing a worklet, so there is no
     // unattached readiness promise while the file read is still pending.
     const buffer = validated ?? await data.arrayBuffer();
-    const { synth, routes } = this.createSynth(this.effects?.input ?? this.limiter);
+    const { synth, routes } = this.createSynth(this.effects?.input ?? this.limiter, outputs);
     const size = data.size;
 
     try {
@@ -1202,6 +1202,27 @@ export class AudioEngine {
   // its clock is suspended so dense scores cannot outrun the scheduler.
   async renderWav(project: Project, signal: AbortSignal, progress: (fraction: number) => void,
     take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number) {
+    // Offline contexts have no close(). Some browsers retain their worklet
+    // and decoded bank long after disconnecting it. Give each matching trial
+    // a disposable, same-origin owner. No URLs or project data enter the frame.
+    if (!excerptSeconds || trace || take || typeof document==='undefined')
+      return this.renderOffline(OfflineAudioContext, project, signal, progress, take, trace, excerptSeconds);
+    signal.throwIfAborted();
+    const owner=document.createElement('iframe');
+    owner.hidden=true;
+    owner.tabIndex=-1;
+    owner.setAttribute('aria-hidden','true');
+    owner.dataset.matchTrial='';
+    document.body.append(owner);
+    try {
+      const realm=owner.contentWindow as (Window & typeof globalThis) | null;
+      return await this.renderOffline(realm?.OfflineAudioContext ?? OfflineAudioContext,
+        project, signal, progress, take, trace, excerptSeconds);
+    } finally { owner.remove(); }
+  }
+
+  private async renderOffline(Context: typeof OfflineAudioContext, project: Project, signal: AbortSignal,
+    progress: (fraction: number) => void, take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number) {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before exporting audio.');
     signal.throwIfAborted();
@@ -1220,7 +1241,7 @@ export class AudioEngine {
     const frames = Math.round(duration * rate);
     const lead = Math.round(.09 * rate);
     const start = lead / rate;
-    const context = new OfflineAudioContext(2, frames + lead, rate);
+    const context = new Context(2, frames + lead, rate);
     const limiter = outputLimiter(context);
     const renderer = new AudioEngine(context, limiter);
     const inspection=trace ? new RenderInspection() : undefined;
@@ -1236,9 +1257,13 @@ export class AudioEngine {
       await abortable(context.audioWorklet.addModule(`${import.meta.env.BASE_URL}audio/spessasynth_processor.min.js`), stop);
       renderer.effects = new MasterEffects(context, limiter, 'master');
       const banks = new Set(plan.lanes.map(lane => this.bankFor(lane.track.instrument)));
+      // A reference trial only needs the main mix and one instrument return.
+      // Two outputs have special monitor semantics in createSynth.
+      const outputs = excerptSeconds && new Set(plan.lanes.map(l=>l.sourceTrackId ?? l.track.id)).size===1
+        ? 3 : INSTRUMENT_OUTPUTS;
       for (const bank of banks) {
         stop.throwIfAborted();
-        await abortable(renderer.loadBank(bank.id, bank.name, bank.data), stop);
+        await abortable(renderer.loadBank(bank.id, bank.name, bank.data, undefined, outputs), stop);
       }
       const channels = await acquireBankChannels(plan.lanes.map(lane => renderer.bankFor(lane.track.instrument)),
         () => context.currentTime, () => stop.aborted, stop);

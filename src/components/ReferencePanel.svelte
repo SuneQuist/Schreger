@@ -6,6 +6,8 @@
   import { isSustained } from '../core/sustained';
   import { familyOf,isStruck } from '../core/modelling';
   import { matchReference, applyMatch, clearNoteAdjustments, type MatchResult, type MatchScope } from '../audio/match-reference';
+  import MatchLocks from './MatchLocks.svelte';
+  import { matchFields, isLocked, type MatchDepth } from '../audio/match-fields';
   import StringInspection from './StringInspection.svelte';
   import SignalInspection from './SignalInspection.svelte';
   import { clipAudio, type SignalTrace } from '../audio/inspect-render';
@@ -56,6 +58,29 @@
   let ref=$state.raw<Reading>(),before=$state.raw<Reading>(),after=$state.raw<Reading>();
   let matchScope=$state<MatchScope>('notes');
   let scope=$derived(mode==='notes'?matchScope:'instrument');
+  let depth=$state<MatchDepth>('quick');
+  let fields=$derived(matchFields(original,depth,scope,route==='model'));
+  let locked=$state.raw<string[]>([]);
+  let lockKey=$derived('schreger.reference.locks.1.'+source.id+'.'+profile.id);
+  let available=$derived(fields.filter(f=>!isLocked(f,locked)).length);
+  $effect(()=>{
+    const key=lockKey;
+    try {
+      const list=JSON.parse(sessionStorage.getItem(key)??'[]');
+      locked=Array.isArray(list) ? list.filter(i=>typeof i==='string') : [];
+    } catch { locked=[]; }
+  });
+  function saveLocks(next:string[]){
+    locked=next;
+    matched=undefined;
+    try { sessionStorage.setItem(lockKey,JSON.stringify(next)); }
+    catch { message='Locks will last until this panel closes.'; }
+  }
+  function changeDepth(next:MatchDepth){
+    depth=next;
+    if(depth==='quick'&&matchScope==='combined')matchScope='notes';
+    matched=undefined;
+  }
   let matched=$state.raw<MatchResult>();
   let interim=$state.raw<MatchResult>();
   let playbackRow:HTMLDivElement;
@@ -222,7 +247,7 @@
 
   async function findMatch(){
     const audio=engine;
-    if(!audio||!file||blocked||route==='sample'||!profile.fields.length||proposed)return;
+    if(!audio||!file||blocked||route==='sample'||!available||proposed)return;
     const job=begin('Measuring A and B…');
     try {
       const target=readRef();
@@ -232,7 +257,8 @@
       job.signal.throwIfAborted();
       before=initial;info=details;
       const result=await matchReference({
-        session,seconds:length,scope,reference:target.clip,before:initial.clip,signal:job.signal,
+        session,seconds:length,scope,depth,locked,original,modelOnly:route==='model',
+        reference:target.clip,before:initial.clip,signal:job.signal,
         onImprovement:result=>{interim=result;},
         render:(trial,index,limit,label)=>{
           progress='Trying '+label+' · '+index+' of up to '+limit;
@@ -466,26 +492,49 @@
   </div>
   <div class="matching">
     <div class="row">
-      <button class="match-button" disabled={!file||!engine||blocked||proposed||route==='sample'||!profile.fields.length}
+      <button class="match-button" disabled={!file||!engine||blocked||proposed||route==='sample'||!available}
         onclick={findMatch}>Match reference</button>
+      <label class="inline">Matching depth
+        <select value={depth} disabled={blocked||proposed} onchange={e=>changeDepth(e.currentTarget.value as MatchDepth)}>
+          <option value="quick">Quick</option>
+          <option value="detailed">Detailed</option>
+          <option value="deep">Deep</option>
+        </select>
+      </label>
       {#if mode==='notes'}
         <label class="inline">Apply changes to
           <select bind:value={matchScope} disabled={blocked||proposed} onchange={()=>matched=undefined}>
             <option value="notes">Selected notes only</option>
             <option value="instrument">Whole instrument</option>
+            {#if depth!=='quick'}<option value="combined">Notes + shared controls</option>{/if}
           </select>
         </label>
       {/if}
     </div>
     {#if route==='sample'}
       <small>Use Current blend or Model only to match the instrument.</small>
-    {:else if !profile.fields.length}
-      <small>Tone is automated. Matching leaves that curve unchanged.</small>
+    {:else if !fields.length}
+      <small>No knobs are available in this scope. Automated controls stay fixed. Try a different depth or scope.</small>
     {:else}
+      <small>
+        {#if depth==='quick'}
+          Quick tries the main tone controls. Align the first attack in A and B for the best result.
+        {:else}
+          {depth==='deep'?'Deep also compares the aligned waveform and its level over time.':'Detailed explores more controls on the active sound source.'}
+          {#if scope==='notes'}
+            Choose Notes + shared controls to include {depth==='deep'?'instrument effects and enabled EQ or dynamics':'shared knobs'}.
+          {:else if depth==='deep'}
+            Includes instrument effects and enabled EQ or dynamics. Master and Recording Space stay fixed.
+          {/if}
+          Longer searches can take several minutes. You can preview the best result early.
+        {/if}
+      </small>
+      <MatchLocks {fields} {scope} {locked} disabled={blocked||proposed} onchange={saveLocks}/>
+      {#if !available}<small>Unlock a knob or panel to match.</small>{/if}
       {#if !canApply}<small>Preview only. Enable the physical model on the instrument to keep a match.</small>{/if}
-      <small>Align the first attack in A and B. Use an isolated recording of the same notes.
-        {scope==='notes'?'Only audible selected notes in the window can change. Chords and very close attacks are measured together.':
-          'This previews shared knobs for the whole instrument.'}
+      <small>{scope==='notes'?'Only audible selected notes in the window can change. Chords and very close attacks are measured together.':
+        scope==='combined'?'Per-note adjustments stay on the selection. Shared settings affect the whole instrument, including unselected notes.':
+        'This previews shared knobs for the whole instrument.'}
         {modified && !proposed?' Matching starts from B and replaces a manual preview only if it improves the result.':''}</small>
     {/if}
     {#if adjustedNotes && !proposed}
@@ -514,12 +563,22 @@
       {#if proposed}
         <strong>C · Adjusted preview</strong>
         <small>Measured difference from A fell by {fmt(100*(1-matched.error/matched.initialError))}% across {matched.trials} {matched.trials===1?'trial':'trials'}.
-          This compares tone, attack and decay at matched levels. Listen before keeping it.</small>
+          {depth==='deep'?'Deep weighs tone, dynamics and waveform shape.':'This compares tone, attack and decay at matched levels.'} Listen before keeping it.</small>
+        {#if depth==='deep'}
+          <div class="alignment">
+            <span>Waveform correlation · {fmt(matched.waveBefore.correlation)} → {fmt(matched.waveAfter.correlation)}</span>
+            <span>Envelope error · {fmt(matched.waveBefore.envelopeError)} → {fmt(matched.waveAfter.envelopeError)}</span>
+            <span>Lag · {fmt(matched.waveBefore.lagMs)} → {fmt(matched.waveAfter.lagMs)} ms</span>
+          </div>
+          <small>Correlation closer to ±1 means a similar shape. Negative values mean opposite polarity. Lower envelope error is better.
+            Alignment measures up to 8 ms of lag without moving notes.</small>
+        {/if}
         {#if scope==='notes'}
           <small>{matched.rows.length} of {selection.length} selected notes would change · {matched.groups} {matched.groups===1?'window':'windows'}.
             Adjustments follow the instrument knobs. Protected notes stay unchanged.</small>
         {:else}
-          <small>These settings affect the whole instrument, including unselected notes.</small>
+          {#if matched.patch.instrument}<small>Shared settings affect the whole instrument, including unselected notes.</small>
+          {:else}<small>Only selected notes would change.</small>{/if}
         {/if}
         {#if ref.confidence>.65 && before.confidence>.65 && Math.abs(ref.hz/before.hz-1)>.055}
           <small>The detected pitches differ. Check the trim and selected notes. Matching never rewrites pitch.</small>
@@ -530,7 +589,7 @@
               <strong>{row.name}{row.start===undefined?'':' · '+fmt(row.start)+' s'}</strong>
               <div>
                 {#each row.changes as change}
-                  <div class="value"><span>{change.label}</span><span>{fmt(change.from)} → {fmt(change.to)}</span></div>
+                  <div class="value"><span>{depth==='quick'?'':change.panel+' · '}{change.label}</span><span>{fmt(change.from)} → {fmt(change.to)}{depth==='quick'?'':change.unit??''}</span></div>
                 {/each}
               </div>
             </div>
@@ -679,6 +738,8 @@
   .row,.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
   .row>label:not(.inline){flex:1}
   .matching,.results{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:10px;background:#282c2c;border-left:2px solid #89d9ca}
+  .alignment{display:flex;flex-wrap:wrap;gap:6px 16px;color:#d1cbfc;font-size:12px}
+  .matching select{max-width:100%;min-width:0}
   .match-button{background:#324641;color:#b5eddf;border-color:#587d74}
   .match-button:enabled:hover{background:#405b53}
   .results{background:#2c2932;--ink:#d1cbfc;border-color:#bcb7fc}

@@ -1,12 +1,13 @@
 import type { Expression } from '../core/expression';
-import { isSustained, type Sustained } from '../core/sustained';
+import { impactId, offsetStrings, sustainId } from '../core/note-colour';
+import { isSustained, timbreKeys, type Sustained } from '../core/sustained';
 import { fallbackTechnique, type NoteActions, DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from '../core/articulation';
 import type { Note, Track } from '../core/project';
 import type { TempoMap } from '../core/tempo';
 import type { StringPosition } from './string-layout';
 import { activeImpact, familyOf, modelTuning } from '../core/modelling';
 import { isFretted } from '../core/families';
-import { impactFor, type StruckSettings } from '../core/struck';
+import { impactControls, impactFor, type StruckSettings } from '../core/struck';
 import { random01 } from './feel';
 
 // Only this value object crosses the worklet boundary. Do not retain source
@@ -43,22 +44,20 @@ export function resolveNoteColour(stroke: Stroke, key: number): Stroke {
   const { noteOffsets: offsets, sustained, struck, settings } = stroke;
   if (!offsets) return stroke;
   const add = (value: number, field: string) => Math.max(0, Math.min(100, value + (offsets[field] ?? 0)));
-  if (sustained) return { ...stroke, sustained: { ...sustained,
-    colour: add(sustained.colour, 'colour'), resonance: add(sustained.resonance, 'resonance'),
-    release: add(sustained.release, 'release') } };
+  if (sustained) {
+    const voice = { ...sustained };
+    for (const k of timbreKeys) voice[k] = add(sustained[k], sustainId(k));
+    return { ...stroke, sustained: voice };
+  }
   if (struck) {
     // The local drum settings replace global ones for this key alone.
     const hit = impactFor(struck, key);
-    return { ...stroke, struck: { ...struck, ...hit, technique: hit.technique, overrides: undefined,
-      hardness: add(hit.hardness, 'hardness'), damping: add(hit.damping, 'damping') } };
+    const voice = { ...struck, ...hit, technique: hit.technique, overrides: undefined };
+    for (const [k] of impactControls(struck.family)) voice[k] = add(hit[k], impactId(k));
+    return { ...stroke, struck: voice };
   }
-  const p = settings.physical;
-  if (!p?.enabled) return stroke;
-  return { ...stroke, settings: { ...settings, physical: { ...p,
-    contact: { ...p.contact, hardness: add(p.contact.hardness, 'hardness') },
-    material: { ...p.material, harmonics: add(p.material.harmonics, 'harmonics'), decay: add(p.material.decay, 'decay') },
-    strings: { ...p.strings, pickup: add(p.strings.pickup, 'pickup') }
-  } } };
+  if (!settings.physical?.enabled) return stroke;
+  return { ...stroke, settings: offsetStrings(settings, offsets) };
 }
 
 export function activeStroke(stroke?: Stroke): stroke is Stroke {

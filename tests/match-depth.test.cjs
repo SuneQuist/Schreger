@@ -1,0 +1,108 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const load = name => require(path.join(process.env.STUDIO_TEST_BUILD || path.resolve('.test-build'), name));
+const { createProject, makeNote, parseProject, PPQ } = load('core/project');
+const { DEFAULT_ARTICULATION } = load('core/articulation');
+const { newStringModel } = load('core/modelling');
+const { cleanMix } = load('core/mix');
+const { slapEq, slapCompressor } = load('core/processing');
+const { matchFields, panelLock, isLocked, adjustField } = load('audio/match-fields');
+const { applyMatch, matchReference } = load('audio/match-reference');
+const { auditionProject } = load('audio/reference');
+
+function project() {
+  const song=createProject(), t=song.tracks[0];
+  t.modelling={override:'bass'};
+  t.articulation={...DEFAULT_ARTICULATION,blend:50,physical:newStringModel('bass')};
+  t.mixEffects={...cleanMix,model:'amp',drive:38,processing:{eq:slapEq(),compressor:slapCompressor()}};
+  t.notes=[makeNote(43,0,PPQ,98),makeNote(43,PPQ,PPQ,80)];
+  return song;
+}
+function signal(x,y=0) {
+  const left=Float32Array.from({length:1600},(_,i)=>
+    .25*Math.cos(i*.04*Math.PI)+.003*x*Math.sin(i*.22*Math.PI)+.003*y*Math.sin(i*.67*Math.PI));
+  return {left,right:left,rate:16000};
+}
+function options(song){
+  const [t]=song.tracks, seconds=.1;
+  const session=auditionProject(song,t,{mode:'notes',selection:[t.notes[0].id],seconds});
+  return {session,seconds,scope:'combined',depth:'deep',before:signal(0),reference:signal(35),signal:new AbortController().signal};
+}
+
+test('modes expose the active signal path, preserve user automation and bound logarithmic moves',()=>{
+  const [t]=project().tracks;
+  const ids=(...a)=>matchFields(t,...a).map(f=>f.id);
+  assert.deepEqual(ids('quick','notes'),['harmonics','decay','hardness','pickup']);
+  const detailed=ids('detailed','notes');
+  assert.ok(detailed.includes('material.density') && detailed.includes('articulation.strength'));
+  assert.ok(!detailed.includes('effects.drive'));
+  assert.deepEqual(ids('deep','notes'),detailed);
+  assert.ok(!ids('deep','instrument',true).includes('model.blend'));
+  assert.ok(!ids('deep','instrument',true).includes('sound.attack'));
+  const all=matchFields(t,'deep','combined');
+  assert.equal(new Set(all.map(f=>f.id)).size,all.length);
+  assert.ok(all.some(f=>f.id==='effects.cabinet') && all.some(f=>f.id==='compressor.knee'));
+  assert.ok(!all.some(f=>f.id.includes('master')||f.id==='sound.volume'||f.id==='sound.pitch'));
+  const frequency=all.find(f=>f.id==='eq.1.frequency');
+  assert.ok(adjustField(frequency,1000,.1)<2100);
+  assert.equal(adjustField(frequency,19500,.1),20000);
+  t.automation=[{tick:0,parameter:'tone',value:8,curve:'step'}];
+  assert.ok(!ids('deep','combined').includes('tone'));
+});
+
+test('panel and individual locks guard all trials and an all-locked search never renders', async()=>{
+  const song=project(), [t]=song.tracks, base=options(song);
+  const fields=matchFields(t,'quick','notes');
+  const locked=[panelLock('Material'),'hardness','pickup'];
+  assert.ok(fields.every(f=>isLocked(f,locked)));
+  await assert.rejects(matchReference({...base,depth:'quick',locked,render:()=>assert.fail()}),/Unlock/);
+  const changes=[];
+  const match=await matchReference({...base,depth:'quick',scope:'notes',locked:locked.slice(0,2),
+    render:async({tracks:[trial]})=>{
+      const offsets=trial.notes[0].noteColour.offsets;
+      assert.deepEqual(Object.keys(offsets),['pickup']);
+      changes.push(offsets.pickup);
+      return signal(offsets.pickup);
+    }});
+  assert.ok(changes.length && match.rows.length);
+  assert.equal(match.patch.instrument,undefined);
+});
+
+test('Deep combines one note offset with an insert, preserving locks and unselected notes after reload',async()=>{
+  const song=project(), [t]=song.tracks;
+  t.notes[0].noteColour={profile:'bass:material',offsets:{hardness:-4}};
+  const base=options(song);
+  const original=structuredClone(song);
+  const locked=matchFields(t,'deep','combined').map(f=>f.id).filter(k=>!['articulation.strength','effects.drive'].includes(k));
+  const result=await matchReference({...base,locked,reference:signal(23,16),
+    render:async({tracks:[trial]},i,n)=>{
+      assert.ok(i<=n);
+      assert.equal(trial.notes[0].noteColour.offsets.hardness,-4);
+      assert.equal(trial.mixEffects.processing,t.mixEffects.processing);
+      return signal(trial.notes[0].noteColour.offsets['articulation.strength']??0,trial.mixEffects.drive-38);
+    }});
+  assert.deepEqual(song,original);
+  assert.ok(result.error<1e-10);
+  assert.equal(result.rows.length,2);
+  assert.deepEqual(result.patch.instrument,{'effects.drive':54});
+  const kept=applyMatch(t,result.patch);
+  assert.equal(kept.notes[1],t.notes[1]);
+  assert.equal(kept.mixEffects.drive,54);
+  assert.equal(kept.articulation,t.articulation);
+  const reopened=parseProject(JSON.stringify({...song,tracks:[kept]})).tracks[0];
+  assert.deepEqual(reopened.notes[0].noteColour.offsets,{hardness:-4,'articulation.strength':23});
+  assert.equal(reopened.mixEffects.drive,54);
+});
+
+test('Deep compares samples and reports polarity while leaving the score timeline untouched',async()=>{
+  const song=project(), opts=options(song);
+  const ref=opts.reference;
+  const inverted=ref.left.map(x=>-x);
+  const before={...ref,left:inverted,right:inverted};
+  const match=await matchReference({...opts,before,render:()=>assert.fail('identical shape')});
+  assert.ok(match.waveBefore.correlation<-.9999);
+  assert.ok(match.error<1e-8);
+  assert.equal(match.trials,0);
+  assert.deepEqual(match.rows,[]);
+});
