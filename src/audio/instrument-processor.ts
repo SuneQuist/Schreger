@@ -45,7 +45,7 @@ class StudioCore extends BasicSynthesizerCore {
     let shape: AttackShape | undefined;
     if (get) synth.getVoices = (channel, key, velocity) => {
       const voices = get(channel, key, velocity);
-      return shape ? shapeVoices(voices, shape) : voices;
+      return shape ? shapeVoices(voices, shape, synth.midiChannels[channel].midiControllers[74] >> 7) : voices;
     };
     const on = synth.noteOn.bind(synth);
     const off = synth.noteOff.bind(synth);

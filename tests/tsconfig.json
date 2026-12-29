@@ -25,6 +25,7 @@
     "../src/audio/bass-model.ts",
     "../src/audio/struck-model.ts",
     "../src/audio/reference.ts",
+    "../src/audio/match-reference.ts",
     "../src/audio/inspection-analysis.ts",
     "../src/audio/inspect-render.ts",
     "../src/audio/sustained-model.ts",

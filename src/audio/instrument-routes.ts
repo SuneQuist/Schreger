@@ -1,5 +1,6 @@
 import { MasterEffects } from './master-effects';
 import type { AttackShape } from './voice-touch';
+import { resolveNoteColour } from './articulation';
 import { hasEffects, type MixEffects } from '../core/mix';
 
 // One stereo return per project instrument, plus live and overdub sources.
@@ -50,6 +51,7 @@ export class InstrumentRoutes {
 
   // Same MessagePort as the immediately following scheduled noteOn.
   shape(channel: number, key: number, shape: AttackShape, time?: number) {
+    if (shape.stroke?.noteOffsets) shape = { ...shape, stroke: resolveNoteColour(shape.stroke, key) };
     this.node.port.postMessage({ type: 'attackShape', id: channel * 128 + key, shape, time });
   }
 

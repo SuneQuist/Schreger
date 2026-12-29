@@ -6,12 +6,13 @@ import type { TempoMap } from '../core/tempo';
 import type { StringPosition } from './string-layout';
 import { activeImpact, familyOf, modelTuning } from '../core/modelling';
 import { isFretted } from '../core/families';
-import type { StruckSettings } from '../core/struck';
+import { impactFor, type StruckSettings } from '../core/struck';
 import { random01 } from './feel';
 
 // Only this value object crosses the worklet boundary. Do not retain source
 // notes, projects, controller curves or presets in a resonating string.
 export interface Stroke {
+  noteOffsets?: Record<string, number>;
   electric?: boolean;
   struck?: StruckSettings;
   sustained?: Sustained;
@@ -34,6 +35,30 @@ export interface Stroke {
   fromAge?: number;
   // A velocity crossfade needs both SF voices but exactly one physical voice.
   sampleOnly?: boolean;
+}
+
+// Resolve a note's relative controls only as it is sent to the synthesizer.
+// The planner's settings cells can still change after a play cursor is built.
+export function resolveNoteColour(stroke: Stroke, key: number): Stroke {
+  const { noteOffsets: offsets, sustained, struck, settings } = stroke;
+  if (!offsets) return stroke;
+  const add = (value: number, field: string) => Math.max(0, Math.min(100, value + (offsets[field] ?? 0)));
+  if (sustained) return { ...stroke, sustained: { ...sustained,
+    colour: add(sustained.colour, 'colour'), resonance: add(sustained.resonance, 'resonance'),
+    release: add(sustained.release, 'release') } };
+  if (struck) {
+    // The local drum settings replace global ones for this key alone.
+    const hit = impactFor(struck, key);
+    return { ...stroke, struck: { ...struck, ...hit, technique: hit.technique, overrides: undefined,
+      hardness: add(hit.hardness, 'hardness'), damping: add(hit.damping, 'damping') } };
+  }
+  const p = settings.physical;
+  if (!p?.enabled) return stroke;
+  return { ...stroke, settings: { ...settings, physical: { ...p,
+    contact: { ...p.contact, hardness: add(p.contact.hardness, 'hardness') },
+    material: { ...p.material, harmonics: add(p.material.harmonics, 'harmonics'), decay: add(p.material.decay, 'decay') },
+    strings: { ...p.strings, pickup: add(p.strings.pickup, 'pickup') }
+  } } };
 }
 
 export function activeStroke(stroke?: Stroke): stroke is Stroke {

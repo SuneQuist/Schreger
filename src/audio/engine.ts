@@ -1200,7 +1200,8 @@ export class AudioEngine {
   // A separate offline graph uses the identical worklet, instrument inserts,
   // master bus, decoded clips and controller path. Feed bounded batches while
   // its clock is suspended so dense scores cannot outrun the scheduler.
-  async renderWav(project: Project, signal: AbortSignal, progress: (fraction: number) => void, take?: VoiceTake, trace?:TraceRequest) {
+  async renderWav(project: Project, signal: AbortSignal, progress: (fraction: number) => void,
+    take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number) {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before exporting audio.');
     signal.throwIfAborted();
@@ -1209,7 +1210,11 @@ export class AudioEngine {
     if (!plan.events.length && !audio.length && !(take?.enabled && take.volume &&
         voiceSlice(voiceTime(project, take), take.buffer.duration, 0, plan.end)))
       throw Error('Add notes, an audible audio track or a voice take first.');
-    const duration = plan.end + Math.max(2,spaceTail(project.space)+expressionTail(plan));
+    // Reference matching only reads the start of each WAV. Skip rendering
+    // the unused release tail without changing the plan, effects or latency.
+    const full = plan.end + Math.max(2,spaceTail(project.space)+expressionTail(plan));
+    const duration = !trace && !take && excerptSeconds && excerptSeconds > 0
+      ? Math.min(full, excerptSeconds + .02) : full;
     if (duration > 600) throw Error('WAV export currently supports up to ten minutes of audio.');
     const rate = this.context.sampleRate;
     const frames = Math.round(duration * rate);

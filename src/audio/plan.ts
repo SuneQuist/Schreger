@@ -10,7 +10,7 @@ import type { Note } from '../core/project';
 import { random01, blendAttenuation, type Touch } from './feel';
 import { musicianPlan, timedNote } from './musicians';
 export { random01 } from './feel';
-import { MAX_VOLUME } from '../core/mix';
+import { MAX_VOLUME, straight } from '../core/mix';
 import { alternateTrack, chooseAlternate } from './variation';
 import { sampledAutomation, hasAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS, type AutomationPoint } from '../core/automation';
 import { audibleTracks, songTicks, clamp, type Project, type Track } from '../core/project';
@@ -118,6 +118,8 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
     // Keep an editable settings cell, separate from immutable project history.
     // Time windows, monitor isolation and loop cursors share the same cell.
     const settings = { ...(source.articulation ?? DEFAULT_ARTICULATION) };
+    const colourProfile = family + (sustained?.blend ? ':sustained' : struck?.blend ? ':impact' :
+      strings && settings.enabled && settings.blend && settings.physical?.enabled ? ':material' : ':sound');
     const positions = articulated ? stringLayout(source, runs.flatMap(r => r.track.notes), tempo) : undefined;
     const part=perform?.(source,runs,positions);
     // Link to the closest sounding predecessor of a distinct attack group.
@@ -169,6 +171,14 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
       const boundaries = source.feel?.timing || part?.size ? points.map(point => tempo.secondsAt(point.tick)) : [];
       const repetition = track.sound.repetition;
       const alternate = alternateTrack(track);
+      // Shapes are queued per channel and pitch. If a later strike has a
+      // private filter change, earlier plain strikes need a neutral entry
+      // so they cannot consume its shape during scheduler lookahead.
+      const toneKeys = new Set<number>();
+      if (colourProfile.endsWith(':sound') && !hasAutomation(track, 'tone')) {
+        for (const note of track.notes)
+          if (note.noteColour?.profile === colourProfile && note.noteColour.offsets.tone) toneKeys.add(note.key);
+      }
 
       for (let voice = 0; voice < repetition.voices; voice++) {
         // A lane can host different pitches, but not overlapping instances of the same pitch.
@@ -189,9 +199,13 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
         })
           .sort((left, right) => left.start - right.start || left.note.id.localeCompare(right.note.id));
 
-        for (const { note, start, finish, touch } of notes) {
+        for (const { note, start, finish, touch: performance } of notes) {
           const position = positions?.get(note);
           const stroke = sustained?.enabled ? sustainedStroke(source,note,voice,sustained,project.seed,finish-start,links.get(note)) : struck ? impactStroke(source,note,voice,struck,project.seed,finish-start) : position && strokeFor(source, note, voice, position, settings, project.seed, finish - start, tempo);
+          const offsets = note.noteColour?.profile === colourProfile ? note.noteColour.offsets : undefined;
+          if (offsets && stroke && !colourProfile.endsWith(':sound')) stroke.noteOffsets = offsets;
+          const touch = toneKeys.has(note.key)
+            ? { ...(performance ?? { ...straight, seed: 0 }), noteTone: offsets?.tone ?? 0 } : performance;
           const offs: Event[] = [];
           if (position) {
             const voices = timings.get(note) ?? [];

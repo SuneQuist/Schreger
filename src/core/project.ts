@@ -3,6 +3,7 @@ import { readEnsemble, readMusician, type Ensemble, type Musician } from './musi
 import { readModelling, type Modelling } from './modelling';
 import { readProcessing } from './processing';
 import { readPhysical } from './physical';
+import { readNoteColour, type NoteColour } from './note-colour';
 import { readActions, type NoteActions, ARTICULATIONS, DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from './articulation';
 import { MAX_VOLUME, type MixEffects, type Feel, feelLimits, profiles, studioControls } from './mix';
 import { additionalSoundDefaults, readAutomation, migrateLegacyVolume, MAX_AUTOMATION_POINTS, type AutomationPoint } from './automation';
@@ -44,6 +45,7 @@ export interface Note {
   velocity: number;
   articulation?: Articulation;
   actions?: NoteActions;
+  noteColour?: NoteColour;
   fingering?: Fingering;
   notation?: {
     spelling?: string;
@@ -661,6 +663,7 @@ export function parseProject(text: string): Project {
     }
 
     if (noteData.actions !== undefined) note.actions = readActions(noteData.actions);
+    if (noteData.noteColour !== undefined) note.noteColour = readNoteColour(noteData.noteColour);
     if (noteData.fingering !== undefined)
       note.fingering = { string: readNumber(readObject(noteData.fingering).string, 0, 11, true) };
 

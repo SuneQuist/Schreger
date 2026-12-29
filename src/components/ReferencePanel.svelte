@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onDestroy, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import { MEDIA, clamp, type Track, type Project } from '../core/project';
   import { noteName } from '../core/instruments';
   import { isFretted } from '../core/families';
   import { isSustained } from '../core/sustained';
   import { familyOf,isStruck } from '../core/modelling';
+  import { matchReference, applyMatch, clearNoteAdjustments, type MatchResult, type MatchScope } from '../audio/match-reference';
   import StringInspection from './StringInspection.svelte';
   import SignalInspection from './SignalInspection.svelte';
   import { clipAudio, type SignalTrace } from '../audio/inspect-render';
@@ -53,6 +54,17 @@
   let room=$state(false);
   let phase=$state(0),partial=$state(1);
   let ref=$state.raw<Reading>(),before=$state.raw<Reading>(),after=$state.raw<Reading>();
+  let matchScope=$state<MatchScope>('notes');
+  let scope=$derived(mode==='notes'?matchScope:'instrument');
+  let matched=$state.raw<MatchResult>();
+  let interim=$state.raw<MatchResult>();
+  let playbackRow:HTMLDivElement;
+  let proposed=$derived(!!matched?.rows.length);
+  let adjustedNotes=$derived.by(()=>{
+    if (!selection.length) return 0;
+    const ids=new Set(selection);
+    return source.notes.filter(n=>!n.protected && n.noteColour && ids.has(n.id)).length;
+  });
   let rows=$derived([ref,before,after].filter((x):x is Reading=>!!x));
   let advice=$derived(route!=='sample'&&ref&&before?suggestion(ref,before,original):undefined);
   let stageList=$derived.by(()=>{
@@ -81,6 +93,7 @@
   function stop(){
     request?.abort();
     request=undefined;
+    interim=undefined;
     progress='';
     if(play){ play.onended=null; play.stop(); play.disconnect(); play=undefined; }
     active='';
@@ -90,12 +103,16 @@
   function invalidate(clearRef=false){
     stop();
     if(clearRef) ref=undefined;
-    before=after=undefined;info=undefined;trace=undefined;
+    before=after=undefined;info=undefined;trace=undefined;matched=undefined;
     message='';
   }
   $effect(()=>{
     void score; void source; void selection;
-    untrack(()=>{invalidate();draft={};evolving=undefined;if(!canModel)route='current';});
+    untrack(()=>{
+      invalidate();draft={};evolving=undefined;
+      if(!canModel)route='current';
+      if(mode==='notes' && !selection.length)mode='pitch';
+    });
   });
 
   const storageKey=$derived('schreger.reference.1.'+profile.id);
@@ -123,11 +140,11 @@
     writePresets([{name,values:sliders},...rest]);
   }
   function adjust(value:Colour) {
-    stop(); draft=value; after=undefined; message='';
+    stop(); draft=value; after=undefined; matched=undefined; message='';
     if(tracedC)trace=undefined;
   }
   function apply() {
-    if(!canApply||!modified||blocked||!after)return;
+    if(!canApply||!modified||blocked||!after||proposed)return;
     stop();
     onPerformance({...score, tracks:score.tracks.map(t=>t.id===source.id?previewVibration(applyColour(t,sliders),evolving):t)});
   }
@@ -186,22 +203,97 @@
     if(!file)throw Error('Choose a WAV or MP3 first.');
     return ref??(ref=analyse(cut(file,from,length)));
   }
+  function excerpt(): Excerpt {
+    return {path:route,mode,key,velocity,start,seconds:length,selection,room,master};
+  }
+
+  // Decode the very same offline WAV that Compare audio uses. A match never
+  // touches project history or the live instrument while trying candidates.
+  async function renderClip(audio:AudioEngine, session:Project, job:AbortController,
+    notify:(p:number)=>void, receive?:(data:SignalTrace)=>void, trial=false) {
+    const seconds=length;
+    const blob=await audio.renderWav(session,job.signal,p=>{if(!job.signal.aborted)notify(p);},
+      undefined,receive?{seconds,receive}:undefined,trial?seconds:undefined);
+    job.signal.throwIfAborted();
+    const generated=await audio.voiceContext.decodeAudioData(await blob.arrayBuffer());
+    job.signal.throwIfAborted();
+    return cut(generated,0,seconds);
+  }
+
+  async function findMatch(){
+    const audio=engine;
+    if(!audio||!file||blocked||route==='sample'||!profile.fields.length||proposed)return;
+    const job=begin('Measuring A and B…');
+    try {
+      const target=readRef();
+      const session=auditionProject(score,source,excerpt());
+      const details=auditionInfo(session);
+      const initial=before??analyse(await renderClip(audio,session,job,()=>{}));
+      job.signal.throwIfAborted();
+      before=initial;info=details;
+      const result=await matchReference({
+        session,seconds:length,scope,reference:target.clip,before:initial.clip,signal:job.signal,
+        onImprovement:result=>{interim=result;},
+        render:(trial,index,limit,label)=>{
+          progress='Trying '+label+' · '+index+' of up to '+limit;
+          return renderClip(audio,trial,job,()=>{},undefined,true);
+        }
+      });
+      job.signal.throwIfAborted();
+      reviewMatch(result);
+    }catch(e){report(e,job);}
+  }
+  function reviewMatch(result:MatchResult){
+    // A verified candidate already contains the rendered audio. Cancelling
+    // further trials cannot replace it when a pending decode finishes.
+    const reading=result.rows.length ? analyse(result.clip) : undefined;
+    stop();
+    if(reading){
+      after=reading;
+      if(tracedC)trace=undefined;
+      draft={};evolving=undefined;
+    }
+    matched=result;
+    void tick().then(()=>{
+      if(matched===result)playbackRow?.scrollIntoView({block:'start',inline:'nearest'});
+    });
+  }
+  function keepMatch(){
+    if(!matched||!proposed||!after||!canApply||blocked)return;
+    const updated=applyMatch(source,matched.patch);
+    stop();
+    onPerformance({...score,tracks:score.tracks.map(t=>t.id===source.id?updated:t)});
+  }
+  function discardMatch(){
+    stop();
+    if(proposed){
+      after=undefined;
+      if(tracedC)trace=undefined;
+    }
+    matched=undefined;
+    message='Preview discarded. Your settings are unchanged.';
+  }
+  function clearAdjustments(){
+    if(blocked||!adjustedNotes||proposed)return;
+    stop();
+    onPerformance({...score,tracks:score.tracks.map(t=>t.id===source.id?clearNoteAdjustments(t,selection):t)});
+  }
+
   async function render(tweak=false,inspect=false){
     if(!engine||blocked||(!file&&!inspect))return;
     const job=begin('Analysing…');
     try{
       if(file)readRef();
-      const session=auditionProject(score,tweak?previewVibration(applyColour(original,sliders),evolving):source,
-        {path:route,mode,key,velocity,start,seconds:length,selection,room,master});
+      const instrument=!tweak?source:proposed && matched?applyMatch(original,matched.patch):
+        previewVibration(applyColour(original,sliders),evolving);
+      const session=auditionProject(score,instrument,excerpt());
       const details=auditionInfo(session);
       let capture:SignalTrace|undefined;
-      const blob=await engine.renderWav(session,job.signal,p=>{if(!job.signal.aborted)progress='Rendering '+Math.round(p*100)+'%';},
-        undefined,inspect?{seconds:length,receive:data=>{capture=data;}}:undefined);
-      if(job.signal.aborted)return;
-      const generated=await engine.voiceContext.decodeAudioData(await blob.arrayBuffer());
-      if(job.signal.aborted)return;
-      const result=analyse(cut(generated,0,length));
-      if(tweak)after=result;else {before=result;if(!inspect)after=undefined;}
+      const clip=await renderClip(engine,session,job,p=>progress='Rendering '+Math.round(p*100)+'%',
+        inspect?data=>{capture=data;}:undefined);
+      job.signal.throwIfAborted();
+      const result=analyse(clip);
+      if(tweak)after=result;else {before=result;if(!inspect&&!proposed)after=undefined;}
       if(!tweak || inspect) {trace=capture;tracedC=tweak;}
       if(!tweak)info=details;
       stop();
@@ -372,23 +464,97 @@
       {/if}
     </div>
   </div>
-  <div class="row actions">
+  <div class="matching">
+    <div class="row">
+      <button class="match-button" disabled={!file||!engine||blocked||proposed||route==='sample'||!profile.fields.length}
+        onclick={findMatch}>Match reference</button>
+      {#if mode==='notes'}
+        <label class="inline">Apply changes to
+          <select bind:value={matchScope} disabled={blocked||proposed} onchange={()=>matched=undefined}>
+            <option value="notes">Selected notes only</option>
+            <option value="instrument">Whole instrument</option>
+          </select>
+        </label>
+      {/if}
+    </div>
+    {#if route==='sample'}
+      <small>Use Current blend or Model only to match the instrument.</small>
+    {:else if !profile.fields.length}
+      <small>Tone is automated. Matching leaves that curve unchanged.</small>
+    {:else}
+      {#if !canApply}<small>Preview only. Enable the physical model on the instrument to keep a match.</small>{/if}
+      <small>Align the first attack in A and B. Use an isolated recording of the same notes.
+        {scope==='notes'?'Only audible selected notes in the window can change. Chords and very close attacks are measured together.':
+          'This previews shared knobs for the whole instrument.'}
+        {modified && !proposed?' Matching starts from B and replaces a manual preview only if it improves the result.':''}</small>
+    {/if}
+    {#if adjustedNotes && !proposed}
+      <div class="row">
+        <small>{adjustedNotes} selected {adjustedNotes===1?'note has':'notes have'} saved tone adjustments.</small>
+        <button disabled={blocked} onclick={clearAdjustments}>Clear note adjustments</button>
+      </div>
+    {/if}
+  </div>
+
+  <div class="row actions" bind:this={playbackRow}>
     <button class="primary" disabled={!file||!engine||blocked} onclick={()=>render()}>Compare audio</button>
     {#if file}<button disabled={blocked||!engine} aria-pressed={active===title[0]} onclick={()=>listen(0)}>Play A</button>{/if}
     {#if before && file}<button disabled={blocked||!engine} aria-pressed={active===title[1]} onclick={()=>listen(1)}>Play B</button>{/if}
     {#if after && file}<button disabled={blocked||!engine} aria-pressed={active===title[2]} onclick={()=>listen(2)}>Play C</button>{/if}
+    {#if interim}<button onclick={()=>interim && reviewMatch(interim)}>Preview best so far</button>{/if}
     {#if testing}<button onclick={stop}>{progress?'Cancel':'Stop comparison'}</button>{/if}
     <label class="inline"><input type="checkbox" checked={match} disabled={blocked} onchange={()=>{stop();match=!match;}}/>Match RMS level</label>
   </div>
   <small role="status">{progress || message || (active?'Playing '+active:playing?'Pause the song to compare.':!engine?'Enable audio to render and listen.':
+    proposed?'A · Reference    B · Original    C · Adjusted':
     'Level matching adjusts playback only. Equal average levels can still sound different in loudness.')}</small>
+
+  {#if matched && before && ref}
+    <div class="results" role="region" aria-label="Reference match results">
+      {#if proposed}
+        <strong>C · Adjusted preview</strong>
+        <small>Measured difference from A fell by {fmt(100*(1-matched.error/matched.initialError))}% across {matched.trials} {matched.trials===1?'trial':'trials'}.
+          This compares tone, attack and decay at matched levels. Listen before keeping it.</small>
+        {#if scope==='notes'}
+          <small>{matched.rows.length} of {selection.length} selected notes would change · {matched.groups} {matched.groups===1?'window':'windows'}.
+            Adjustments follow the instrument knobs. Protected notes stay unchanged.</small>
+        {:else}
+          <small>These settings affect the whole instrument, including unselected notes.</small>
+        {/if}
+        {#if ref.confidence>.65 && before.confidence>.65 && Math.abs(ref.hz/before.hz-1)>.055}
+          <small>The detected pitches differ. Check the trim and selected notes. Matching never rewrites pitch.</small>
+        {/if}
+        <div class="changes">
+          {#each matched.rows as row}
+            <div class="change">
+              <strong>{row.name}{row.start===undefined?'':' · '+fmt(row.start)+' s'}</strong>
+              <div>
+                {#each row.changes as change}
+                  <div class="value"><span>{change.label}</span><span>{fmt(change.from)} → {fmt(change.to)}</span></div>
+                {/each}
+              </div>
+            </div>
+          {/each}
+        </div>
+        <div class="row">
+          <button class="primary" disabled={!canApply||blocked} onclick={keepMatch}>Keep changes</button>
+          <button disabled={blocked} onclick={discardMatch}>Discard changes</button>
+        </div>
+        <small>{canApply?'Nothing is saved until you keep it. Undo restores the previous settings in one step.':
+          'This model is enabled only for audition. Enable it on the instrument to keep a match.'}</small>
+      {:else}
+        <small>{matched.initialError<.005?'A and B already measure very close.':'No tested settings brought B closer to A. Try a tighter trim or a more isolated recording.'}
+          Your instrument is unchanged.</small>
+      {/if}
+    </div>
+  {/if}
 
   <details data-inspection bind:open={inspecting} ontoggle={e=>{if(!e.currentTarget.open&&active==='inspection')stop();}}>
     <summary>Signal inspection</summary>
     <small>Capture up to two seconds from the start of the excerpt. Select a note in the piano roll to inspect its written gesture. A recording is optional.</small>
     <div class="row">
       <button disabled={blocked||!engine} onclick={()=>render(false,true)}>Inspect B</button>
-      {#if route!=='sample' && modified && before}
+      {#if route!=='sample' && (modified||proposed) && before}
         <button disabled={blocked||!engine} onclick={()=>render(true,true)}>Inspect C</button>
       {/if}
       {#if trace}<small>{tracedC?'C · Adjusted':'B · Instrument'} · {fmt(trace.seconds*1000)} ms · {trace.sampleAttacks} SoundFont attacks</small>{/if}
@@ -449,6 +615,8 @@
 
   {#if route==='sample'}
     <small>Choose Model only or Current blend to preview adjustments.</small>
+  {:else if proposed}
+    <small>Keep or discard the match to continue adjusting knobs manually.</small>
   {:else if profile.fields.length}
     <details>
       <summary>Try a change · {profile.id.endsWith(':material')?'String material':profile.id.endsWith(':impact')?'Impact':profile.id.endsWith(':sustained')?'Sustained model':'SoundFont'}</summary>
@@ -510,7 +678,15 @@
   label{display:grid;gap:5px;font-size:13px;min-width:0}
   .row,.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
   .row>label:not(.inline){flex:1}
-  .actions{padding:3px 0}
+  .matching,.results{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:10px;background:#282c2c;border-left:2px solid #89d9ca}
+  .match-button{background:#324641;color:#b5eddf;border-color:#587d74}
+  .match-button:enabled:hover{background:#405b53}
+  .results{background:#2c2932;--ink:#d1cbfc;border-color:#bcb7fc}
+  .changes{max-height:210px;overflow:auto;overscroll-behavior:contain}
+  .change{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:5px 12px;border-top:1px solid #484550;padding:7px 4px;line-height:1.55}
+  .value{display:flex;justify-content:space-between;flex-wrap:wrap;gap:2px 8px}
+  .value span:last-child{white-space:nowrap;color:#e4e0ff}
+  .actions{padding:3px 0;scroll-margin-top:12px}
   .summary{border-left:2px solid #ebbd7a;padding-left:9px;display:grid;gap:4px;--ink:#ebbd7a}
   details{min-width:0}
   button,input,select{min-width:0;max-width:100%;min-height:32px;font-size:13px;overflow-wrap:anywhere}

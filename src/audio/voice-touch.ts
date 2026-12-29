@@ -22,7 +22,7 @@ export interface VoiceSource {
   getVoices(channel: number, key: number, velocity: number): SourceVoice[];
 }
 
-export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
+export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 64) {
   const { touch, attenuation } = shape;
   if (!voices.length || voices.some(v => !(v.generators instanceof Int16Array) || v.generators.length < 54))
     return voices;
@@ -61,6 +61,14 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape) {
       scale(36, touch.decay);
       scale(38, touch.release);
       scale(8, touch.tone);
+      // Per-note equivalent of the default bipolar CC74 modulator, in
+      // cents. Read the channel at note-on and leave every other key alone.
+      if (touch.noteTone && g[8] !== -32768) {
+        const base = Math.round(toneCC * 100 / 127);
+        const effective = Math.max(0, Math.min(100, base + touch.noteTone));
+        const cents = (Math.round(effective * 127 / 100) - toneCC) * (4800 / 64);
+        g[8] = Math.max(-32767, Math.min(32767, g[8] + cents));
+      }
     }
     // Sample-domain edits are private to the struck key. The string model
     // owns linked attacks and dead strikes, which never reach this hook.

@@ -89,6 +89,7 @@ const controls: Setting[] = [
     requires: 'Compare with', hint: 'Choose Test note under Compare with.' })),
   { panel: 'reference', label: 'Source start', target: 'Source start · s', keywords: 'passage',
     requires: 'Compare with', hint: 'Choose Source passage under Compare with.' },
+  { panel: 'reference', label: 'Match reference', keywords: 'automatic tune knobs adjust selected notes timbre target fit compare sound' },
   { panel: 'reference', label: 'Compare audio', keywords: 'analyze analyse reference spectrum waves' },
   { panel: 'reference', label: 'Signal inspection', summary: 'details[data-inspection] > summary',
     keywords: 'inspect waveform spectrum harmonics frequency analysis compare time window band expected pitch partial spectrogram overlay onset trace' },
