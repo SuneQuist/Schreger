@@ -1,7 +1,7 @@
 <script lang="ts">
   import { patchId, type Patch, type Track } from '../core/project';
   import { DEFAULT_ARTICULATION, type ArticulationSettings } from '../core/articulation';
-  import { familyOf, frettedPreset } from '../core/modelling';
+  import { familyOf, newStringModel } from '../core/modelling';
   import { FAMILIES } from '../core/families';
   import PickupPanel from './PickupPanel.svelte';
   import { FRET_MATERIALS, defaultVibration, defaultFrets, MATERIALS, DEFAULT_PHYSICAL as defaults, materialPreset, eightStringBass,
@@ -20,9 +20,9 @@
   } = $props();
 
   let base = $derived(track.articulation ?? DEFAULT_ARTICULATION);
-  let p = $derived(base.physical ?? defaults);
-  let c = $derived(p.companion);
   let family=$derived(familyOf(track));
+  let p = $derived(base.physical ?? { ...newStringModel(family), enabled:false });
+  let c = $derived(p.companion);
   const fretDefaults=defaultFrets();
   let frets=$derived(p.frets ?? { ...fretDefaults, enabled:false });
   const fretControls=[
@@ -82,7 +82,7 @@
         <option value="eco">Eco</option><option value="standard">Standard</option><option value="high">High</option>
       </select>
     </label>
-    <button disabled={disabled || playing} onclick={()=>update({...frettedPreset(family),vibration:defaultVibration()})}>Load {FAMILIES.find(v=>v.id===family)?.label} model</button>
+    <button disabled={disabled || playing} onclick={()=>update(newStringModel(family))}>Load {FAMILIES.find(v=>v.id===family)?.label} model</button>
     {#if family==='bass'}
       <button disabled={disabled || playing} onclick={()=>update({...eightStringBass(),frets:defaultFrets(),vibration:defaultVibration()})}>Eight-string bass</button>
     {/if}
@@ -93,7 +93,8 @@
     {:else if p.enabled && !base.blend}Raise Simulation blend in Articulation to hear the string model.
     {:else}Adjusting these controls enables the physical model. Use Articulation to bypass all simulation.{/if}
   </small>
-  <small>Higher quality keeps more overtones and uses more processing power.</small>
+  <small>Higher quality keeps more overtones and uses more processing power.
+    {#if p.enabled && !p.vibration?.enabled}Classic uses a sparse upper register. Enable Evolving harmonics in Strings for a lifted Pop and denser overtones.{/if}</small>
 {/snippet}
 
 {#snippet materialPicker()}
@@ -169,7 +170,7 @@
       </AdvancedControls>
       <PickupPanel {p} {family} disabled={locked} {update} />
       <div class="row divided">
-        <label><input type="checkbox" checked={!!p.frets?.enabled && p.enabled && base.enabled} disabled={locked}
+        <label><input type="checkbox" checked={frets.enabled} disabled={locked}
           onchange={e=>update({frets:{...frets,enabled:e.currentTarget.checked}})} /> Dynamic fret contact</label>
         {#if frets.enabled}
           <label>Fret material
@@ -180,7 +181,7 @@
         {/if}
       </div>
       {#if frets.enabled}
-        <small>Hard strikes bounce off the frets. Fret material changes the edge of each collision.</small>
+        <small>Lower action or pull the string further to reach the frets. Fret material changes the rebound.</small>
         <AdvancedControls label="Advanced fret contact">
           <div class="physical-knobs">
             {#each fretControls as [key,label]}

@@ -37,7 +37,7 @@
     <div>
       <label><input type="checkbox" checked={v.enabled} {disabled}
         onchange={ev=>update({vibration:{...v,enabled:ev.currentTarget.checked}})} /> Evolving harmonics</label>
-      <small>Use more vibration modes, technique-specific releases and energy transfer at the bridge. High quality extends the upper range.</small>
+      <small>Pop lifts the string and Slap drives it toward the frets. Turn off to use Classic.</small>
     </div>
     {#if family === 'bass' || family === 'electric'}
       <div>

@@ -5,6 +5,7 @@
   import { isFretted } from '../core/families';
   import { isSustained } from '../core/sustained';
   import { familyOf,isStruck } from '../core/modelling';
+  import StringInspection from './StringInspection.svelte';
   import SignalInspection from './SignalInspection.svelte';
   import { clipAudio, type SignalTrace } from '../audio/inspect-render';
   import type { InspectionStage } from '../audio/inspection-analysis';
@@ -37,8 +38,6 @@
   let info=$state.raw<ReturnType<typeof auditionInfo>>();
   let trace=$state.raw<SignalTrace>();
   let tracedC=$state(false);
-  let strike=$derived(trace?.attacks[0]);
-  let initialEnergy=$derived(strike?.partials.reduce((sum,m)=>sum+m.energy,0)||1);
   let origin=$derived(Object.fromEntries(profile.fields.map(field=>[field.id,field.value])));
   let draft=$state.raw<Colour>({});
   let sliders=$derived({...origin,...draft});
@@ -395,23 +394,8 @@
       {#if trace}<small>{tracedC?'C · Adjusted':'B · Instrument'} · {fmt(trace.seconds*1000)} ms · {trace.sampleAttacks} SoundFont attacks</small>{/if}
     </div>
     {#if inspecting && trace && info}
-      {#if strike}
-        <details>
-          <summary>String excitation · {strike.modes} modes · {strike.impacts} fret contacts</summary>
-          <small>{strike.gesture} · {strike.evolving?'Evolving':'Classic'} · {fmt(strike.position*100)}% along the string · highest mode {fmt(strike.highestHz)} Hz · rise constant {fmt(strike.riseMs)} ms</small>
-          <small>First mode displacement {fmt(strike.displacement*1000)} and velocity coordinate {fmt(strike.speed*1000)} in relative units × 1,000. Negative displacement points away from the frets.</small>
-          <small>Initial mode shares use squared model coordinates. Loss is the initial amplitude decay rate. Pickup weights can be negative when phase is reversed.</small>
-          <div class="modal-list">
-            <table aria-label="Initial string modes">
-              <thead><tr><th>Mode</th><th>Hz</th><th>Share</th><th>Loss / s</th><th>Pickup</th></tr></thead>
-              <tbody>
-                {#each strike.partials as mode}
-                  <tr><td>{mode.n}</td><td>{fmt(mode.hz)}</td><td>{fmt(mode.energy*100/initialEnergy)}%</td><td>{fmt(mode.loss)}</td><td>{strike.spatial?fmt(mode.weight):'—'}</td></tr>
-                {/each}
-              </tbody>
-            </table>
-          </div>
-        </details>
+      {#if trace.attacks.length}
+        <StringInspection attacks={trace.attacks} />
       {/if}
       <SignalInspection stages={stageList} pitchHz={440*2**((info.key-69)/12)} onlisten={listenStage} onstop={stop} disabled={blocked||!engine}/>
     {/if}
@@ -529,9 +513,6 @@
   .actions{padding:3px 0}
   .summary{border-left:2px solid #ebbd7a;padding-left:9px;display:grid;gap:4px;--ink:#ebbd7a}
   details{min-width:0}
-  .modal-list{max-height:210px;overflow:auto}
-  .modal-list th:first-child{text-align:right;width:14%}
-  .modal-list thead{position:sticky;top:0;background:#292929}
   button,input,select{min-width:0;max-width:100%;min-height:32px;font-size:13px;overflow-wrap:anywhere}
   button[aria-pressed=true]{background:#354a50;color:#b9f4f3;outline:1px solid #79a8bc}
   input[type=number]{width:100%}

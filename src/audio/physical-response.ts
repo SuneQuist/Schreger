@@ -36,7 +36,7 @@ export function physicalResponse(p: PhysicalSettings, course: number) {
     modes: p.quality === 'eco' ? 9 : p.quality === 'high' ? 30 : 18,
     dispersion: (m.inharmonicity / 50) ** 2 * 2 ** ((m.stiffness - 50) / 34) *
       (gauge / length) ** 2 / tension,
-    displacement, roughness,
+    displacement, roughness, tension,
     pitchRise: Math.min(2.4, displacement / Math.sqrt(tension)),
     // Upper-mode losses are independent of upper-mode excitation.
     damping: 2 ** ((m.damping - 50) / 34) / (resonance * Math.sqrt(length)),

@@ -143,7 +143,7 @@ export function highQualityRender(project:Project):Project {
 
 // Factory voicings are only loaded by an explicit action. Keep old projects
 // and reference renders on their original loss and contact equations.
-import { DEFAULT_PHYSICAL, defaultFrets, materialPreset, type PhysicalSettings } from './physical';
+import { DEFAULT_PHYSICAL, defaultFrets, defaultVibration, materialPreset, type PhysicalSettings } from './physical';
 export function frettedPreset(family:Family):PhysicalSettings {
   const bass=family==='bass', acoustic=family==='acoustic', nylon=family==='nylon';
   return { ...DEFAULT_PHYSICAL, enabled:true,
@@ -154,4 +154,10 @@ export function frettedPreset(family:Family):PhysicalSettings {
     contact:{ ...DEFAULT_PHYSICAL.contact, hardness:nylon?36:acoustic?58:50 },
     companion:{ ...DEFAULT_PHYSICAL.companion }
   };
+}
+
+// Apply only on first setup, explicit factory loads and temporary auditions.
+// An existing physical profile without a vibration field always means Classic.
+export function newStringModel(family: Family): PhysicalSettings {
+  return { ...frettedPreset(family), vibration:defaultVibration() };
 }

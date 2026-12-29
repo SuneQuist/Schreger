@@ -2,7 +2,7 @@ import { isSustained, defaultSustained, withSustained } from '../core/sustained'
 import { createProject, PPQ, type Track } from '../core/project';
 import { DEFAULT_ARTICULATION, type Articulation } from '../core/articulation';
 import { isFretted } from '../core/families';
-import { activeImpact, familyOf, frettedPreset, isStruck, withImpact } from '../core/modelling';
+import { activeImpact, familyOf, newStringModel, isStruck, withImpact } from '../core/modelling';
 import { defaultStruck } from '../core/struck';
 import { pcmWav } from '../export/wav';
 
@@ -26,7 +26,7 @@ export function velocityProject(source:Track, key:number, articulation:Articulat
   };
   if (mode!=='sample' && isFretted(family)) {
     const s=source.articulation ?? DEFAULT_ARTICULATION;
-    const p=s.physical ?? (mode==='model' ? frettedPreset(family) : undefined);
+    const p=s.physical ?? (mode==='model' ? newStringModel(family) : undefined);
     const physical=p && {...p,enabled:mode==='model' || p.enabled,companion:{
       ...p.companion,enabled:!single && p.companion.enabled,alternate:undefined
     }};

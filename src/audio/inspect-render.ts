@@ -100,7 +100,9 @@ export class RenderInspection {
         if(attack.frets || attack.evolving)
           add('Free vibration','Diagnostic sum of initial modes with pitch and damping, without further fret or bridge interaction.',p.free,true);
         add('String vibration',attack.spatial?'Modes after contact and coupling, before spatial pickup weighting.':'Modal sum. This voice incorporates listening position in its initial state.',p.vibration,true);
-        if(attack.spatial) add('Pickup response','String modes weighted by the sensing position before envelope, contact sound and electronics.',p.pickup,true);
+        if(attack.spatial) add('Pickup response',attack.diagnostics?.velocityPickup
+          ? 'String velocity at the pickup, before the next fret reaction, envelope, contact sound and electronics.'
+          : 'String modes weighted by the sensing position before envelope, contact sound and electronics.',p.pickup,true);
         if(p.circuitIn) add('Shaped string','With contact, envelope and tone before optional electronics and the output knee.',p.circuitIn,true);
       }
       const model=attack || plan.events.some(e=>e.on && activeStroke(e.stroke) && attackVelocity(e)>0);

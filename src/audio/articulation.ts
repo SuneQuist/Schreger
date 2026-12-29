@@ -12,6 +12,7 @@ import { random01 } from './feel';
 // Only this value object crosses the worklet boundary. Do not retain source
 // notes, projects, controller curves or presets in a resonating string.
 export interface Stroke {
+  electric?: boolean;
   struck?: StruckSettings;
   sustained?: Sustained;
   expression?: Expression;
@@ -54,11 +55,13 @@ export function strokeFor(track: Track, note: Note, voice: number, position: Str
   settings: ArticulationSettings, seed: number, duration: number, tempo?: TempoMap): Stroke {
   const { open, fret, string, from } = position;
   const tuning = modelTuning(track);
+  const family = familyOf(track);
   const neighbour = tuning[string + 1] ?? tuning[string - 1];
   const a = note.actions?.expression?.family ? undefined : note.actions;
   const kind = a ? fallbackTechnique(a) : note.articulation ?? 'normal';
   return {
     kind, settings, open, fret, neighbour, duration,
+    electric:family==='bass' || family==='electric',
     ...(a && { strike: a.strike }),
     ...(a?.expression && {expression:a.expression}),
     ...(a && a.mute !== 'none' && { mute: a.mute }),

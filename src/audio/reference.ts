@@ -9,7 +9,7 @@ import { sliceAutomation,hasAutomation } from '../core/automation';
 import { notesForWindow } from '../core/arrangement-render';
 import type { TestSource } from './velocity-test';
 import { defaultSustained, isSustained, withSustained } from '../core/sustained';
-import { isStruck, familyOf, frettedPreset, activeImpact, withImpact } from '../core/modelling';
+import { isStruck, familyOf, newStringModel, activeImpact, withImpact } from '../core/modelling';
 import { defaultStruck, impactControls } from '../core/struck';
 import { TempoMap } from '../core/tempo';
 import { clamp, PPQ, type Project, type Track } from '../core/project';
@@ -176,7 +176,7 @@ export function auditionSource(track:Track,path:TestSource='current'):Track {
   if(path==='sample')return {...track,articulation:undefined,modelling:{override:family}};
   if(isFretted(family)){
     const a=track.articulation??DEFAULT_ARTICULATION;
-    const p=a.physical??frettedPreset(family);
+    const p=a.physical??newStringModel(family);
     // An explicit alternate partner is a sample even at a 100% main blend.
     return {...track,modelling:{override:family},articulation:{...a,enabled:true,blend:100,
       physical:{...p,enabled:true,companion:{...p.companion,alternate:undefined}}}};
