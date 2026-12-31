@@ -2,7 +2,8 @@ import { normalSettings, bareSettings } from './soundfont-comparison';
 import { sectionsForTrack } from '../core/arrangement';
 import { barBoundaries, barTicks, songTicks, type ArrangementSection, type Project, type SoundSettings, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
-import type { Lane, PlaybackPlan } from './plan';
+import { timingAllowed } from '../core/string-timing';
+import { attackVelocity, type Event, type Lane, type PlaybackPlan } from './plan';
 import { positionAtElapsed, type PlaybackWindow } from './transport';
 
 interface SourceSound {
@@ -13,6 +14,28 @@ interface SourceSound {
 interface SoundWindow {
   id: string;
   start: number;
+}
+
+// Undo can restore the same physical controls in a different field order.
+type Controls = Record<string, unknown>;
+function sameControls(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k =>
+    Object.hasOwn(b, k) && sameControls((a as Controls)[k], (b as Controls)[k]));
+}
+
+// A late attack keeps its original lift, leaving less time for the measured
+// return. Strip only this launch, never mutate the cursor or the shared plan.
+// The monitor remaps lane indices, so both dispatchers pass the lane itself.
+export function liveEvent(event: Event, lane: Lane, live: LiveSoundState | undefined,
+  window: PlaybackWindow, onTimeElapsed?: number): Event {
+  const stroke = event.stroke;
+  if (!event.on || !stroke?.supportDelay48) return event;
+  if (onTimeElapsed !== undefined && live?.acceptsTiming(lane, event, positionAtElapsed(window, onTimeElapsed)))
+    return event;
+  return { ...event, stroke: { ...stroke, supportDelay48: undefined } };
 }
 
 // The note plan is immutable while playing. Sound edits have their own live
@@ -29,13 +52,37 @@ export class LiveSoundState {
   private ticks: number;
   private bars: number[];
 
+  // Approved timing starts with no room or inserts. Follow reversible live
+  // changes here as well as sound previews and the plan's editable cells.
+  private readonly initialMaster: number;
+  master: number;
+  space = false;
+  masterInsert = false;
+  readonly trackInserts = new Set<string>();
+  private approved = new Map<string, {
+    sound: SoundSettings;
+    articulation: Track['articulation'];
+    velocities: { cell: { value: number }; initial: number }[];
+  }>();
+
   constructor(project: Project, plan: PlaybackPlan, private normal = false, private bare = false) {
+    this.initialMaster = this.master = project.masterVolume;
     this.meter = barTicks(project);
     this.ticks = songTicks(project);
     this.bars = barBoundaries(project, project.bars);
     const tempo = new TempoMap(project);
-    for (const track of project.tracks)
+    for (const track of project.tracks) {
       this.sync(track);
+      if (track.stringTiming && timingAllowed(project, track)) {
+        // Keep a small independent snapshot, even for an in-place edit to
+        // a nested control. Velocity cells can affect neighbouring attacks.
+        const cells = plan.attacks?.get(track.id);
+        this.approved.set(track.id, {
+          sound: structuredClone(track.sound), articulation: structuredClone(track.articulation),
+          velocities: cells ? Array.from(cells.values(), cell => ({ cell, initial: cell.value })) : []
+        });
+      }
+    }
 
     const boundaries = new Set<number>();
     for (const lane of plan.lanes) {
@@ -50,6 +97,16 @@ export class LiveSoundState {
         boundaries.add(window.start);
     }
     this.boundaries = [...boundaries].sort((left, right) => left - right);
+  }
+
+  acceptsTiming(lane: Lane, event: Event, position: number): boolean {
+    const id = lane.sourceTrackId ?? lane.track.id;
+    const fit = this.approved.get(id);
+    return !!fit && this.master === this.initialMaster && !this.space && !this.masterInsert && !this.trackInserts.has(id) &&
+      attackVelocity(event) === event.stroke?.supportVelocity &&
+      sameControls(fit.articulation, event.stroke?.settings) &&
+      sameControls(fit.sound, this.trackAt(lane, position).sound) &&
+      fit.velocities.every(({ cell, initial }) => cell.value === initial);
   }
 
   sync(track: Track): void {

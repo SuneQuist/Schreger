@@ -15,6 +15,7 @@
     "noEmitOnError": true
   },
   "files": [
+    "../src/audio/check-string-timing.ts",
     "../src/audio/phrase-reuse.ts", "../src/audio/soundfont-comparison.ts",
     "../src/core/ring-preview.ts",
     "../src/audio/match-phrase.ts",

@@ -235,3 +235,28 @@ test('Aligned link comparison respects the following transition, one-dB margin a
  assert.equal(endingContrasts(target.clip,{at:0,next:Infinity}),undefined);
  assert.equal(endingContrasts({...target.clip,right:new Float32Array(0)},target),undefined);
 });
+
+test('a supported turn adds one synchronized render and discards stale third-take evidence',async()=>{
+ const {song,t,approved}=sample(),{device,calls}=player(),cache=slapComparisons(),part={seconds:2,seek:0};
+ const signal=new AbortController().signal;
+ const pair=await cache.compare(device,song,approved,t.id,part,signal);
+ const score={...approved,seed:approved.seed+1};
+ const run=()=>cache.trial(device,song,t.id,part,pair,score,signal);
+ const set=await run();
+ assert.equal(set.takes[0],pair.takes[0]);assert.equal(set.takes[1],pair.takes[1]);
+ assert.equal(set.takes.length,3);assert.equal(cache.retainedBytes,192);
+ assert(cache.currentTrial(device,song,t.id,part,score));
+ assert(!cache.currentTrial(device,song,t.id,part,{...score,bpm:111}));
+ assert(!cache.currentTrial(device,song,t.id,{...part,seek:1},score));
+ assert.equal(await run(),set);assert.equal(calls.length,3);
+ const old=device.renderProbe;
+ let finish;
+ device.renderProbe=async(...args)=>{await new Promise(r=>finish=r);return old(...args)};
+ score.seed++;
+ const pending=run();
+ device.generalDigest='replaced';finish();
+ await assert.rejects(pending,{name:'AbortError'});
+ assert.equal(cache.retainedBytes,128);
+ cache.dropPreview();assert.equal(cache.retainedBytes,64);
+ assert.equal(await run(),undefined);cache.clear();assert.equal(cache.retainedBytes,0);
+});

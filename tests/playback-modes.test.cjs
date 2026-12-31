@@ -140,3 +140,135 @@ test('Deep compares plain electric string alternatives against the reference and
  }
  assert.deepEqual(p,before);
 });
+test('String readouts stop at both gates and require clean, complete windows',()=>{
+ const x=wave(.4);
+ assert.equal(stringWindows(x,0,.075).upper,undefined);
+ assert.ok(stringWindows(x,0,.1).upper>0);
+ const short=stringWindows(x,0,.3,.05,.334);
+ assert.ok(short.attack<0 && short.release<0);
+ assert.equal(short.upper,undefined);
+ assert.equal(short.body,undefined);
+ assert.equal(short.next,undefined);
+ assert.equal(short.releaseVsGate,undefined);
+ assert.equal(stringWindows(x,0,.249,.05).release,undefined);
+ assert.equal(stringWindows(x,0,undefined,.801).release,undefined);
+ assert.ok(stringWindows(x,0,undefined,.8).release<0);
+ assert.equal(stringWindows(x,0,undefined,.799).late,undefined);
+ assert.equal(stringWindows(x,0,.8,.6,undefined,false).release,undefined);
+ x.left.fill(1e-5,9600);
+ assert.equal(stringWindows(x,0,.8,.6).release,undefined);
+ x.left.fill(.01,9600);x.left.fill(.1,11600);
+ assert.equal(stringWindows(x,0,.8,.6).release,undefined);
+});
+test('Symmetric Hann one-shot spectrum includes DC and Nyquist without changing periodic scoring bins',()=>{
+ const {frameMeter}=load('audio/spectrum');
+ const left=Float32Array.from([1,1,1,1,1]),right=Float32Array.from([1,-1,1,-1,1]);
+ const before=frameMeter(8)(left,right);
+ const powers=frameMeter(8,'readout')(left,right);
+ assert.equal(powers.length,5);
+ assert.equal(before.length,4);assert.equal(before[0],0);
+ for(let i=0;i<5;i++){
+   const h=Math.cos(Math.PI*i/4);
+   assert.ok(Math.abs(powers[i]-((1+h)**2+(1-h)**2))<1e-10);
+ }
+ assert.deepEqual(frameMeter(8)(left,right),before);
+});
+test('String timings use the played gate and lookahead, including a second note in the same scoring group',()=>{
+ const {stringTimes,stringProbeSeconds,stringReadout}=load('audio/string-readout');
+ const {matchSegments}=load('audio/match-reference');
+ const {p,t}=setup();t.sound.reverb=0;
+ t.notes=[makeNote(43,0,1728,100)];
+ assert.equal(stringProbeSeconds(p,48000),1.11);
+ assert.equal(stringProbeSeconds(p,44100),1.11);
+ const times=stringTimes(p,48000);
+ assert.equal(times.end,.906);assert.equal(times.at,.006);
+ p.mixEffects={processing:{limiter:{enabled:true,lookahead:10,truePeak:true}}};
+ assert.equal(stringProbeSeconds(p,48000),1.12);
+ assert.equal(stringTimes(p,48000).at,800/48000);
+ p.mixEffects=undefined;
+ t.notes=[makeNote(43,0,48,100),makeNote(46,48,144,90)];
+ assert.equal(matchSegments(p,1).length,1);
+ const rapid=stringTimes(p,16000);
+ assert.equal(rapid.next,.031);
+ const w=stringReadout(wave(.4),rapid);
+ assert.equal(w.attack,undefined);assert.equal(w.release,undefined);assert.ok(w.next<0);
+ assert.equal(stringProbeSeconds(p,16000),1);
+ t.sound.echo=20;assert.equal(stringTimes(p,16000).clean,false);
+});
+test('Key-up contrast ignores gain, abstains on uncertain alignments and rejects a noisy lead-in',()=>{
+ const {stringReadout,referenceRelease}=load('audio/string-readout');
+ const clock={at:.01,end:.61,clean:true},alignment={correlation:1,lagMs:0};
+ for(const gain of [1,.25,-.2]){
+   const x=wave(.4);
+   x.left.fill(0,0,160);
+   for(let i=160;i<x.left.length;i++)x.left[i]*=gain*(i<9760?1:.5);
+   const reading=stringReadout(x,clock);
+   assert.ok(Math.abs(reading.releaseVsGate-20*Math.log10(.5))<1e-6);
+   assert.equal(referenceRelease(x,clock,alignment),reading.releaseVsGate);
+   assert.equal(referenceRelease(x,clock,{lagMs:1,correlation:.3}),undefined);
+   assert.equal(referenceRelease(x,clock,{lagMs:-8,correlation:.95}),undefined);
+   assert.equal(referenceRelease(x,{...clock,next:.96},alignment),undefined);
+   x.left.fill(.1,0,160);
+   assert.equal(referenceRelease(x,clock,alignment),undefined);
+ }
+});
+test('A lift warning preserves the assumed reading, manual correction and two separate sensitivity checks',()=>{
+ const {referenceLift,measureLift}=load('audio/string-readout');
+ const clock={at:.01,end:.61,clean:true},wave={correlation:.97,lagMs:0};
+ for(const rate of [16000,44100,48000]){
+   function clip(ms,gain=1){
+     const x=Float32Array.from({length:rate},(_,i)=>{
+       const d=i*1000/rate-ms;
+       return i<Math.round(rate*.01)?0:d<0?.2:.12*gain*Math.exp(-d/12);
+     });
+     return {left:x,right:x,rate};
+   }
+   const nominal=clip(610);
+   const initial=referenceLift(nominal,clock,wave,nominal);
+   assert.equal(initial.confidence,'assumed');
+   assert.equal(initial.anchor.assumedMs,610);
+   for(const gain of [.5,2]){
+     const edited=referenceLift(clip(610,gain),clock,wave,nominal);
+     assert.equal(edited.confidence,'assumed');
+     assert.ok(Math.abs((edited.db-initial.db)-20*Math.log10(gain))<1e-5);
+   }
+   for(const ms of [590,630]){
+     const x=clip(ms);
+     const guessed=referenceLift(x,clock,wave,nominal);
+     const copy=structuredClone(guessed);
+     assert.equal(guessed.confidence,'uncertain');
+     assert.equal(guessed.db,stringWindows(x,.01,undefined,.61).releaseVsGate);
+     const marked=measureLift(x,guessed.anchor,ms);
+     assert.equal(marked.confidence,'marked');
+     assert.equal(marked.markerMs,ms);
+     assert.equal(marked.db,stringWindows(x,.01,undefined,ms/1000).releaseVsGate);
+     assert.equal(marked.earlierDb,stringWindows(x,.01,undefined,(ms-5)/1000).releaseVsGate);
+     assert.equal(marked.laterDb,stringWindows(x,.01,undefined,(ms+5)/1000).releaseVsGate);
+     assert.deepEqual(guessed,copy);
+   }
+ }
+});
+test('Lift controls use the trimmed clock and keep isolation, alignment, noise and window limits',()=>{
+ const {referenceLift,measureLift}=load('audio/string-readout');
+ const rate=48000,clock={at:.01,end:.61,clean:true},alignment={correlation:-.92,lagMs:2};
+ const left=new Float32Array(Math.round(rate*.81)).fill(.2,384);
+ const x={left,right:left,rate};
+ const lift=referenceLift(x,clock,alignment,x);
+ assert.equal(lift.anchor.assumedMs,608);
+ assert.equal(lift.anchor.attackMs,8);
+ assert.equal(lift.db,0);
+ assert.equal(lift.laterDb,undefined);
+ assert.equal(measureLift(x,lift.anchor,610).db,0);
+ for(const mark of [NaN,-1,207,611,950]){
+   const value=measureLift(x,lift.anchor,mark);
+   assert.equal(value.db,undefined);
+   assert.equal(value.confidence,'unavailable');
+ }
+ for(const bad of [{correlation:NaN,lagMs:0},{correlation:.7,lagMs:0},{correlation:.99,lagMs:8}]){
+   assert.equal(referenceLift(x,clock,bad,x),undefined);
+ }
+ assert.equal(referenceLift(x,{...clock,clean:false},alignment,x),undefined);
+ assert.equal(referenceLift(x,{...clock,next:.95},alignment,x),undefined);
+ left.fill(.2,0,384);
+ assert.equal(measureLift(x,lift.anchor,609).db,undefined);
+});

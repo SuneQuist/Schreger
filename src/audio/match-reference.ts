@@ -1,3 +1,4 @@
+import { stringTimes, stringReadout, referenceLift } from './string-readout';
 import { chooseStrings, matchableStrings, stringChoice, stringNames, stringWindows, type StringChoice } from './string-choice';
 import { upperBalance, improvesUpper } from './upper-balance';
 import { protectsApproach } from './contact-guard';
@@ -69,6 +70,8 @@ function entry(label:string,validation:boolean,a:ReadingScore,b:ReadingScore):En
 }
 type Cost=ReturnType<typeof regularization>;
 export type MatchDiagnostics={
+  referenceReleaseDb?:number;
+  recordingLift?:ReturnType<typeof referenceLift>;
   stringTests?:{name:string;raw:number;windows:ReturnType<typeof stringWindows>}[];
   presetSearch?:PresetSummary;
   finalReview?:{selected:string;originalRaw:number;originalPenalized:number};
@@ -1269,6 +1272,7 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
   // independent preset screening and its reserved budget remain unchanged.
   let stringBest:MatchResult|undefined;
   const stringTests:NonNullable<MatchDiagnostics['stringTests']>=[];
+  let recordingLift:MatchDiagnostics['recordingLift'];
   if(deep && !modelOnly && !options.presetPass && scope==='instrument' &&
     !locked.length && fields.some(f=>f.id==='model.blend') &&
     matchableStrings(source) && training.every(t=>matchableStrings(t.example.session.tracks[0]) &&
@@ -1279,13 +1283,19 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
           !t.baseline.motion.a.strike.fallback && t.baseline.motion.a.strike.confidence>=.75))) &&
     training.every(t=>stringChoice(t.example.session.tracks[0])===stringChoice(track)&&
       t.example.session.tracks[0].articulation?.blend===track.articulation?.blend)){
-    const windows=(clip:Clip)=>stringWindows(clip,segments[0].start+.006,segments[1]&&segments[1].start+.006);
+    const times=stringTimes(session,before.rate);
+    let aligned=main.baseline.wave,alignedClip=before;
+    let alignedName:string=stringNames[stringChoice(track)];
+    const windows=(clip:Clip)=>stringReadout(clip,times);
     const from=stringChoice(track),blend=track.articulation!.blend;
     stringTests.push({name:stringNames[from],raw:main.baseline.error,windows:windows(before)});
     for(const to of [0,2,1] as const){
       if(from===to||trials>=ceiling)continue;
       const label=stringNames[to];
       const c=await evaluateTrial(baseline.values,label,baseline,[],(clip,score)=>{
+        if(score.wave&&Math.abs(score.wave.correlation)>Math.abs(aligned?.correlation??0)){
+          aligned=score.wave;alignedClip=clip;alignedName=label;
+        }
         stringTests.push({name:label,raw:score.error,windows:windows(clip)});
       },to);
       if(!c||!improves(c.raw,baseline.raw)||!improves(c.error,baseline.error))continue;
@@ -1295,6 +1305,9 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
       shortlist.set(label,{metric:c.error,match:option});
       if(!stringBest||improves(c.error,stringBest.error))stringBest=option;
     }
+    // One timing estimate for every route. This diagnostic never changes
+    // the frozen score, the shortlist, or a candidate's eligibility.
+    if(!live)recordingLift=referenceLift(reference,times,aligned,alignedClip,alignedName);
   }
 
   for (const step of steps) for (const field of first) await probe(field,step);
@@ -1720,7 +1733,7 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
   }
   for(const match of finalists){
     match.trials=trials;
-    Object.assign(match.diagnostics!,{...(stringTests.length&&{stringTests}),branches:branches.length?branches:undefined,onsetRejected,onsetTrades,onsetReasons:{...onsetReasons},onsetFrontier,renders,coordinated,attemptedLimits:{...attempts}});
+    Object.assign(match.diagnostics!,{...(stringTests.length&&{stringTests,recordingLift,referenceReleaseDb:recordingLift?.db}),branches:branches.length?branches:undefined,onsetRejected,onsetTrades,onsetReasons:{...onsetReasons},onsetFrontier,renders,coordinated,attemptedLimits:{...attempts}});
   }
   return winner;
 }

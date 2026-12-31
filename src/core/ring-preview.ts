@@ -1,6 +1,7 @@
 // Open keeps the performed attack when a gate changes. Only an explicit
 // choice on a marked quick stroke may replace that attack with a mute.
 import { applyLinkTrial, linkTrial, type LinkLength, type LinkTrial } from './finish-links';
+import { applyReturn, returnDraft, type ReturnDraft } from './return-links';
 import { interpretBass } from './auto-performance';
 import { keptGesture, unchangedGesture } from './kept-gesture';
 import { familyOf } from './modelling';
@@ -18,8 +19,8 @@ type OpenChoice = Omit<SlapSuggestion,'from'|'to'> & {
 type OpenDraft = Omit<SlapPreview,'mode'|'suggestions'> & {
   mode:'open'; quick:boolean; finish?:LinkTrial; suggestions:readonly OpenChoice[];
 };
-export type PhraseDraft = SlapPreview | OpenDraft;
-export type PhraseMode = SlapMode | 'open';
+export type PhraseDraft = SlapPreview | OpenDraft | ReturnDraft;
+export type PhraseMode = SlapMode | 'open' | 'return';
 const step=PPQ/8;
 const onGrid=(n:Note)=>Math.abs(n.start-Math.round(n.start/step)*step)<=1;
 
@@ -127,9 +128,12 @@ export function finishDraft(p:Project,id:string,selection:ReadonlySet<string>,le
 }
 
 export function createPhraseDraft(p:Project,id:string,selection:ReadonlySet<string>,mode:PhraseMode,quick=false):PhraseDraft {
+  if(mode==='return')return returnDraft(p,id,selection);
   return mode==='open'?openDraft(p,id,selection,undefined,quick):createSlapPreview(p,id,selection,mode);
 }
 export function retainPhraseDraft(draft:PhraseDraft,p:Project):PhraseDraft {
+  if(draft.mode==='return')return draft.context===JSON.stringify(p)?draft:
+    {...draft,blocked:[],suggestions:[],reason:'The performance changed. Choose Linked turns again.'};
   if(draft.mode!=='open')return retainSlapPreview(draft,p);
   if(draft.finish){
     if(draft.context===JSON.stringify(p))return draft;
@@ -138,6 +142,7 @@ export function retainPhraseDraft(draft:PhraseDraft,p:Project):PhraseDraft {
   return draft.suggestions.length?openDraft(p,draft.trackId,new Set(draft.selection),draft):draft;
 }
 export function applyPhraseDraft(p:Project,draft:PhraseDraft,approved?:ReadonlySet<string>,overrides?:ReadonlyMap<string,QuickTouch>):Project {
+  if(draft.mode==='return')return applyReturn(p,draft,approved);
   if(draft.mode!=='open')return applySlapPreview(p,draft,approved);
   if(draft.finish)return applyLinkTrial(p,draft.finish,approved);
   const t=p.tracks.find(t=>t.id===draft.trackId);

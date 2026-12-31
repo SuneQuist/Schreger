@@ -165,11 +165,19 @@ export function windowEvents(events: readonly Event[], start: number, end: numbe
   const result: Event[] = [];
   let initialized = false;
 
+  // A retrigger or loop crop has a different lift. Never reuse timing
+  // measured for the complete stroke on either kind of partial gate.
+  function windowed(event:Event, time:number, held=false):Event {
+    const s=event.stroke;
+    if(s?.supportDelay48 && (held || event.time+s.duration>end+1e-8))
+      return {...event,time,stroke:{...s,supportDelay48:undefined}};
+    return {...event,time};
+  }
   function includeHeldNotes() {
     for (const event of controllers.values())
       result.push({ ...event, time: 0 });
     for (const event of active.values())
-      result.push({ ...event, time: 0 });
+      result.push(windowed(event,0,true));
 
     initialized = true;
   }
@@ -200,7 +208,7 @@ export function windowEvents(events: readonly Event[], start: number, end: numbe
       active.delete(identity);
 
     if (event.time >= start && initialized)
-      result.push({ ...event, time: event.time - start });
+      result.push(windowed(event,event.time-start));
   }
 
   if (!initialized)

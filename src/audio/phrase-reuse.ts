@@ -6,7 +6,7 @@ type Device = {
   readonly voiceContext:{readonly sampleRate:number, readonly state?:string};
   readonly generalDigest:string;
   readonly profileBanks:readonly {id:string, data:Blob}[];
-  renderProbe:ProbeRenderer;
+  renderProbe:(...args:[...Parameters<ProbeRenderer>,seek?:number,normal?:boolean,clock?:'matched'])=>Promise<Blob>;
 };
 type Memo = {clips:Map<string,Blob>, bytes:number};
 const memos=new WeakMap<Device,Memo>();
@@ -37,8 +37,10 @@ export async function renderRemembered(track:Track,device:Device,signal:AbortSig
   const pair=await renderComparison(track,async (score,abort,seconds)=>{
     abort.throwIfAborted();
     if(stamp!==identity(device))throw Error('The playback device or bank changed. Try again.');
-    const key=JSON.stringify([stamp,seconds,score]);
-    const clip=memos.get(device)?.clips.get(key)??await device.renderProbe(score,abort,seconds);
+    const key=JSON.stringify([stamp,control,seconds,score]);
+    const clip=memos.get(device)?.clips.get(key)??await (control==='strings'
+      ?device.renderProbe(score,abort,seconds,0,false,'matched')
+      :device.renderProbe(score,abort,seconds));
     if(clip.size<=MAX_BYTES&&key.length<=50000)pending.set(key,clip);
     return clip;
   },signal,control);

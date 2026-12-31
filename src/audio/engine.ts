@@ -24,7 +24,7 @@ import { heldVoice, type PerformanceVoice } from './performance';
 import { masterGain, trackGain } from './gain';
 import { monitorOutput, type OutputMonitor } from './monitor';
 import { TrackMonitor } from './track-monitor';
-import { LiveSoundState } from './live-sound';
+import { liveEvent, LiveSoundState } from './live-sound';
 import { acquireBankChannels, releaseBankChannels, type BankLease } from './leases';
 import {
   buildClicks, countInClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
@@ -537,6 +537,7 @@ export class AudioEngine {
     if (!settings) this.stopPreview();
     const session=this.session;
     if (!session) return;
+    session.liveSound.space = Boolean(settings?.enabled);
     if (this.room) {
       this.room.update(settings ?? spacePreset('dry'),project.tracks);
     } else if (usesSpace(settings)) {
@@ -583,6 +584,9 @@ export class AudioEngine {
   }
 
   setInstrumentEffects(id: string, settings?: MixEffects) {
+    const inserts = this.session?.liveSound.trackInserts;
+    if (settings) inserts?.add(id);
+    else inserts?.delete(id);
     if (!this.dryListening) for (const bank of this.banks.values()) bank.routes?.set(id, settings);
     this.updateMonitor(target => {
       if (target.trackId !== id) return;
@@ -592,12 +596,14 @@ export class AudioEngine {
   }
 
   setEffects(settings?: MixEffects) {
+    if (this.session) this.session.liveSound.masterInsert = Boolean(settings);
     this.requestedEffects = settings;
     if (!this.dryListening) this.effects?.set(settings);
   }
 
   setMaster(volume: number) {
     this.masterVolume = clamp(volume, 0, MAX_VOLUME);
+    if (this.session) this.session.liveSound.master = this.masterVolume;
     this.effects?.level(this.masterVolume);
     this.background?.level(this.masterVolume);
     this.session?.audio.forEach(player => player.level(this.masterVolume));
@@ -674,6 +680,23 @@ export class AudioEngine {
       const cell = cells.get(id);
       if (cell) cell.value = clamp(Math.round(value), 0, 127);
     }
+  }
+
+  // Offline comparison only. The physical and sampler event queues must
+  // both become due at the same process() call. The control messages share
+  // the timestamp too, preserving the planner's off/control/on ordering.
+  private sendMatchedEvent(bank: Bank, channel: number, event: Event, lead: number, rate: number) {
+    if (!bank.routes) throw Error('Matched probes need instrument routes.');
+    // Round up to the first frame at or after the scheduled event. Snap
+    // sub-1e-7 frame numerical jitter at grid points, including after seek.
+    const frame = lead + Math.ceil(event.time * rate - 1e-7);
+    // Keep both clocks safely inside the interval (F-1,F]. The worklet
+    // rounds UP to the next sample. An exact endpoint can round up again
+    // after repeated floating-point process() increments. This bias has
+    // zero whole-sample advance and applies neither to score nor output.
+    const time = Math.max(0, (frame - .25) / rate);
+    bank.routes.boundary(time);
+    this.sendEvent(bank, channel, event, time);
   }
 
   private sendEvent(bank: Bank, channel: number, event: Event, time: number) {
@@ -1210,7 +1233,7 @@ export class AudioEngine {
       const caught = catchUpMissedEvents(session.cursor, session.start, now);
       for (const event of caught.events) {
         const { bank, channel } = session.channels[event.lane];
-        this.sendEvent(bank, channel, event, now);
+        this.sendEvent(bank, channel, liveEvent(event, session.plan.lanes[event.lane], session.liveSound, session.window), now);
       }
       if (caught.events.length)
         session.lastSent = Math.max(session.lastSent, now);
@@ -1220,11 +1243,15 @@ export class AudioEngine {
     while (next && session.start + next.time <= horizon) {
       const event = next.item;
       const { bank, channel } = session.channels[event.lane];
-      const options = { time: Math.max(now, session.start + next.time) };
-
-      this.sendEvent(bank, channel, event, options.time);
-
-      session.lastSent = Math.max(session.lastSent, options.time);
+      const scheduled = session.start + next.time;
+      // A dense pump can outlive its clock snapshot. Re-read only for
+      // measured attacks and leave ordinary controller ordering intact.
+      const clock = event.on && event.stroke?.supportDelay48 ? this.context.currentTime : now;
+      const launch = liveEvent(event, session.plan.lanes[event.lane], session.liveSound, session.window,
+        clock > scheduled + 1e-8 ? undefined : next.time);
+      const time = Math.max(now, scheduled);
+      this.sendEvent(bank, channel, launch, time);
+      session.lastSent = Math.max(session.lastSent, time);
 
       session.cursor.advance();
 
@@ -1293,23 +1320,25 @@ export class AudioEngine {
   // Use a private export coordinator. Its recording flag, preview channel
   // and cancellation controller must never belong to the live transport.
   // renderOffline reads the selected bank's immutable Blob into a fresh graph.
-  renderProbe(project:Project, signal:AbortSignal, seconds:number, seek=0, normal=false) {
+  renderProbe(project:Project, signal:AbortSignal, seconds:number, seek=0, normal=false, clock?:'matched') {
     if(this.closed||!Number.isFinite(seconds)||seconds<=0||seconds>12)
       throw Error('Cannot render this instrument preview.');
     const probe=new AudioEngine(this.context,this.limiter);
     probe.bundledDigest=this.bundledDigest;
     probe.normalProbe=normal;
     probe.banks=new Map(this.banks);
-    return probe.renderWav(project,signal,()=>{},undefined,undefined,seconds,seek);
+    return probe.renderWav(project,signal,()=>{},undefined,undefined,seconds,seek,clock);
   }
 
+  // The comparison clock belongs to this render only. A matching session
+  // can include a signal trace. Ordinary playback and exports stay unchanged.
   async renderWav(project: Project, signal: AbortSignal, progress: (fraction: number) => void,
-    take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number, seek=0) {
+    take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number, seek=0, clock?:'matched') {
     // Offline contexts have no close(). Some browsers retain their worklet
     // and decoded bank long after disconnecting it. Give each matching trial
     // a disposable, same-origin owner. No URLs or project data enter the frame.
     if (!excerptSeconds || trace || take || typeof document==='undefined')
-      return this.renderOffline(OfflineAudioContext, project, signal, progress, take, trace, excerptSeconds, seek);
+      return this.renderOffline(OfflineAudioContext, project, signal, progress, take, trace, excerptSeconds, seek, clock);
     signal.throwIfAborted();
     const owner=document.createElement('iframe');
     owner.hidden=true;
@@ -1320,12 +1349,12 @@ export class AudioEngine {
     try {
       const realm=owner.contentWindow as (Window & typeof globalThis) | null;
       return await this.renderOffline(realm?.OfflineAudioContext ?? OfflineAudioContext,
-        project, signal, progress, take, trace, excerptSeconds, seek);
+        project, signal, progress, take, trace, excerptSeconds, seek, clock);
     } finally { owner.remove(); }
   }
 
   private async renderOffline(Context: typeof OfflineAudioContext, project: Project, signal: AbortSignal,
-    progress: (fraction: number) => void, take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number, seek=0) {
+    progress: (fraction: number) => void, take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number, seek=0, clock?:'matched') {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before exporting audio.');
     signal.throwIfAborted();
@@ -1415,10 +1444,15 @@ export class AudioEngine {
       for (let frame = 0; frame < context.length; frame += batch) {
         stop.throwIfAborted();
         const until = frame + batch;
-        while (cursor < plan.events.length && plan.events[cursor].time + start < until / rate) {
+        // Queue one extra quantum for matched renders. An event precisely
+        // on a suspension edge uses a slightly interior timestamp and could
+        // otherwise be consumed as a late message between process() calls.
+        const queueUntil = (until + (clock==='matched' ? 128 : 0)) / rate;
+        while (cursor < plan.events.length && plan.events[cursor].time + start < queueUntil) {
           const event = plan.events[cursor++];
           const { bank, channel } = channels[event.lane];
-          renderer.sendEvent(bank, channel, event, start + event.time);
+          if (clock==='matched') renderer.sendMatchedEvent(bank, channel, event, lead, rate);
+          else renderer.sendEvent(bank, channel, event, start + event.time);
         }
         // Wait until each port has consumed its batch before running ahead.
         await abortable(Promise.all([

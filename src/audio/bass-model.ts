@@ -130,6 +130,9 @@ class Resonator {
   private releaseRate = 1;
   private envelope = 0;
   private volume: number;
+  private supportBuffer?: Float32Array;
+  private returnStart = Infinity;
+  private returnLength = 1;
   private presetHold = 0;
   private presetRamp = 0;
   private t60: number;
@@ -272,6 +275,19 @@ class Resonator {
       this.presetHold = Math.round(rate * .04 * scale);
       this.presetRamp = Math.round(rate * .10 * scale);
       this.volume = presetModelGain(stroke);
+      // The buffer acts on the rendered string, after the ramp. No shift
+      // to the sampled attack, physical state, note-off or recorded score.
+      const offset = stroke.supportDelay48 ?? 0;
+      if (stroke.duration >= .8 && stroke.duration <= 3 && s.blend <= 75 && !touch?.contour &&
+          stroke.supportRate===rate && stroke.supportVelocity===velocity &&
+          !touch?.fingerprint && !touch?.excitation && !stroke.noteOffsets &&
+          Number.isInteger(offset) && offset > 0 && offset <= 200 && offset % 25 === 0) {
+        this.supportBuffer = new Float32Array(Math.max(1, Math.round(offset * rate / 48000)));
+        // Known, isolated gates only. Ease back to the unshifted string
+        // over 80 ms, ending 20 ms before the planned key lift.
+        this.returnStart = Math.round((stroke.duration - .1) * rate);
+        this.returnLength = Math.max(1,Math.round(.08 * rate));
+      }
     }
     this.t60 = Math.min(14, 8 / damping + .14);
     if (physical) {
@@ -551,11 +567,16 @@ class Resonator {
       value *= t * t * (3 - 2 * t);
     }
     if(age>this.fade)value*=Math.max(0,(this.end-age)/(this.end-this.fade));
-    if(!this.delay)return value;
-    const delayed=this.delay[this.cursor];
-    this.delay[this.cursor]=value;
-    if(++this.cursor===this.delay.length)this.cursor=0;
-    return delayed;
+    // A companion delay also affects its lifetime. Give this audition
+    // its own ring buffer so the original release and retirement are intact.
+    const delay = this.delay ?? this.supportBuffer;
+    if(!delay || age>=this.returnStart+this.returnLength)return value;
+    const delayed=delay[this.cursor];
+    delay[this.cursor]=value;
+    if(++this.cursor===delay.length)this.cursor=0;
+    if (age <= this.returnStart) return delayed;
+    const t = (age-this.returnStart)/this.returnLength;
+    return delayed + (value-delayed)*t*t*(3-2*t);
   }
   render(ch: StringChannel, master: number, [left, right]: Float32Array[], start: number, count: number,
     scratch:ContourBlock, probe?: BassProbe, offset = 0) {

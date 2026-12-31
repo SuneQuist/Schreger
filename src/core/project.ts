@@ -1,3 +1,4 @@
+import { readDecisions, readStringTiming, type StringTiming, type StringDecision } from './string-timing';
 import { readPianoTrim, type PianoTrim } from './piano-trim';
 import { readEnhancement, type Enhancement } from './enhancement';
 import { readGestureTones, type GestureTones } from './gesture-tone';
@@ -122,6 +123,8 @@ export interface Variation {
 export const DEFAULT_DRUM_CLARITY = 65;
 
 export interface Track {
+  stringTiming?: StringTiming;
+  stringTimings?: StringDecision[];
   gestureTones?: GestureTones;
   enhancement?: Enhancement;
   drumClarity?: number;
@@ -834,6 +837,14 @@ export function parseProject(text: string): Project {
     if (trackData.modelling !== undefined) track.modelling = readModelling(trackData.modelling, readStringProfile);
     if (trackData.excitation !== undefined) track.excitation=readExcitation(trackData.excitation);
     if (trackData.fingerprint !== undefined) track.fingerprint=readFingerprint(trackData.fingerprint);
+    if (trackData.stringTiming !== undefined) {
+      const timing=readStringTiming(trackData.stringTiming);
+      if(timing){
+        track.stringTiming=timing;
+        const others=readDecisions(timing,trackData.stringTimings);
+        if(others)track.stringTimings=others;
+      }
+    }
     if (trackData.enhancement !== undefined) track.enhancement=readEnhancement(trackData.enhancement);
     if (trackData.gestureTones !== undefined) track.gestureTones=readGestureTones(trackData.gestureTones);
     if (trackData.contour !== undefined) track.contour = readContour(trackData.contour);

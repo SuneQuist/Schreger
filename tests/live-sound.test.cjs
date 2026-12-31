@@ -28,13 +28,14 @@ function fixture() {
   return { project, track, plan, sound, lane: plan.lanes[0] };
 }
 
+const source = readFileSync(path.resolve('src/audio/engine.ts'), 'utf8')
+  .replaceAll('import.meta.env.BASE_URL', "'/'");
+const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS,
+  target: ts.ScriptTarget.ES2022 } }).outputText;
+const loadEngine = new Function('require', 'module', 'exports', compiled);
 function engineHarness(f = fixture(), synthOverride) {
-  const source = readFileSync(path.resolve('src/audio/engine.ts'), 'utf8')
-    .replaceAll('import.meta.env.BASE_URL', "'/'");
-  const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS,
-    target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
-  new Function('require', 'module', 'exports', compiled)(request => request === 'spessasynth_lib'
+  loadEngine(request => request === 'spessasynth_lib'
     ? { WorkletSynthesizer: class {} } : require(path.resolve(build, 'audio', `${request}.js`)), module, module.exports);
   const context = { currentTime: 0 };
   const engine = new module.exports.AudioEngine(context, {});
@@ -256,4 +257,116 @@ test('real SpessaSynth audio changes a held note in place and resumes it after l
   } finally {
     synth.destroy();
   }
+});
+
+function measuredFixture(twoFits = false) {
+  const { gm } = require(path.join(build, 'core/project.js'));
+  const { timingContext } = require(path.join(build, 'core/string-timing.js'));
+  const { newStringModel } = require(path.join(build, 'core/modelling.js'));
+  const { DEFAULT_ARTICULATION } = require(path.join(build, 'core/articulation.js'));
+  const project = createProject(), track = project.tracks[0], digest = 'b'.repeat(64);
+  project.bpm = 120;
+  track.instrument = gm(36, 'Slap Bass 1');
+  track.articulation = { ...DEFAULT_ARTICULATION, blend: 65,
+    physical: { ...newStringModel('bass'), enabled: true, presetFirst: true } };
+  track.notes = [makeNote(43, 480, 1728, 100), makeNote(45, 3360, 1728, 96)];
+  track.stringTiming = { version: 1, digest, rate: 48000, note: track.notes[0].id,
+    frames48: 50, low: 90, high: 106, context: timingContext(project, track) };
+  if (twoFits) track.stringTimings = [{ note: track.notes[1].id, frames48: 200, low: 90, high: 106 }];
+  const plan = buildPlan(project, true, digest);
+  const f = engineHarness({ project, track, plan, sound: new LiveSoundState(project, plan) });
+  const strokes = [];
+  f.bank.routes = { shape: (_, __, { stroke }) => strokes.push({ ...stroke }), boundary() {} };
+  const window = f.session.window = { start: 0, end: twoFits ? 3 : 1.5, loopStart: 0, loop: true };
+  const events = windowEvents(plan.events, 0, window.end);
+  f.session.cursor = new WindowCursor(events, events, window);
+  return { ...f, strokes, pump(t) { f.context.currentTime = t; f.engine.pump(f.session); } };
+}
+
+test('recovered launches retain the lift and disable timing only for the shortened iteration', () => {
+  for (const late of [-.01, 0, 1 / 48000, .06, .2]) {
+    const { pump, plan, strokes, commands } = measuredFixture();
+    pump(.25 + late);
+    pump(1.1);
+    pump(1.6);
+    assert.deepEqual(strokes.map(s => s.supportDelay48), [late > 0 ? undefined : 50, 50]);
+    assert.deepEqual(commands.map(c => [c.type, c.time]), [
+      ['on', Math.max(.25, .25 + late)], ['off', 1.15], ['on', 1.75]
+    ]);
+    assert.equal(plan.events.find(e => e.on).stroke.supportDelay48, 50);
+  }
+});
+
+test('a clock advance during the pump also bypasses the shortened gate', () => {
+  const { pump, strokes, context, session } = measuredFixture();
+  session.audio.push({ pump() { context.currentTime = .31; } });
+  pump(.2);
+  assert.deepEqual(strokes.map(s => s.supportDelay48), [undefined]);
+});
+
+test('each live edit bypasses timing and undo restores it on the next full gate', () => {
+  const { engine, project, track, pump, strokes } = measuredFixture();
+  const saved = JSON.stringify(project), id = track.id;
+  const change = (f, value, original) => [() => f(value), () => f(original)];
+  let cycle = 0;
+  const launch = expected => {
+    pump(cycle * 1.5 + .2);
+    assert.equal(strokes.length, cycle + 1);
+    assert.equal(strokes.at(-1).supportDelay48, expected);
+    pump(cycle++ * 1.5 + 1.1);
+  };
+  for (const [edit, undo] of [
+    change(v => { track.sound.volume = v; engine.syncTrackSound(track); }, 75, track.sound.volume),
+    change(v => { track.articulation.blend = v; engine.setArticulation(id, track.articulation); }, 60, track.articulation.blend),
+    change(v => engine.setTrackSound(id, v), { ...track.sound, volume: 0 }, structuredClone(track.sound)),
+    change(v => engine.syncTrackSound(v), { ...track, sound: { ...track.sound, pan: 10 } }, track),
+    change(v => engine.setArticulation(id, v), { ...track.articulation, blend: 64 }, track.articulation),
+    change(v => engine.setArticulation(id, v), { ...track.articulation, physical: {
+      ...track.articulation.physical, presetFirst: false } }, structuredClone(track.articulation)),
+    ...track.notes.map(n => change(v => engine.setVelocities(id, new Map([[n.id, v]])), n.velocity + 1, n.velocity)),
+    change(v => engine.setMaster(v), project.masterVolume - 1, project.masterVolume),
+    change(v => engine.setEffects(v), {}, undefined),
+    change(v => engine.setInstrumentEffects(id, v), {}, undefined)
+  ]) {
+    edit();
+    launch(undefined);
+    undo();
+    launch(50);
+  }
+  assert.equal(JSON.stringify(project), saved);
+});
+
+test('isolated instrument monitor follows both late paths and live edits, preserving loop fits', async () => {
+  const { track, session, engine } = measuredFixture();
+  const offsets = [];
+  let now = 0;
+  const monitor = new TrackMonitor(track.id, {
+    now: () => now, acquire: async () => [8], release() {}, configure() {}, applySound() {},
+    send(_, e) { if (e.on) offsets.push(e.stroke.supportDelay48); }, silence() {}
+  }, e => { throw e; });
+  await monitor.follow(session);
+  for (let i = 0; i < 5; i++) {
+    now = i * 1.5 + [.2, .31, .45, .2, .2][i];
+    if (i === 3) engine.setArticulation(track.id, { ...track.articulation, blend: 64 });
+    if (i === 4) engine.setArticulation(track.id, track.articulation);
+    monitor.pump(now + .15);
+    now = i * 1.5 + 1.1;
+    monitor.pump(now + .15);
+  }
+  assert.deepEqual(offsets, [50, undefined, undefined, undefined, 50]);
+  monitor.close();
+});
+
+test('two saved offsets are checked at their own dispatch and a stale phrase affects both', () => {
+  const { engine, track, plan, pump, strokes } = measuredFixture(true);
+  pump(.31); pump(1.1); // Recover only the first attack.
+  pump(1.6); pump(2.6);
+  engine.setVelocities(track.id, new Map([[track.notes[0].id, 98]]));
+  pump(3.1); pump(4.1);
+  pump(4.6); pump(5.6);
+  engine.setVelocities(track.id, new Map([[track.notes[0].id, 100]]));
+  pump(6.1); pump(7.1);
+  pump(7.6); pump(8.6);
+  assert.deepEqual(strokes.map(s => s.supportDelay48), [undefined, 200, undefined, undefined, 50, 200]);
+  assert.deepEqual(plan.events.filter(e => e.on).map(e => e.stroke.supportDelay48), [50, 200]);
 });

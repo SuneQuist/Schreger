@@ -1,7 +1,11 @@
 // Treat stereo as two equally weighted channels. Packing L + iR into one FFT
 // saves a transform. The cross terms cancel when we add opposite bins, so
 // even a recording with the two channels in opposite polarity retains power.
-export function frameMeter(size: number) {
+// The one-shot attack readout follows the studio measurements (symmetric
+// Hann and all nonnegative FFT bins). The scoring and overlap-add meters
+// keep the periodic Hann and existing bin weights.
+export function frameMeter(size: number, convention:'periodic'|'readout'='periodic') {
+  const readout=convention==='readout';
   const re = new Float64Array(size);
   const im = new Float64Array(size);
   const cos = new Float64Array(size / 2);
@@ -19,7 +23,8 @@ export function frameMeter(size: number) {
 
   return (left: Float32Array, right: Float32Array, start = 0, length = left.length) => {
     if (hann.length !== length) {
-      hann = Float64Array.from({ length }, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * i / length));
+      const period=readout ? Math.max(1,length-1) : length;
+      hann = Float64Array.from({ length }, (_, i) => .5 - .5 * Math.cos(2 * Math.PI * i / period));
     }
 
     re.fill(0);
@@ -47,8 +52,12 @@ export function frameMeter(size: number) {
       }
     }
 
-    const power = new Float64Array(size / 2);
-    for (let i = 1; i < power.length; i++) {
+    const power = new Float64Array(size / 2 + (readout ? 1 : 0));
+    if(readout){
+      // DC and Nyquist are each their own mirror in the packed FFT.
+      for(const i of [0,size/2])power[i]=re[i]**2+im[i]**2;
+    }
+    for (let i = 1; i < size/2; i++) {
       const other = size - i;
       power[i] = .5 * (re[i] ** 2 + im[i] ** 2 + re[other] ** 2 + im[other] ** 2);
     }

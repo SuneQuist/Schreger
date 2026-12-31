@@ -1,3 +1,5 @@
+import { supportedSource } from '../core/turn-support';
+import { activeTimings } from '../core/string-timing';
 import { pianoTrim } from '../core/piano-trim';
 import { enhancementFor } from '../core/enhancement';
 import { performanceSnapshot } from '../core/interpretation';
@@ -123,7 +125,7 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
     if (audioSolo && !written.solo) continue;
     // Interpret in source order. Later placements can reuse a written note ID.
     // Once scheduled, a stroke belongs to this plan, never the live editor.
-    const source = performanceSnapshot(written, project);
+    const source = supportedSource(project, written, performanceSnapshot(written, project), bundledDigest);
     const runs = renderTrackSections(source);
     const family=familyOf(source);
     const profile=activeSustained(source);
@@ -141,6 +143,7 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
     const colourProfile = family + (sustained?.blend ? ':sustained' : struck?.blend ? ':impact' :
       strings && settings.enabled && settings.blend && settings.physical?.enabled ? ':material' : ':sound');
     const positions = articulated ? stringLayout(source, runs.flatMap(r => r.track.notes), tempo) : undefined;
+    const decisions = written.stringTiming && activeTimings(project,written,bundledDigest);
     const presetAttack = !!settings.physical?.presetFirst && supportsPresetFirst(source);
     const part=perform?.(source,runs,positions);
     const timingGate=timingGates(project.ensemble,source);
@@ -229,6 +232,13 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
             // A hammer, pull or slide needs the original launch as well as
             // the destination. Compare occurrences rather than reused IDs.
             presetAttack && (!position.next || positions?.get(position.next)?.from !== note));
+          const timing=decisions?.get(note.id);
+          if (timing && stroke?.presetEligible && !performance &&
+              stroke.duration>=.8 && stroke.duration<=3 && !position?.from) {
+            stroke.supportDelay48=timing.frames48;
+            stroke.supportRate=timing.rate;
+            stroke.supportVelocity=note.velocity;
+          }
           const offsets = note.noteColour?.profile === colourProfile ? note.noteColour.offsets : undefined;
           if (offsets && stroke && !colourProfile.endsWith(':sound')) stroke.noteOffsets = offsets;
           const baseTouch = toneKeys.has(note.key)

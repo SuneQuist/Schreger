@@ -2,7 +2,7 @@ import { trackEditorBars } from '../core/duration';
 import type { Project } from '../core/project';
 import { TempoMap } from '../core/tempo';
 import { readProbe } from './layer-analysis';
-import { matchedGains, type Comparison } from './phrase-comparison';
+import { matched, matchedGains, type Comparison } from './phrase-comparison';
 import { listeningProject } from './plan';
 
 type Render = (project:Project, signal:AbortSignal, seconds:number, seek:number)=>Promise<Blob>;
@@ -94,17 +94,44 @@ function sameSource(a:Key,b:Key){
     a.banks.length===b.banks.length&&a.banks.every((v,i)=>v.id===b.banks[i].id&&v.data===b.banks[i].data);
 }
 
-// One dialog owns at most one decoded pair. The original arrays are shared
+// One dialog owns a decoded pair plus one optional turn trial. Original arrays are shared
 // between comparisons. Playback copies them and never changes cached PCM.
 export function slapComparisons(){
   let source:{key:Key;take:Take}|undefined;
   let preview:{after:Project;contents:string;pair:Comparison}|undefined;
+  let third:{contents:string;set:Comparison}|undefined;
   let generation=0;
   return {
-    clear(){generation++;source=undefined;preview=undefined;},
-    dropPreview(){generation++;preview=undefined;},
+    clear(){generation++;source=undefined;preview=undefined;third=undefined;},
+    dropPreview(){generation++;preview=undefined;third=undefined;},
     get retainedBytes(){
-      return [source?.take,preview?.pair.takes[1]].reduce((n,t)=>n+(t?t.left.byteLength+t.right.byteLength:0),0);
+      return [source?.take,preview?.pair.takes[1],third?.set.takes[2]].reduce((n,t)=>n+(t?t.left.byteLength+t.right.byteLength:0),0);
+    },
+    currentTrial(device:Device,before:Project,id:string,part:PhraseWindow,score:Project){
+      return !!source&&!!third&&sameSource(source.key,sourceKey(device,before,id,part))&&
+        third.contents===JSON.stringify(score);
+    },
+    async trial(device:Device,before:Project,id:string,part:PhraseWindow,pair:Comparison,
+        score:Project,signal:AbortSignal):Promise<Comparison|undefined>{
+      signal.throwIfAborted();
+      if(!source||preview?.pair!==pair)return;
+      const key=source.key,seq=++generation,contents=JSON.stringify(score);
+      const check=()=>{
+        signal.throwIfAborted();
+        if(seq!==generation||!sameSource(key,sourceKey(device,before,id,part))||
+            preview?.pair!==pair||preview.contents!==JSON.stringify(preview.after)||contents!==JSON.stringify(score))
+          throw new DOMException('The turn changed. Try again.','AbortError');
+      };
+      check();
+      if(third?.contents===contents)return third.set;
+      third=undefined;
+      const blob=await device.renderProbe(slapSource(score,id),signal,part.seconds,part.seek);
+      check();
+      const clip=await readProbe(blob);
+      check();
+      const set=matched([...pair.takes,clip]);
+      third={contents,set};
+      return set;
     },
     async compare(device:Device,before:Project,after:Project,id:string,part:PhraseWindow,signal:AbortSignal,
         progress?:Progress):Promise<Comparison>{
@@ -113,7 +140,7 @@ export function slapComparisons(){
       const seq=++generation,key=sourceKey(device,before,id,part),contents=JSON.stringify(after);
       if(source&&!sameSource(source.key,key))source=undefined;
       if(source&&preview?.after===after&&preview.contents===contents)return preview.pair;
-      preview=undefined;
+      preview=undefined;third=undefined;
       const check=()=>{
         signal.throwIfAborted();
         if(seq!==generation||!sameSource(key,sourceKey(device,before,id,part))||contents!==JSON.stringify(after))
@@ -124,7 +151,7 @@ export function slapComparisons(){
         return device.renderProbe(p,abort,seconds,seek);
       },signal,progress,source?.take);
       check();
-      // Even at 192 kHz allow only a single 12-second pair. Skip retention
+      // Bound each take to 12 seconds at 192 kHz. Skip retention
       // for unusually large scores. Canceled jobs never populate the cache.
       if(key.contents.length+contents.length<=4_000_000&&pair.takes[0].left.length<=12*192000){
         source={key,take:pair.takes[0]};

@@ -1,6 +1,6 @@
 import type { SoundSettings, Track } from '../core/project';
 import type { Event, Lane, PlaybackPlan } from './plan';
-import type { LiveSoundState } from './live-sound';
+import { liveEvent, type LiveSoundState } from './live-sound';
 import { catchUpMissedEvents, positionAtElapsed, windowEvents, WindowCursor, type PlaybackWindow } from './transport';
 
 export interface MonitorPlaybackSource {
@@ -212,16 +212,20 @@ export class TrackMonitor {
       if (next && now - (playback.start + next.time) > .075) {
         const caught = catchUpMissedEvents(playback.cursor, playback.start, now);
         for (const event of caught.events)
-          this.driver.send(playback.channels[event.lane], event, now);
+          this.driver.send(playback.channels[event.lane],
+            liveEvent(event, playback.lanes[event.lane], this.source?.liveSound, playback.window), now);
         if (caught.events.length)
           playback.lastSent = Math.max(playback.lastSent, now);
         next = playback.cursor.peek();
       }
 
       while (next && playback.start + next.time <= horizon) {
-        const time = Math.max(now, playback.start + next.time);
-
-        this.driver.send(playback.channels[next.item.lane], next.item, time);
+        const event = next.item;
+        const scheduled = playback.start + next.time;
+        const time = Math.max(now, scheduled);
+        const clock = event.on && event.stroke?.supportDelay48 ? this.driver.now() : now;
+        this.driver.send(playback.channels[event.lane], liveEvent(event, playback.lanes[event.lane],
+          this.source?.liveSound, playback.window, clock > scheduled + 1e-8 ? undefined : next.time), time);
         playback.lastSent = Math.max(playback.lastSent, time);
         playback.cursor.advance();
         next = playback.cursor.peek();

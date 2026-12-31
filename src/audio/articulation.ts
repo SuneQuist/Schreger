@@ -18,6 +18,10 @@ export interface Stroke {
   // Positive permission from the planner. Never infer this from a resolved
   // normal stroke alone, which can also represent a protected note.
   presetEligible?: true;
+  // Only the score planner can authorise a measured, known gate.
+  supportDelay48?: number;
+  supportRate?: number;
+  supportVelocity?: number;
   noteOffsets?: Record<string, number>;
   electric?: boolean;
   struck?: StruckSettings;

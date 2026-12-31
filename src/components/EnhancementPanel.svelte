@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
-  import { patchId, type Track } from '../core/project';
+  import { patchId, type Project, type Track } from '../core/project';
   import { noteName } from '../core/instruments';
   import type { CatalogBank } from '../core/catalog';
   import { makeEnhancement, type Enhancement } from '../core/enhancement';
@@ -19,10 +19,14 @@
   import { physicalTrack, comparisonPair, startComparison, type PhraseControl, type Comparison } from '../audio/phrase-comparison';
   import PhraseDifference from './PhraseDifference.svelte';
   import { phraseDifference } from '../audio/phrase-difference';
+  import { checkStringTiming, zoneReader } from '../audio/check-string-timing';
+  import { activeTimings, timingContext, withTimings } from '../core/string-timing';
+  import zoneUrl from '../audio/string-zone-worker.ts?worker&url';
   import { renderRemembered } from '../audio/phrase-reuse';
   import type { BankSource } from '../audio/preset-profile';
 
-  let { track, bank, engine, digest, ready, disabled, initialize, source, onChange, onHear, onAdvanced }:{
+  let { project, track, bank, engine, digest, ready, disabled, initialize, source, onChange, onHear, onAdvanced }:{
+    project:Project;
     track:Track;
     bank?:CatalogBank;
     engine?:AudioEngine;
@@ -66,6 +70,14 @@
   let request=$state.raw<Request>();
   const three=$derived(canCompareStrings(track));
   const savedChoice=$derived(stringChoice(track));
+  let timing=$state.raw<Awaited<ReturnType<typeof checkStringTiming>>>();
+  let timingMessage=$state('');
+  const savedCount=$derived(track.stringTiming?1+(track.stringTimings?.length??0):0);
+  const fitted=$derived(track.stringTiming && engine && track.stringTiming.rate===engine.voiceContext.sampleRate &&
+    activeTimings(project,track,engine.generalDigest).size===savedCount);
+  const recheck=$derived(!!savedCount&&!fitted&&savedChoice===2&&three);
+  const names=$derived(timing?[timing.savedSide?'Saved':'Original','Preset first','Adjusted']:stringNames);
+  const currentSide=$derived(timing?(timing.savedSide?0:fitted?2:1):savedChoice);
   let compare=$state(1), preparing=$state(false), playing=$state(false);
   let mode=$state<PhraseControl>('enhance');
   const repeat=$state({enhance:false,strings:false});
@@ -88,7 +100,7 @@
     if(mode==='strings' && set.takes.length===3){
       // In the five-note example the last note begins at 1 s. Use the
       // scheduled 6 ms preroll and the same attack grid for every side.
-      const [a,b]=pair.takes.map(t=>stringWindows(t,1.006));
+      const [a,b]=pair.takes.map(t=>stringWindows(t,timing?.target.start??1.006));
       if(a.attack===undefined||b.attack===undefined||a.upper===undefined||b.upper===undefined)return;
       const change=b.attack-a.attack;
       impact='Held note before matching · Attack '+(change>=0?'+':'')+change.toFixed(1)+' dB · Above 1 kHz '+
@@ -98,8 +110,15 @@
     }
   }
   function keepStrings(){
-    if(!three||locked('strings')||preparing||mode!=='strings'||clips?.takes.length!==3||compare===savedChoice)return;
-    const next=chooseStrings(track,compare as StringChoice);
+    if(!three||locked('strings')||preparing||mode!=='strings'||clips?.takes.length!==3||compare===currentSide)return;
+    if(timing && locks().length){forget();failure='String settings are locked.';return;}
+    const choice=timing&&compare?2:compare as StringChoice;
+    if(timing && (timing.timing.context!==timingContext(project,track)||
+      timing.timing.digest!==(track.instrument.bankId??engine?.generalDigest)||
+      timing.timing.rate!==engine?.voiceContext.sampleRate)){
+      forget();failure='Playback changed. Check the phrase again.';return;
+    }
+    const next=withTimings(chooseStrings(track,choice),timing&&compare===2?timing.accepted.map(x=>x.timing):[]);
     forget();
     if(!onChange(next))failure='The track changed. Try again.';
   }
@@ -115,18 +134,20 @@
   }
   function forget(){
     stop();
+    if(timing)compare=0;
+    timing=undefined;timingMessage='';
     chart=undefined; clips=undefined;impact='';
     ending=undefined;
   }
   $effect(()=>{
     // Cancel an obsolete audition whenever its owner changes.
-    void track; void engine; void disabled; void digest;
+    void project; void track; void engine; void disabled; void digest;
     untrack(forget);
   });
   async function auditionPhrase(which:PhraseControl){
     if(preparing||playing){stop();return;}
     if(disabled||request||starting)return;
-    const source=track;
+    const source=track,scene=project;
     if(!ready){
       starting=which;
       await initialize();await tick();
@@ -144,10 +165,23 @@
       active.stopPreview();
       await active.voiceContext.resume();
       job.signal.throwIfAborted();
-      const pair=await renderRemembered(source,active,job.signal,which);
+      const wasTiming=!!timing;
+      timing=undefined;timingMessage='';
+      if(which==='strings' && three && savedChoice===2){
+        const fit=await checkStringTiming(scene,source,active,job.signal,zoneReader(zoneUrl),()=>!!locks().length,
+          value=>{if(jobController===job)timingMessage=value;});
+        job.signal.throwIfAborted();
+        if(scene!==project||source!==track||active!==engine||disabled||!dialog.open)return;
+        timing=fit;
+
+        if(!!fit!==wasTiming)compare=0;
+        if(!fit && timingMessage)timingMessage='No reliable improvement. Preparing the regular comparison…';
+      }
+      const pair=timing?.comparison??await renderRemembered(source,active,job.signal,which);
       job.signal.throwIfAborted();
       if(source!==track||active!==engine||disabled||!dialog.open)return;
       clips=pair;
+      if(!timing&&timingMessage)timingMessage='No reliable timing improvement. These are the regular examples.';
       showTake(compare|| (pair.takes.length===3?2:1));
       ending=pair.ending;
       audition=startComparison(active.voiceContext,pair,compare,()=>{playing=false;audition=undefined;},
@@ -160,6 +194,7 @@
     }
   }
   function listen(which:PhraseControl,second:number){
+    if(preparing)return;
     if(mode!==which){forget();mode=which;}
     compare=second;
     if(second)showTake(second);
@@ -265,7 +300,7 @@
         progress='Comparing the SoundFont, model and blend…';
         try{
           const measured=await fitLayers(track,profile,(session,stop,seconds)=>
-            job.pass.run(stop,pass=>active.renderProbe(session,pass,seconds)),signal,active.voiceContext.sampleRate);
+            job.pass.run(stop,pass=>active.renderProbe(session,pass,seconds,0,false,'matched')),signal,active.voiceContext.sampleRate);
           if(!current(job))return;
           if(measured){
             recovery=measured.recovery;
@@ -312,7 +347,7 @@
   }
   function physical(enabled:boolean){
     if(disabled || !strings.enabled || !strings.blend)return;
-    onChange(physicalTrack(track,enabled));
+    onChange(withTimings(physicalTrack(track,enabled),[]));
   }
   async function hear(){
     stop();
@@ -415,16 +450,35 @@
           {:else}Compare with Enhance off on both sides. The checkbox above controls your track.{/if}</small>
         {#if strings.enabled && strings.blend}
           {#if three}
-            <small>On this track · {stringNames[savedChoice]}. Compare five plain notes with Enhance off. Original switches off the physical model.</small>
+            <small>On this track · {fitted?'Adjusted':stringNames[savedChoice]}. Original turns off the model.
+              {#if savedChoice===2} Check isolated held notes in a phrase up to 12 seconds. If none qualify, you’ll hear five example notes.
+              {:else} Compare five plain notes with Enhance off. Use Preset first to check timing on your own phrase.{/if}</small>
           {/if}
-          {@render comparison('strings',three?stringNames:['Model off','Model on'])}
+          {@render comparison('strings',three?names:['Model off','Model on'])}
           {#if three && mode==='strings' && clips?.takes.length===3}
-            <div class="line"><small>Preview · {stringNames[compare]}</small>
-              {#if savedChoice!==compare}
-                <button disabled={disabled||!!request||preparing} onclick={keepStrings}>Use {stringNames[compare]} on track</button>
+            {#if timing}
+              <small>Listen for the ring after the pluck. Adjusted changes only the simulated string and returns before release.
+                Keep your current sound if you hear no benefit.</small>
+              <details class="verified">
+                <summary>Adjusted · {timing.accepted.length} of {timing.checked} held {timing.checked===1?'note':'notes'}</summary>
+                {#each timing.accepted as fit}
+                  <small>Note {fit.target.index+1} · {noteName(fit.target.n.key)} · {(fit.timing.frames48/48).toFixed(2)} ms
+                    {fit.standard!==fit.timing.frames48?' · protects an overtone':''}</small>
+                {/each}
+              </details>
+            {:else if timingMessage}<small>{timingMessage}</small>{/if}
+            <div class="line"><small>Preview · {names[compare]}</small>
+              {#if currentSide!==compare}
+                <button disabled={disabled||!!request||preparing} onclick={keepStrings}>Use {names[compare]} on track</button>
               {:else}<small>Current track setting</small>{/if}
             </div>
           {/if}
+        {/if}
+        {#if track.stringTiming}
+          <div class="line"><small>{#if fitted}Timing active on {savedCount} {savedCount===1?'note':'notes'}.
+              {:else if !engine}Saved timing will be checked when audio starts.
+              {:else}Saved timing is inactive. {recheck?'Recheck the edited phrase to hear a new suggestion.':'Check the preset and playback settings.'}{/if}</small>
+            <button disabled={disabled||!!request||preparing} onclick={()=>{forget();onChange(withTimings(track,[]));}}>Clear timing</button></div>
         {/if}
       </section>
     {/if}
@@ -438,12 +492,12 @@
 {#snippet comparison(which:PhraseControl, labels:readonly string[])}
   <div class="line">
     <button class="primary" onclick={()=>auditionPhrase(which)} disabled={locked(which)}>
-      {starting===which?'Starting audio…':mode===which&&preparing?'Cancel phrase':mode===which&&playing?'Stop phrase':which==='strings'?'Compare strings':'Audition phrase'}
+      {starting===which?'Starting audio…':mode===which&&preparing?'Cancel phrase':mode===which&&playing?'Stop phrase':which==='strings'?(recheck?'Recheck phrase':'Compare strings'):'Audition phrase'}
     </button>
     {#if which==='strings'||!originalOnly}
       <div class="sides" role="group" aria-label={which==='strings'?'String model comparison':'Enhancement comparison'}>
         {#each labels as label,i}
-          <button aria-pressed={(mode===which?compare:labels.length===3?0:1)===i} aria-label={which==='strings'?label:label+' phrase'} disabled={locked(which)}
+          <button aria-pressed={(mode===which?compare:labels.length===3?0:1)===i} aria-label={which==='strings'?label:label+' phrase'} disabled={locked(which)||preparing}
             onclick={()=>listen(which,i)}>{label}</button>
         {/each}
       </div>
@@ -453,7 +507,7 @@
   </div>
   {#if mode===which}
     <div class="help" aria-live="polite">
-      {#if preparing}<small>{which!=='strings'&&originalOnly?'Preparing the original sound…':labels.length===3?'Matching three string examples…':'Rendering two level-matched takes…'}</small>
+      {#if preparing}<small>{which==='strings'&&timingMessage?timingMessage:which!=='strings'&&originalOnly?'Preparing the original sound…':labels.length===3?'Matching three string examples…':'Rendering two level-matched takes…'}</small>
       {:else if chart}
         {#if ending!==undefined && chart.change}
           <small>The first {noteName(ending)} plays without enhancement. Compare the held {noteName(ending)} at the end.</small>
@@ -468,6 +522,9 @@
 {/snippet}
 
 <style>
+  .verified {font-size: .86rem; line-height: 1.55}
+  .verified summary {cursor: pointer}
+  .verified small {display: block; font-size: inherit; margin-left: 1rem}
   .enhance-trigger{white-space:nowrap}
   dialog.enhance{width:min(480px,calc(100vw - 20px));max-height:calc(100dvh - 24px);
     background:var(--panel);color:var(--text);border:1px solid var(--control-line);border-radius:8px;

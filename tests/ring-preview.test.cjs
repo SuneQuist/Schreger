@@ -239,3 +239,136 @@ test('A malformed held-link record never changes the playback clock on import',(
    assert.equal(notes(parseProject(JSON.stringify(f)))[1].autoKept,undefined);
  }
 });
+
+const turns=(p,ns=notes(p))=>createPhraseDraft(p,p.tracks[0].id,new Set(ns.map(n=>n.id)),'return');
+function turnLine(keys=[38,42,38,43],strings=[1,1,1,1]){
+ const p=project();
+ p.tracks[0].notes=keys.map((key,i)=>{
+   const articulation=['slap','hammer','slap',key<keys[i-1]?'pull':'hammer'][i%4];
+   const n={...editorNote(key,960+i*240,240),articulation,fingering:{string:strings[i]}};
+   return {...n,autoKept:{...keptGesture(n,false),slapGate:120,...(i%2&&{heldLink:true})}};
+ });
+ return p;
+}
+test('Linked turns moves one attack without changing the next connection, score or automatically playing projects',()=>{
+ const {previewAttacks,sampled,sameAttack,sameOnset}=load('core/preview-attacks');
+ const {returnLoops}=load('core/return-links');
+ for(const [keys,strings]of [[[38,42,38,43],[1,1,1,1]],[[33,35,33,36],[2,2,2,2]]]){
+  const p=turnLine(keys,strings),before=JSON.stringify(p),[a,b,c,d]=notes(p),dr=turns(p);
+  assert.deepEqual(dr.suggestions.map(x=>x.id),[c.id]);
+  assert.equal(applyPhraseDraft(p,dr),p);assert.equal(apply(p,dr,[a,b,d]),p);
+  const q=apply(p,dr,[c]);
+  assert.deepEqual(notes(q).map(n=>n.articulation),['slap','slap','pull','hammer']);
+  assert(!notes(q)[1].autoKept.heldLink);assert(notes(q)[2].autoKept.heldLink);
+  const left=previewAttacks(p,p.tracks[0]),right=previewAttacks(q,q.tracks[0]);
+  for(const n of notes(p)){
+   const x=left.get(n.id)[0],y=right.get(n.id)[0];
+   assert(sameOnset(x,y));assert.equal(x.note.duration,y.note.duration);
+   if(n===a||n===d)assert(sameAttack(x,y));
+   else assert.notEqual(sampled(x.event),sampled(y.event));
+  }
+  assert.equal(right.get(d.id)[0].from.id,c.id);
+  assert.equal(right.get(c.id)[0].from.id,b.id);
+  const sel=new Set([c.id]),[loop]=returnLoops(dr,sel,0,48000,96000);
+  assert(loop.from<left.get(a.id)[0].event.time*48000);
+  assert(loop.to>left.get(d.id)[0].event.time*48000);
+  assert.deepEqual(returnLoops(dr,sel,.5,48000,96000),[]);
+  assert.deepEqual(returnLoops(dr,sel,0,48000,25000),[]);
+  assert.equal(turns(q).suggestions.length,0);
+  assert.deepEqual(buildPlan(parseProject(JSON.stringify(q))).events,buildPlan(q).events);
+  assert.equal(JSON.stringify(p),before);
+ }
+});
+test('Linked turns declines a broken outgoing link, another rhythm, overlap and partial or stale approvals',()=>{
+ const p=turnLine(),dr=turns(p),c=notes(p)[2];
+ const risk=turns(turnLine([38,42,38,33],[1,1,2,2]));
+ assert.equal(risk.blocked.length,1);assert(!risk.suggestions.length);
+ for(let i=0;i<4;i++){
+   assert(!turns(p,notes(p).filter((_,j)=>i!==j)).suggestions.length);
+   for(const patch of [{protected:true},{autoHold:true},{entryDuration:'authored'},{entryVelocity:'authored'},
+     {duration:241},{velocity:99},{autoKept:undefined},{fingering:{string:3}},{actions:{mute:'dead'}},{contour:{}},
+     {autoKept:{...notes(p)[i].autoKept,pinned:true}},{notation:{voice:2}}]){
+     const q=edit(p,i,patch);
+     assert(!turns(q).suggestions.length);assert(!retainPhraseDraft(dr,q).suggestions.length);
+     assert.equal(apply(q,dr,[c]),q);
+   }
+ }
+ const other=edit(p,2,{duration:480});other.tracks[0].notes[2].autoKept.duration=480;
+ assert.equal(turns(other).suggestions.length,0);
+ const moved=structuredClone(dr);moved.suggestions[0].sourceId=c.id;
+ assert.equal(apply(p,moved,[c]),p);
+ assert.equal(turns({...p,ensemble:{enabled:true}}).suggestions.length,0);
+});
+test('The linked turn cue measures matched stereo power and declines incomplete, tiny or unstable changes',()=>{
+ const {followingAttack}=load('audio/link-endings');
+ const clip=(v,r=v)=>({rate:48000,left:new Float32Array(48000).fill(v),right:new Float32Array(48000).fill(r)});
+ const query=(a,b,g=[1,1],at=.25,end=.31)=>followingAttack([a,b],g,at,end);
+ const first=clip(.2),second=clip(.1),both=[1,1];
+ assert(Math.abs(query(first,second)+6.0206)<.0001);
+ assert(Math.abs(query(first,clip(.2,0))+3.0103)<.0001);
+ assert.equal(query(first,second,[.5,1]),undefined);
+ assert.equal(query(first,clip(.19)),undefined);
+ assert.equal(query(first,clip(0)),undefined);
+ assert.equal(query(first,second,both,.3,.31),undefined);
+ assert.equal(query(first,second,both,.96,1.1),undefined);
+ assert.equal(query(first,second,[0,1]),undefined);
+ const transient=clip(.2);
+ transient.left.fill(1,Math.round(.255*48000),Math.round(.256*48000));
+ assert.equal(query(first,transient),undefined);
+});
+
+test('Supported restores half a measured loss only on the next hammer, then expires on edits',()=>{
+ const {supportTurn,turnReference}=load('core/return-links');
+ const p=turnLine(),all=new Set(notes(p).map(n=>n.id)),t=p.tracks[0],digest='a'.repeat(64);
+ const d=turns(p),selected=new Set([notes(p)[2].id]),r=applyPhraseDraft(p,d,selected);
+ const ask=loss=>supportTurn(p,d,selected,loss,digest);
+ for(const loss of [-6,0,2.999,NaN,Infinity])assert.equal(ask(loss),undefined);
+ assert.equal(ask(3).db,1.5);assert.equal(ask(5.08).db,2.5);
+ assert.equal(ask(5.76).db,2.9);assert.equal(ask(12).db,3);
+ assert(!supportTurn(p,d,all,6,digest));
+ assert(!supportTurn({...p,bpm:140},d,selected,6,digest));
+ assert(!supportTurn(p,d,selected,6,''));
+ const events=(q,hash=digest)=>buildPlan(q,false,hash).events;
+ const {score}=ask(5.76),saved=parseProject(JSON.stringify(score));
+ const ref=turnReference(saved,t.id,all);
+ assert.deepEqual(events(saved),events(score));
+ assert.deepEqual(events(ref),events(p));
+ assert.equal(notes(score)[3].contour,undefined);
+ const model=(q,hash)=>events(q,hash).filter(e=>e.on&&e.velocity).map(e=>e.touch?.contour?.modelAttack);
+ assert.deepEqual(model(score),[undefined,undefined,undefined,2.9]);
+ assert.deepEqual(events(saved,'b'.repeat(64)),events(r));
+ for(const mutate of [q=>q.bpm=140,q=>q.tempoChanges=[{tick:120,bpm:121}],q=>q.seed++,
+   q=>q.tracks[0].instrument.program=37,q=>q.tracks[0].sound.volume--,
+   q=>notes(q)[0].velocity=90,q=>notes(q)[3].protected=true,q=>notes(q)[3].autoHold=true,
+   q=>notes(q)[3].autoKept.turnSupport.db=5,q=>notes(q)[3].autoKept.turnSupport.context='stale']){
+    const q=structuredClone(saved);mutate(q);
+    assert(!model(q).includes(2.9));assert(!model(q).includes(5));
+ }
+ const own=edit(saved,3,{contour:{modelAttack:-1}});
+ assert.equal(model(own)[3],-1);assert.equal(turnReference(own,t.id,all),own);
+ const fast={...saved,bpm:140},recheck=turnReference(fast,t.id,all);
+ const update=supportTurn(recheck,turns(recheck),selected,3.8,digest);
+ assert.equal(model(update.score)[3],1.9);
+ const short={...p,bpm:200};
+ assert(!supportTurn(short,turns(short),selected,7,digest));
+});
+test('Third turn take requires reliable recovery, no overshoot, no fade dip and no changed successor',()=>{
+ const {supportImproves}=load('audio/link-endings');
+ for(const rate of [44100,48000,96000]){
+  const clip=value=>({rate,left:new Float32Array(rate).fill(value),right:new Float32Array(rate).fill(value)});
+  const finish=clip(.2),plain=clip(.1),trial=clip(.1);
+  const set=(a,b,value)=>{
+   for(const pcm of [trial.left,trial.right])pcm.fill(value,Math.round(a*rate),Math.round(b*rate));
+  };
+  const pass=(next=.4)=>supportImproves([finish,plain,trial],[1,1,1],.2,next,3);
+  assert(!pass());
+  set(.2,.25,.14);assert(pass());assert(pass(Infinity));
+  assert(!pass(.27));assert(!pass(.98));assert(!pass(NaN));
+  set(.2,.25,.21);assert(!pass());
+  set(.2,.25,.14);set(.26,.27,.09);assert(!pass());
+  set(.26,.27,.1);set(.4,.45,.103);assert(!pass());assert(pass(Infinity));
+  set(.4,.45,.1);assert(pass());
+  for(const x of [finish,plain,trial])for(const ch of [x.left,x.right])for(let i=0;i<ch.length;i++)ch[i]*=.01;
+  assert(!pass());
+ }
+});

@@ -13,7 +13,7 @@ export type PhraseControl='enhance'|'strings';
 function same(a:Take,b:Take){
   return a===b||a.left.every((x,i)=>x===b.left[i]&&a.right[i]===b.right[i]);
 }
-function matched(takes:Take[],ending?:number){
+export function matched(takes:Take[],ending?:number){
   const first=takes[0],lowest=Math.min(...takes.map(t=>t.rms));
   if(takes.some(t=>t.rate!==first.rate||t.left.length!==first.left.length))
     throw Error('Both takes need the same playback clock.');
@@ -40,7 +40,7 @@ export async function renderComparison(track:Track,render:ProbeRenderer,signal:A
     signal.throwIfAborted();
     return take;
   };
-  // Serial renders bound decoded bank memory. Both use the normal scheduler.
+  // Serial renders bound decoded bank memory. The caller supplies the comparison clock.
   if(strings && canCompareStrings(track)){
     // Use the very same five plain notes for all three choices. The usual
     // Enhance demo uses explicit pops or picks that must keep their routing.

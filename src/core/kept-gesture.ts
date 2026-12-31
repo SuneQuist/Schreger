@@ -1,3 +1,4 @@
+import { readTurnSupport, type TurnSupport } from './turn-support';
 import type { Articulation, NoteActions } from './articulation';
 import type { Note } from './project';
 
@@ -20,6 +21,7 @@ export interface KeptGesture {
   quickMute?: true;
   // A confirmed change to the sounding length of a connected destination.
   heldLink?: true;
+  turnSupport?: TurnSupport;
   string?: number;
   articulation: Articulation;
   actions?: NoteActions;
@@ -82,7 +84,11 @@ export function readKeptGesture(value: unknown, n: Note) {
         (n.duration!==k.slapGate && Math.abs(n.duration-240)>2)) return;
     kept.quickMute=true;
   }
-  if (k.heldLink) kept.heldLink=true;
+  if (k.heldLink) {
+    kept.heldLink=true;
+    const support=readTurnSupport(k.turnSupport);
+    if(support&&n.articulation==='hammer')kept.turnSupport=support;
+  }
   if (k.slapGate !== undefined) {
     // Accept only approved gate changes, never an expressive or pinned note.
     const launch = n.articulation === 'slap' || n.articulation === 'pop' || kept.quickMute;

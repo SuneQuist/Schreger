@@ -6,6 +6,8 @@
   import { isFretted } from '../core/families';
   import { isSustained } from '../core/sustained';
   import { familyOf,isStruck } from '../core/modelling';
+  import { stringProbeSeconds, measureLift } from '../audio/string-readout';
+  import { matchableStrings } from '../audio/string-choice';
   import { matchReference, applyMatch, clearNoteAdjustments, type MatchOptions, type Example, type MatchResult, type MatchScope } from '../audio/match-reference';
   import PresetResults from './PresetResults.svelte';
   import { findPreset, matchWithPresets, type SearchResult } from '../audio/preset-search';
@@ -234,6 +236,17 @@
   let candidate=$state(0);
   const candidates=$derived(winner?[{label:winner.diagnostics?.presetSearch?.selected.name??'Best overall',result:winner},...winner.alternatives??[]]:[]);
   const matched=$derived(candidates[candidate]?.result);
+  // A marker belongs to this comparison only. Keep the match and its
+  // scheduled readings immutable even while dragging or saving a report.
+  let liftMarker=$state<number>();
+  const lift=$derived(matched?.diagnostics?.recordingLift);
+  const measuredLift=$derived(lift&&ref&&liftMarker!==undefined
+    ?measureLift(ref.clip,lift.anchor,liftMarker):lift);
+  const liftMs=$derived(measuredLift?.markerMs??measuredLift?.anchor.assumedMs??0);
+  const clipMs=$derived(ref?1000*ref.clip.left.length/ref.clip.rate:0);
+  const reportData=$derived(matched?.diagnostics&&measuredLift&&measuredLift!==lift
+    ?{...matched.diagnostics,recordingLift:measuredLift,referenceReleaseDb:measuredLift.db}
+    :matched?.diagnostics);
   let interim=$state.raw<MatchResult>();
   let heard=$state.raw<MatchResult>();
   let earlyNode=$state.raw<AudioBufferSourceNode>();
@@ -359,12 +372,21 @@
       const buffer=await importReferenceFile(value,engine?.voiceContext.sampleRate??48000);
       if(job.signal.aborted)return;
       if(buffer.duration<.04)throw Error('Choose a recording at least 40 ms long.');
+      // A one-second trim can cut off the end of an isolated bass note.
+      // Cover key-up on first load, leaving subsequent manual trims alone.
+      let requested=1;
+      if(mode==='notes' && selection.length===1 && route==='current' && matchableStrings(source)){
+        try {
+          const note=auditionProject(score,source,{...excerpt(),seconds:12});
+          requested=stringProbeSeconds(note,engine?.voiceContext.sampleRate??buffer.sampleRate);
+        } catch { /* A missing or silent selection never blocks import. */ }
+      }
       // Only replace the previous recording after the new one is ready.
       reference = {
         buffer,
         name: value.name, takes: reference?.takes,
         from: 0,
-        length: Math.min(1, buffer.duration),
+        length: Math.min(requested, buffer.duration),
         overview: waveform(cut(buffer, 0, buffer.duration), 520)
       };
       invalidate(true);
@@ -435,7 +457,7 @@
   async function renderClip(audio:AudioEngine, session:Project, job:AbortController,
     notify:(p:number)=>void, receive?:(data:SignalTrace)=>void, trial=false, seconds=length, seek=0) {
     const blob=await audio.renderWav(session,job.signal,p=>{if(!job.signal.aborted)notify(p);},
-      undefined,receive?{seconds,receive}:undefined,trial?seconds:undefined,seek);
+      undefined,receive?{seconds,receive}:undefined,trial?seconds:undefined,seek,'matched');
     job.signal.throwIfAborted();
     const generated=await audio.voiceContext.decodeAudioData(await blob.arrayBuffer());
     job.signal.throwIfAborted();
@@ -568,6 +590,7 @@
     }
     clearSongChecks();
     candidate=0;
+    liftMarker=undefined;
     winner=result;
     gestureOnly=matchScope==='gesture';
     void tick().then(()=>{
@@ -1347,10 +1370,60 @@
           {/if}
         </div>
       {/if}
-      {#if matched.diagnostics}
-        <MatchReport result={matched} data={matched.diagnostics} {objectives} {info} {displayThreshold} settings={{route,room,master,mode,from,length,projectTiming,performanceCheck:contextReport,sharedPhrase:reviewed?.summary,candidate:candidates[candidate].label,quality:original.articulation?.physical?.quality,
+      {#if reportData}
+        <MatchReport result={matched} data={reportData} {objectives} {info} {displayThreshold} settings={{route,room,master,mode,from,length,projectTiming,performanceCheck:contextReport,sharedPhrase:reviewed?.summary,candidate:candidates[candidate].label,quality:original.articulation?.physical?.quality,
             sampleRate:before.clip.rate,instrument:source.instrument.name,takes:multi?takes.map(({noteId,from,seconds,validation})=>({noteId,from,seconds,validation})):[]}}
-          disabled={blocked||!engine} onlisten={(i,j)=>listen(j,undefined,i)} checksPending={multi&&takes.filter(t=>t.validation).length>matched.diagnostics.examples.filter(e=>e.validation).length}/>
+          disabled={blocked||!engine} onlisten={(i,j)=>listen(j,undefined,i)} checksPending={multi&&takes.filter(t=>t.validation).length>reportData.examples.filter(e=>e.validation).length}/>
+      {/if}
+      {#if matched.diagnostics?.stringTests?.length}
+        <details class="string-levels">
+          <summary>String comparison · first note before level matching</summary>
+          {#each matched.diagnostics.stringTests as {name,windows:w}}
+            <small><strong>{name}</strong> · {w.attack===undefined?'No measurable attack':'Attack '+fmt(w.attack)+' dBFS'}
+              {#if w.upper!==undefined} · {fmt(w.upper)}% above 1 kHz in the first 100 ms{/if}
+              {#if w.release!==undefined} · Release {fmt(w.release)} dBFS{/if}
+              {#if w.releaseVsGate!==undefined} · {fmt(w.releaseVsGate)} dB relative to the held note{/if}</small>
+          {/each}
+          {#if measuredLift}
+            <div class="lift">
+              <div role="status">
+                <small><strong>Recording</strong> · {measuredLift.db===undefined?'Release unavailable':'Release '+fmt(measuredLift.db)+' dB relative to the held note'}
+                  · {liftMarker===undefined?'Assumed key lift':'Your key lift'} at {fmt(liftMs)} ms</small>
+                {#if measuredLift.confidence==='uncertain'}
+                  <small class="farther">Low confidence. The recording may end at a different time or decay differently. Check the key lift.</small>
+                {:else if measuredLift.confidence==='unavailable'}
+                  <small class="farther">Check the lift and trim. Both sides need 200 ms of clear sound.</small>
+                {:else if liftMarker===undefined}
+                  <small>Estimate only. A close attack match can still miss the key lift.</small>
+                {/if}
+                {#if measuredLift.db!==undefined}
+                  <small>5 ms earlier · {measuredLift.earlierDb===undefined?'unavailable':fmt(measuredLift.earlierDb)+' dB'}
+                    · 5 ms later · {measuredLift.laterDb===undefined?'unavailable':fmt(measuredLift.laterDb)+' dB'}</small>
+                {/if}
+              </div>
+              <details>
+                <summary>Mark key lift{liftMarker!==undefined?' · custom':''}</summary>
+                <small>Drag the line or enter milliseconds from the start of A’s trim. Only the recording readout and saved report change.</small>
+                <div class="overview">
+                  {@render wave(ref.wave,'Recording key lift',ink[0])}
+                  {#if liftMs>=0 && liftMs<=clipMs}
+                    <div class="lift-line" style:left={100*liftMs/clipMs+'%'}></div>
+                  {/if}
+                  <input type="range" min="0" max={clipMs} step=".1" value={liftMs} disabled={blocked}
+                    aria-label="Move key lift" aria-valuetext={fmt(liftMs)+' ms'} oninput={e=>liftMarker=e.currentTarget.valueAsNumber}/>
+                </div>
+                <div class="row">
+                  <label class="inline">Key lift · ms<input type="number" min="0" max={clipMs} step=".01"
+                    value={fmt(liftMs)} disabled={blocked}
+                    onchange={e=>{liftMarker=e.currentTarget.value===''?undefined:e.currentTarget.valueAsNumber;}}/></label>
+                  <button disabled={blocked||liftMarker===undefined} onclick={()=>liftMarker=undefined}>Reset to estimate</button>
+                </div>
+              </details>
+            </div>
+          {/if}
+          <small>Attack uses the first 40 ms. Release compares 200 ms after key-up with the previous 200 ms.
+            Short, quiet or overlapping windows can leave gaps. These readings do not change the ranking.</small>
+        </details>
       {/if}
       {#if matched.diagnostics && matched.groups===1}
         <button disabled={blocked||!engine} onclick={inspectMatch}>Trace {proposed?'C':'B'} through signal stages</button>
@@ -1391,16 +1464,6 @@
             {#each [...(matched.patch.prints.local??[])] as [id,fp]}
               {@render fitted(noteName(source.notes.find(n=>n.id===id)?.key??fp.keys[0]),fp)}
             {/each}
-          </details>
-        {/if}
-        {#if matched.diagnostics?.stringTests?.length}
-          <details>
-            <summary>String comparison · first attack before level matching</summary>
-            {#each matched.diagnostics.stringTests as test}
-              <small>{test.name} · {test.windows.attack===undefined?'No measurable attack':fmt(test.windows.attack)+' dBFS'}
-                {#if test.windows.upper!==undefined} · {fmt(test.windows.upper)}% above 1 kHz{/if}</small>
-            {/each}
-            <small>Deep compares each sound with the recording. The shared setting still needs a phrase check.</small>
           </details>
         {/if}
         <div class="changes">
@@ -1559,6 +1622,10 @@
   [data-match-scores] th,[data-match-scores] td{padding:6px 2px}
   [data-match-scores] summary{color:#d1cbfc}
   @media (pointer:coarse){.priority-grid input[type=range]{min-height:36px}}
+  .string-levels small{display:block}
+  .lift{display:grid;min-width:0;gap:8px;grid-template-columns:minmax(0,1fr)}
+  .lift-line{position:absolute;inset-block:0;width:2px;transform:translateX(-1px);background:#ffd287}
+  .lift .row input{width:9em}
   .results{background:#2c2932;--ink:#d1cbfc;border-color:#bcb7fc}
   .candidates{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(224px,100%),1fr));align-items:center;gap:8px 14px;padding-bottom:8px;border-bottom:1px solid #484550}
   .candidates select{width:100%}

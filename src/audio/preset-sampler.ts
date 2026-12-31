@@ -124,5 +124,22 @@ export async function openPresetSampler(buffer: ArrayBuffer, rate: number) {
     return { left, right };
   }
 
-  return { render, regions, close };
+  // Contiguous velocity interval at this exact key. Compare both the
+  // resolved samples and the zone generators, including coincident layers.
+  function velocityZone(patch:Patch,key:number,velocity:number) {
+    const preset=patches.get(address(patch));
+    if(closed||!preset||!midi(key)||!midi(velocity)||!velocity)return;
+    const at=preset.getVoiceParameters(key,velocity);
+    if(!at.length)return;
+    const same=(v:number)=>{
+      const other=preset.getVoiceParameters(key,v);
+      return other.length===at.length&&at.every((a,i)=>a.sample===other[i].sample&&
+        a.generators.every((value,j)=>value===other[i].generators[j]));
+    };
+    let low=velocity,high=velocity;
+    while(low>1&&same(low-1))low--;
+    while(high<127&&same(high+1))high++;
+    return {low,high};
+  }
+  return { render, regions, velocityZone, close };
 }
