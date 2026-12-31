@@ -117,7 +117,7 @@ const key='music-studio-v1-project';
     assert.equal(a[0].at,a[1].at);
     assert.equal(a[0].level,0);
     assert(a[1].level>0);
-    await compare.click();
+    await button('Original phrase').click();
     await page.waitForFunction(()=>window.takes[1].gain.gain.value===0);
     const b=await measured();
     assert(Math.abs(a[1].level-b[0].level)<1e-6);
@@ -152,6 +152,33 @@ const key='music-studio-v1-project';
     assert.deepEqual((await track()).enhancement,enhancement);
     if(await button('Stop phrase').isVisible())await button('Stop phrase').click();
     console.log('PASS  Cancel, aligned clock, matched RMS, live A/B without reseeding, cached replay. Click automation to source start in ms',a[0].stamp-begin,c[2].stamp-second);
+    // A real dialog reopen must play the exact pair without a private graph.
+    await button('Close enhancement').click();
+    await panel.waitFor({state:'hidden'});
+    await open.click();
+    await page.evaluate(()=>{
+      window.newGraphs=0;
+      window.watchGraphs=new MutationObserver(records=>{
+        for(const record of records)for(const n of record.addedNodes)
+          if(n instanceof HTMLIFrameElement&&n.hasAttribute('data-match-trial'))window.newGraphs++;
+      });
+      window.watchGraphs.observe(document,{subtree:true,childList:true});
+    });
+    const reopened=await page.evaluate(()=>performance.now());
+    await button('Audition phrase').click();
+    await page.waitForFunction(()=>window.takes.length===6);
+    const replay=await page.evaluate(()=>{
+      window.watchGraphs.disconnect();
+      const same=[0,1].every(i=>[0,1].every(ch=>{
+        const a=window.takes[i].buffer.getChannelData(ch);
+        const b=window.takes[4+i].buffer.getChannelData(ch);
+        return a.length===b.length&&a.every((x,k)=>x===b[k]);
+      }));
+      return {same,count:window.newGraphs,scheduled:window.takes[4].stamp};
+    });
+    assert.ok(replay.same);assert.equal(replay.count,0);
+    if(await button('Stop phrase').isVisible())await button('Stop phrase').click();
+    console.log('PASS  Reopened phrase, identical stereo, zero new private graphs. Click automation to source start in ms',replay.scheduled-reopened);
     await character.selectOption('faithful');
     await waitSaved('character','faithful');
     await character.selectOption('cinematic');
@@ -229,7 +256,7 @@ const key='music-studio-v1-project';
     assert.deepEqual((await track()).enhancement,masked);
     console.log('PASS  A locked profile reports identical PCM without changing the saved settings.');
     const auto=panel.getByRole('checkbox',{name:'Auto Performance',exact:true});
-    const resonance=panel.getByRole('checkbox',{name:'Physical resonance',exact:true});
+    const resonance=panel.getByRole('checkbox',{name:'Physical string model',exact:true});
     assert.equal(await auto.isChecked(),true);
     assert.equal(await resonance.isChecked(),false);
     await auto.click();

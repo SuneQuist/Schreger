@@ -157,7 +157,7 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: clamp(30px, calc((100vw - 56px) / 8), 44px);
+  width: clamp(30px, calc((100vw - 40px) / 8), 44px);
   min-height: 44px;
   padding: 0;
   border-radius: 3px;
@@ -257,6 +257,11 @@
   touch-action: manipulation;
 }
 
+.mobile-listening {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,45%);
+  gap:6px;
+}
 .mobile-listening .listening-modes,
 .mobile-studio .tracks .listening-modes {
   margin: 0;
@@ -628,6 +633,17 @@
 }
 
 @media (max-width: 1050px), (pointer: coarse) and (max-width: 1400px) {
+  dialog {
+    --button-height: 40px;
+  }
+
+  /* Nested instrument dialogs use their own action size, independent of
+     the category picker. Narrower labels keep paired actions together. */
+  .mobile-settings dialog button {
+    font-size: 14px;
+    min-height: var(--button-height);
+  }
+
   dialog input:not([type=range]):not([type=checkbox]):not([type=file]),
   dialog select {
     font-size: 16px;
@@ -659,7 +675,7 @@
   min-height: 36px;
 }
 
-/* Do not squeeze nine touch controls into one strip at narrow widths. */
+/* Allow wrapping if safe-area insets leave less room for the eight controls. */
 @media (max-width: 470px) {
   .mobile-toolbar { flex-wrap: wrap; row-gap: 4px; }
 }

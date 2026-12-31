@@ -1,3 +1,4 @@
+import { shapePhrase, type Humanize } from './humanize';
 import { clamp, PPQ, uid, type Note, type Pattern, type Patch } from './project';
 import { bassTuning, instrumentFamily, layoutFor, noteOnRow, retainedBassFingering, rowForNote, rowsFor, tuning, type FingeringPatch, type Row } from './instruments';
 import { pitchFromSpelling } from './notation/pitch';
@@ -548,7 +549,7 @@ export type NoteAdjustment =
   | { kind: 'transpose'; semitones: -12 | 12 }
   | { kind: 'close-gaps' }
   | { kind: 'quantize'; step: number }
-  | { kind: 'humanize'; timingMs: number; velocity: number; keepChords: boolean };
+  | Humanize;
 
 export interface AdjustmentResult {
   notes: Note[];
@@ -750,6 +751,11 @@ export function adjustNotes(
       throw Error('Choose timing from 0–50 ms and velocity variation from 0–30.');
 
     const laneFor = laneResolver(instrument);
+    if (human?.style && human.style !== 'random') {
+      if (instrument.isDrum || (human.style !== 'phrase' && human.style !== 'arpeggio'))
+        throw Error('Choose Random for percussion or a supported melodic style.');
+      return shapePhrase(notes, ids, human, clock, totalTicks, laneFor);
+    }
     const lanes = new Map<string, Note[]>();
     const longest = new Map<string, number>();
 

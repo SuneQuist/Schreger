@@ -18,6 +18,10 @@ export interface SlapSuggestion {
   readonly from: Articulation;
   readonly to: 'slap' | 'hammer' | 'pull';
   readonly reason: string;
+  /** A verified combination that works when this Connect choice alone does not. */
+  readonly requires?: readonly string[];
+  /** Grid tick of the pop that opened a Follow window. */
+  readonly followStart?: number;
   readonly sourceId?: string;
   readonly sourceFrom?: Articulation;
   readonly sourceTo?: 'slap' | 'pop';
@@ -45,7 +49,7 @@ function anchor({ id, start, key, duration, velocity }: Note): Anchor {
 
 function context(t: Track, p: Project) {
   return JSON.stringify([t.id, t.instrument, t.modelling, t.articulation, t.autoPerformance, t.variation,
-    t.sound.repetition, t.sections, t.feel, t.musician, p.seed, p.bpm, p.timeSignature, p.tempoChanges, p.meterChanges]);
+    t.sound.repetition, t.sections, t.feel, t.musician, p.seed, p.bpm, p.timeSignature, p.tempoChanges, p.meterChanges, p.ensemble]);
 }
 
 function excluded(t: Track, mode: SlapMode) {
@@ -127,6 +131,7 @@ function propose(p: Project, t: Track, selection: ReadonlySet<string>, mode: Sla
     if (from !== 'finger' && (from !== 'normal' || t.autoPerformance?.enabled)) continue;
     proposals.set(n.id, {
       id:n.id, target:anchor(n), from, to:'slap', string:base.get(n.id)?.fingering?.string,
+      ...(mode === 'follow' && {followStart:followUntil - 4*PPQ}),
       reason:mode === 'follow' ? 'Low reply after muted touches and a pop.' : 'Thumb stroke on a selected low note.'
     });
   }
@@ -194,9 +199,9 @@ function linked(s: SlapSuggestion, events: PreviewAttacks) {
 // Compare the whole current plan. A held connection can run through several
 // unselected notes or out of a trimmed section. Removing a bad pair can in
 // turn change the fingering of another one, so validate the surviving set.
-function guarded(p: Project, t: Track, choices: SlapSuggestion[]) {
+function guarded(p: Project, t: Track, choices: SlapSuggestion[], original?:PreviewAttacks) {
   if (!choices.length) return choices;
-  const before = previewAttacks(p,t);
+  const before = original ?? previewAttacks(p,t);
   const owners = new Map<string,SlapSuggestion>();
   for (const s of choices) {
     owners.set(s.id,s);
@@ -208,6 +213,7 @@ function guarded(p: Project, t: Track, choices: SlapSuggestion[]) {
   while (live.length) {
     const after = previewAttacks(p,write(t,live));
     const reject = new Set<SlapSuggestion>();
+    let unresolved = false;
     if (after.size !== before.size) return [];
     for (const s of live) if (s.launch && !linked(s,after)) reject.add(s);
     for (const [id,attacks] of before) {
@@ -226,13 +232,15 @@ function guarded(p: Project, t: Track, choices: SlapSuggestion[]) {
         } else if (!sameAttack(a,b)) {
           const prior = a.from && owners.get(a.from.id);
           const next = b.from && owners.get(b.from.id);
-          if (!prior && !next) return [];
+          // A changed grip can also shift the next unlinked attack.
+          // Recheck the entire plan after dropping known conflicts.
+          if (!prior && !next) unresolved = true;
           if (prior) reject.add(prior);
           if (next) reject.add(next);
         }
       }
     }
-    if (!reject.size) return live;
+    if (!reject.size) return unresolved ? [] : live;
     for (const s of reject) {
       owners.delete(s.id);
       if (s.sourceId) owners.delete(s.sourceId);
@@ -240,6 +248,38 @@ function guarded(p: Project, t: Track, choices: SlapSuggestion[]) {
     live = live.filter(s=>!reject.has(s));
   }
   return live;
+}
+
+// Two consecutive links can keep the same hand position across a
+// repeated pitch, yet either alone can delay the next attack. Indicate
+// only combinations the planner actually verified. These hints never
+// add approvals. Every checked subset is still revalidated on its own.
+function markPartners(p:Project, t:Track, choices:SlapSuggestion[], before:PreviewAttacks) {
+  const links=choices.filter(s=>s.launch);
+  const partner=new Map<string,string>();
+  // Bound the extra work spent on hints. For large selections, repeated
+  // placements or more complex dependencies the checked plan itself
+  // reports withheld changes. Never shorten the actual safety check.
+  if (p.ensemble?.enabled && p.ensemble.amount && t.musician?.amount!==0 &&
+      !t.sections && links.length>1 && links.length<=32 && links.length*t.notes.length<=4096) {
+    const dependent=links.filter(s=>!guarded(p,t,[s],before).length);
+    for (const s of dependent) {
+      const i=links.indexOf(s);
+      for (const other of [links[i-1],links[i+1]]) {
+        if (!other || guarded(p,t,[s,other],before).length!==2) continue;
+        partner.set(s.id,other.id);
+        break;
+      }
+    }
+  }
+  return choices.map(s=>{
+    const id=partner.get(s.id);
+    if (s.requires?.[0]===id) return s;
+    const updated={...s};
+    if (id) updated.requires=[id];
+    else delete updated.requires;
+    return updated;
+  });
 }
 
 // Never infer a new suggestion while retaining a take. Compare each ID to
@@ -250,17 +290,31 @@ function compatible(a: Anchor, n: Note, linked: boolean) {
       Math.abs(n.start-a.start) <= 1 && Math.abs(n.duration-a.duration) <= 1);
 }
 
-function retain(p: Project, t: Track, preview: SlapPreview, approved?: ReadonlySet<string>) {
+function retain(p: Project, t: Track, preview: SlapPreview, approved?: ReadonlySet<string>, hints=false) {
   if (context(t,p) !== preview.context || excluded(t,preview.mode)) return [];
   const { notes,free } = timeline(t,new TempoMap(p));
+  // Keep the original decisions across small edits. A new rest longer
+  // than one beat, or trimming off the beginning of the phrase, may
+  // separate a reply from its cue. Never switch to a different cue.
+  let start = -Infinity;
+  const starts = preview.mode === 'follow' ? notes.map((n,i) => {
+    if (!i || tick(n) - tick(notes[i-1]) > PPQ) start = tick(n);
+    return start;
+  }) : [];
   const live = preview.suggestions.filter(s => {
     if (approved && !approved.has(s.id)) return false;
     const i = free.get(s.id);
     if (i === undefined || !compatible(s.target, notes[i], !!s.launch)) return false;
+    if (preview.mode === 'follow' && (s.followStart === undefined || starts[i] > s.followStart ||
+        tick(notes[i]) > s.followStart + 4*PPQ)) return false;
     if (!s.launch) return true;
     return i > 0 && free.get(s.launch.id) === i-1 && compatible(s.launch, notes[i-1], true);
   });
   try {
+    if (hints && live.length && preview.mode==='connect') {
+      const before=previewAttacks(p,t);
+      return markPartners(p,t,guarded(p,t,live,before),before);
+    }
     return guarded(p,t,live);
   } catch {
     // Never approve against a partial plan after a channel or event limit.
@@ -277,7 +331,7 @@ export function createSlapPreview(project: Project, trackId: string, selection: 
     (ids.length < 2 ? 'Select at least two bass notes.' : undefined);
   if (!t || reason) return {...snapshot, suggestions:[], reason};
   const choices = propose(project,t,selection,mode);
-  const suggestions = retain(project,t,{...snapshot,suggestions:choices});
+  const suggestions = retain(project,t,{...snapshot,suggestions:choices},undefined,true);
   if (suggestions.length) return {...snapshot,suggestions};
   return {...snapshot,suggestions, reason:mode === 'follow'
     ? 'No low replies after a muted figure and a pop. Try Thumb for an explicit take.'
@@ -287,7 +341,7 @@ export function createSlapPreview(project: Project, trackId: string, selection: 
 export function retainSlapPreview(preview: SlapPreview, project: Project): SlapPreview {
   const t = project.tracks.find(track => track.id === preview.trackId);
   if (!preview.suggestions.length) return preview;
-  const live = t ? retain(project,t,preview) : [];
+  const live = t ? retain(project,t,preview,undefined,true) : [];
   // A local edit can change the original attack the panel compares with.
   // Refresh those labels without substituting new targets or new approvals.
   const baseline = t && live.length ? interpretBass(t,project) : undefined;

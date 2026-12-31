@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ActionIcon from '../components/ActionIcon.svelte';
   import { formatNumber, readInteger } from '../ui/numbers';
   import { onMount, onDestroy, tick } from 'svelte';
   import { limitValue, type AutomationParameter } from '../core/automation';
@@ -422,9 +423,9 @@
     {#if !voice && !reviewing}
       <button class="primary" disabled={opening || reviewStarting || !canEnable} onclick={() => void prepareVoice()}>{opening ? 'Preparing…' : 'Enable instrument'}</button>
     {:else if recordBusy}
-      <button class="record active" onclick={stopRecording}>{arming || countdown > 0 ? 'Cancel' : '■ Finish recording'}</button>
+      <button class="record active" onclick={stopRecording}>{#if arming || countdown > 0}Cancel{:else}<ActionIcon name="stop" /> Finish recording{/if}</button>
     {:else}
-      <button class="record" disabled={!ready || limit <= 0} onclick={() => void record()}><span aria-hidden="true">●</span> Record</button>
+      <button class="record" disabled={!ready || limit <= 0} onclick={() => void record()}><ActionIcon name="voice" /> Record</button>
     {/if}
     <span class="performance-clock">{arming ? '…' : countdown > 0 ? `−${Math.min(countIn ? countInSeconds : countdown, countdown).toFixed(1)}s` : formatDuration(capture ? elapsed : recordedSeconds)}</span>
     <label>Velocity <input type="number" min="1" max="127" value={velocity} disabled={reviewing}
@@ -467,9 +468,9 @@
       </label>
       <label><input type="checkbox" bind:checked={reviewBacking} disabled={!hasArrangementPosition || reviewing} /> With backing</label>
       {#if reviewing}
-        <button onclick={stopReview}>■ Stop review</button>
+        <button onclick={stopReview}><ActionIcon name="stop" /> Stop review</button>
       {:else}
-        <button disabled={opening || reviewStarting || recordPending || !preparedTake?.notes.length || !engine} onclick={() => void review()}>▶ Listen</button>
+        <button disabled={opening || reviewStarting || recordPending || !preparedTake?.notes.length || !engine} onclick={() => void review()}><ActionIcon name="play" /> Listen</button>
       {/if}
       <button disabled={reviewing} onclick={() => { take = undefined; overdub = false; }}>Discard</button>
       <button class="primary" disabled={reviewing || reviewStarting || !preparedTake?.notes.length} onclick={keep}>Keep recording</button>
@@ -497,7 +498,6 @@
   .performance-clock { font-variant-numeric: tabular-nums; min-width: 65px; }
   .record { min-width: 144px; }
   .performance-toolbar button[aria-pressed=true] { background: var(--primary); border-color: var(--primary); color: var(--primary-text); }
-  .record span { color: #e26060; }
   .record.active { background: #8c3535; color: white; border-color: #a44c4c; }
   .take-status, .performance-error { margin: 0; }
   .performance-error { color: #e9b0a9; }

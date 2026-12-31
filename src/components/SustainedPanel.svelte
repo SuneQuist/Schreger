@@ -41,7 +41,7 @@
     <summary>Advanced · colour and movement</summary>
     <div class="knobs">{@render knob(3)}{@render knob(4)}{@render knob(5)}{@render knob(6)}</div>
   </details>
-  <p>For a single note, use Combine in the piano roll. Linked pitches and bends use the model alone when enabled.</p>
+  <p>For a single note, use Adjust note in the piano roll. Linked pitches and bends use the model alone when enabled.</p>
 </section>
 <style>
   section{background:#222;border:1px solid #444;padding:14px;min-width:0}

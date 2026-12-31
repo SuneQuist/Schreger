@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ActionIcon from './ActionIcon.svelte';
   import { formatZoom } from '../ui/numbers';
   import { DEFAULT_ZOOM, MAX_ZOOM, stepZoom } from '../core/timeline';
 
@@ -17,7 +18,7 @@
     title="Zoom out (−)"
     disabled={zoom <= minimum}
     onclick={() => onZoom(stepZoom(zoom, -1, minimum))}
-  >−</button>
+  ><ActionIcon name="remove" /></button>
 
   <button
     class="zoom-reset"
@@ -31,5 +32,5 @@
     title="Zoom in (+)"
     disabled={zoom >= MAX_ZOOM}
     onclick={() => onZoom(stepZoom(zoom, 1, minimum))}
-  >+</button>
+  ><ActionIcon name="add" /></button>
 </div>

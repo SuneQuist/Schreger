@@ -124,6 +124,9 @@ footer {
   border-top: 1px solid var(--line);
   color: var(--muted);
   padding: 8px 14px;
+}
+
+.studio > footer {
   font-size: 11px;
 }
 
@@ -219,8 +222,8 @@ button.panel-resize:focus-visible {
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 30px;
-  min-width: 30px;
+  width: var(--button-height);
+  min-width: var(--button-height);
   padding: 0;
   margin-left: -4px;
 }

@@ -330,3 +330,122 @@ test('preview validation retains the muted ensemble leader and checks performed 
   assert.equal(result.tracks[1],drums);
   assert.deepEqual(events(result)[2],events(p)[2]);
 });
+
+test('parked Follow cannot approve across a new phrase break',()=>{
+  const p=fixture(),d=preview(p,'follow');
+  assert.equal(d.suggestions.length,11);
+  const omit=ids=>({...p,tracks:[{...p.tracks[0],notes:notes(p).filter(n=>!ids.includes(n.id))}]});
+  // n23 to n26 is 1200 ticks. Fresh inference may find other replies,
+  // but none from the original selection can cross that break.
+  const gap=omit(['n24','n25']);
+  assert(!preview(gap,'follow').suggestions.some(s=>targets(d).has(s.id)));
+  for(const q of [gap,omit(['n19','n20','n21','n22','n23']),omit(notes(p).slice(0,23).map(n=>n.id))]){
+    assert.equal(retainSlapPreview(d,q).suggestions.length,0);
+    assert.equal(applySlapPreview(q,d),q);
+    assert.equal(applySlapPreview(q,d,new Set(['n26'])),q);
+  }
+  // Exactly one beat is still continuous. A parked draft cannot add
+  // a new reply on its own, even if a deleted note returns.
+  const edge=omit(['n24']);
+  assert.deepEqual([...targets(retainSlapPreview(d,edge))],[...targets(d)].slice(1));
+  assert.equal(retainSlapPreview(retainSlapPreview(d,gap),p).suggestions.length,0);
+});
+
+test('parked Follow keeps approved replies on the near side of a new gap',()=>{
+  const p=fixture(),d=preview(p,'follow');
+  const q={...p,tracks:[{...p.tracks[0],notes:notes(p).filter(n=>!['n26','n27','n28'].includes(n.id))}]};
+  const live=retainSlapPreview(d,q);
+  assert.deepEqual([...targets(live)],['n24','n25']);
+  const kept=applySlapPreview(q,d,new Set(['n24','n29']));
+  assert.deepEqual(notes(kept).filter((n,i)=>n!==notes(q)[i]).map(n=>n.id),['n24']);
+});
+
+test('Open preserves expressive attacks including a repeated pitch and an unselected tail',()=>{
+ const {editorNote}=load('core/project');
+ const {musicianPreset,defaultEnsemble}=load('core/musicians');
+ const {keptGesture}=load('core/kept-gesture');
+ const {createPhraseDraft,applyPhraseDraft}=load('core/ring-preview');
+ for (const id of ['studio','funk','blues','jazz','beginner']) {
+  const p=createProject(),t=p.tracks[0];p.bpm=135;p.bars=4;p.seed=541;
+  t.id='bass'; t.instrument=gm(36,'Slap Bass 1');
+  t.autoPerformance={enabled:true,style:'funk',rhythm:true,variation:20};
+  p.ensemble=defaultEnsemble(1337); t.musician=musicianPreset(id);
+  t.notes=[28,28,33,38,33].map((key,i)=>{
+   const n={...editorNote(key,(i+1)*960,120),id:'note'+i,articulation:'slap'};
+   return {...n,autoKept:{...keptGesture(n,false),slapGate:n.duration}};
+  });
+  const d=createPhraseDraft(p,t.id,new Set(['note0','note1']),'open');
+  assert.equal(d.suggestions.length,1,id);
+  const q=applyPhraseDraft(p,d);
+  assert.equal(q.tracks[0].notes[0].duration,960);
+  const attacks=x=>buildPlan(x).events.filter(e=>e.on&&!e.companion&&e.velocity);
+  const a=attacks(p),b=attacks(q);
+  assert.equal(a[0].time,b[0].time);
+  assert.deepEqual(a.slice(1),b.slice(1));
+  assert.deepEqual(attacks(parseProject(JSON.stringify(q))),b);
+ }
+});
+
+test('Connect identifies two interdependent links without ever enabling an unchecked link',()=>{
+  const {defaultEnsemble,musicianPreset}=load('core/musicians');
+  // The repeated 43 must remain on one string. A change of string here
+  // would alter the timing of the hand movement on the third note.
+  const p=fixture([[38,116],[43,118],[43,120],[38,122]]);
+  p.ensemble=defaultEnsemble(1337);
+  const t=p.tracks[0];t.id='bass';t.musician=musicianPreset('jazz');
+  const draft=preview(p,'connect');
+  assert.deepEqual(draft.suggestions.map(s=>[s.id,s.requires]),[['n2',['n4']],['n4',['n2']]]);
+  assert.equal(retainSlapPreview(draft,p),draft);
+  for(const s of draft.suggestions){
+    assert.equal(applySlapPreview(p,draft,new Set([s.id])),p);
+    const forged={...draft,suggestions:draft.suggestions.map(x=>({...x,requires:[]}))};
+    assert.equal(applySlapPreview(p,forged,new Set([s.id])),p);
+  }
+  const pair=applySlapPreview(p,draft,new Set(['n2','n4']));
+  assert.deepEqual(events(pair).map(e=>e.stroke.kind),['slap','hammer','slap','pull']);
+  assert.deepEqual(events(pair).map(e=>e.time),events(p).map(e=>e.time));
+  assert.deepEqual(events(parseProject(JSON.stringify(pair))),events(pair));
+  const edited=edit(p,'n4',{protected:true});
+  assert.equal(retainSlapPreview(draft,edited).suggestions.length,0);
+  assert.equal(applySlapPreview(edited,draft),edited);
+});
+
+test('legacy ensemble timing survives save, explicit opt-in, opt-out and parked draft invalidation',()=>{
+  const {defaultEnsemble,musicianPreset}=load('core/musicians');
+  const p=fixture(),t=p.tracks[0];
+  p.ensemble=defaultEnsemble(1337);
+  t.id='bass';t.musician=musicianPreset('jazz');
+  assert.equal(p.ensemble.stableGates,true);
+  const draft=preview(p,'connect'),q=applySlapPreview(p,draft);
+  assert.notEqual(q,p);
+  const legacy=structuredClone(q);delete legacy.ensemble.stableGates;
+  const read=x=>parseProject(JSON.stringify(x));
+  assert.equal(Object.hasOwn(read(legacy).ensemble,'stableGates'),false);
+  assert.deepEqual(events(read(legacy)),events(legacy));
+  assert.notDeepEqual(events(legacy),events(q));
+  legacy.ensemble.stableGates=true;
+  assert.deepEqual(events(read(legacy)),events(q));
+  legacy.ensemble.stableGates=false;
+  assert.equal(read(legacy).ensemble.stableGates,false);
+  const changed={...p,ensemble:legacy.ensemble};
+  assert.equal(applySlapPreview(changed,draft),changed);
+  assert.equal(retainSlapPreview(draft,changed).suggestions.length,0);
+  legacy.ensemble.stableGates=1;
+  assert.throws(()=>read(legacy),/musician/i);
+});
+
+test('timing evidence follows an intact placement and ignores stale or trimmed gates',()=>{
+  const {defaultEnsemble}=load('core/musicians');
+  const {timingGates}=load('audio/musicians');
+  const p=fixture([[38,116],[43,118]]),e=defaultEnsemble(11);
+  const q=applySlapPreview(p,preview(p,'connect'));
+  const [approved]=notes(q);
+  const at=timingGates(e,{...q.tracks[0],sections:[
+    {id:'move',name:'Copy',sourceStart:approved.start,start:0,duration:960}
+  ]});
+  assert.equal(at({...approved,start:0}),120);
+  assert.equal(at({...approved,start:0,duration:150}),undefined);
+  assert.equal(timingGates({...e,enabled:false},q.tracks[0]),undefined);
+  const stale=edit(q,'n1',{velocity:91});
+  assert.equal(timingGates(e,stale.tracks[0])?.(notes(stale)[0]),undefined);
+});

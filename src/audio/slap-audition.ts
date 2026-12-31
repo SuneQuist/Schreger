@@ -134,3 +134,47 @@ export function slapComparisons(){
     }
   };
 }
+
+// Keep the first loop byte-for-byte compatible. Find later passages in the
+// untrimmed stereo difference. The threshold is for navigation only.
+export function changeWindows(pair:Comparison){
+  const first=changeWindow(pair);
+  if(!first)return [];
+  const windows=[first];
+  const [a,b]=pair.takes;
+  const rate=a.rate,length=a.left.length;
+  if(first.to===length)return windows;
+  const size=Math.max(1,Math.round(.01*rate));
+  const blocks=new Float64Array(Math.ceil(length/size));
+  let peak=0;
+  for(let j=0;j<blocks.length;j++){
+    const start=j*size,end=Math.min(start+size,length);
+    let sum=0;
+    for(let i=start;i<end;i++){
+      const l=b.left[i]-a.left[i],r=b.right[i]-a.right[i];
+      sum+=l*l+r*r;
+    }
+    const energy=blocks[j]=sum/(2*(end-start));
+    peak=Math.max(peak,energy);
+  }
+  // Suppress quantization and fading tails. 10 ms RMS at least −84 dBFS
+  // and at least 1% of the strongest difference block in this excerpt.
+  const floor=Math.max(10**(-84/10),peak*.0001);
+  const pre=Math.round(rate*.2),lengthLimit=Math.max(1,Math.round(rate*1.9));
+  let covered=first.to;
+  for(let j=0;j<blocks.length&&covered<length;j++){
+    if(blocks[j]<floor||(j+1)*size<=covered)continue;
+    if(j*size<covered){
+      const end=Math.min((j+1)*size,length);
+      let extra=0;
+      for(let i=covered;i<end;i++)
+        extra+=(b.left[i]-a.left[i])**2+(b.right[i]-a.right[i])**2;
+      if(extra<2*(end-covered)*floor)continue;
+    }
+    const from=Math.max(0,j*size-pre);
+    const to=Math.min(length,from+lengthLimit);
+    if(to<=covered)continue;
+    windows.push({from,to});covered=to;
+  }
+  return windows;
+}

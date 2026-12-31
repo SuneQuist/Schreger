@@ -5,7 +5,7 @@
   import type { CatalogBank } from '../core/catalog';
   import { makeEnhancement, type Enhancement } from '../core/enhancement';
   import { DEFAULT_ARTICULATION } from '../core/articulation';
-  import { beginStrings, familyOf, newStringModel } from '../core/modelling';
+  import { familyOf } from '../core/modelling';
   import { isFretted } from '../core/families';
   import { colour } from '../audio/reference';
   import { analyzeEnhancement, preservesOriginal, verifiedPreset } from '../audio/enhancement';
@@ -15,7 +15,11 @@
   import { fitLayers, measurementRevision } from '../audio/layer-analysis';
   import { BackgroundPass } from '../audio/shared-probes';
   import { layerContext } from '../core/layer-recovery';
-  import { renderComparison, startComparison, type Comparison } from '../audio/phrase-comparison';
+  import { canCompareStrings, chooseStrings, stringChoice, stringNames, stringWindows, type StringChoice } from '../audio/string-choice';
+  import { physicalTrack, comparisonPair, startComparison, type PhraseControl, type Comparison } from '../audio/phrase-comparison';
+  import PhraseDifference from './PhraseDifference.svelte';
+  import { phraseDifference } from '../audio/phrase-difference';
+  import { renderRemembered } from '../audio/phrase-reuse';
   import type { BankSource } from '../audio/preset-profile';
 
   let { track, bank, engine, digest, ready, disabled, initialize, source, onChange, onHear, onAdvanced }:{
@@ -60,11 +64,48 @@
     result?:Enhancement;
   };
   let request=$state.raw<Request>();
-  let compare=$state(true), preparing=$state(false), playing=$state(false), same=$state(false);
+  const three=$derived(canCompareStrings(track));
+  const savedChoice=$derived(stringChoice(track));
+  let compare=$state(1), preparing=$state(false), playing=$state(false);
+  let mode=$state<PhraseControl>('enhance');
+  const repeat=$state({enhance:false,strings:false});
+  const busy=$derived(preparing||playing);
+  function locked(which:PhraseControl){
+    return disabled||!!request||!!starting||unavailable||(mode!==which&&busy);
+  }
+  let chart=$state.raw<ReturnType<typeof phraseDifference>>();
   let ending=$state<number>();
+  let clips=$state.raw<Comparison>();
+  let visual=$state(1);
+  let impact=$state('');
+  function showTake(i:number){
+    const set=clips;
+    if(!set||i<1||i>=set.takes.length)return;
+    visual=i;
+    const pair=comparisonPair(set,i);
+    chart=phraseDifference(pair);
+    impact='';
+    if(mode==='strings' && set.takes.length===3){
+      // In the five-note example the last note begins at 1 s. Use the
+      // scheduled 6 ms preroll and the same attack grid for every side.
+      const [a,b]=pair.takes.map(t=>stringWindows(t,1.006));
+      if(a.attack===undefined||b.attack===undefined||a.upper===undefined||b.upper===undefined)return;
+      const change=b.attack-a.attack;
+      impact='Held note before matching · Attack '+(change>=0?'+':'')+change.toFixed(1)+' dB · Above 1 kHz '+
+        a.upper.toFixed(1)+'% → '+b.upper.toFixed(1)+'%.';
+      if(change< -3 || b.upper<a.upper*.65)
+        impact+=' The attack may sound softer or darker. Keep Original if you hear no benefit.';
+    }
+  }
+  function keepStrings(){
+    if(!three||locked('strings')||preparing||mode!=='strings'||clips?.takes.length!==3||compare===savedChoice)return;
+    const next=chooseStrings(track,compare as StringChoice);
+    forget();
+    if(!onChange(next))failure='The track changed. Try again.';
+  }
   let jobController:AbortController|undefined;
   let audition:ReturnType<typeof startComparison>|undefined;
-  let cache:{source:Track;engine:AudioEngine;pair:Comparison}|undefined;
+  let starting=$state<PhraseControl>();
   function stop(){
     jobController?.abort();
     jobController=undefined;
@@ -72,31 +113,45 @@
     audition=undefined;
     preparing=playing=false;
   }
+  function forget(){
+    stop();
+    chart=undefined; clips=undefined;impact='';
+    ending=undefined;
+  }
   $effect(()=>{
-    const source=track,active=engine,editing=!disabled;
-    if(!editing||cache?.source!==source||cache.engine!==active){
-      untrack(()=>{stop();cache=undefined;same=false;ending=undefined;});
-    }
+    // Cancel an obsolete audition whenever its owner changes.
+    void track; void engine; void disabled; void digest;
+    untrack(forget);
   });
-  async function auditionPhrase(){
+  async function auditionPhrase(which:PhraseControl){
     if(preparing||playing){stop();return;}
-    const source=track,active=engine;
-    if(!active||!ready||disabled||request)return;
+    if(disabled||request||starting)return;
+    const source=track;
+    if(!ready){
+      starting=which;
+      await initialize();await tick();
+      if(starting!==which)return;
+      starting=undefined;
+      if(!dialog.open||track!==source||disabled||request||unavailable||!ready||stale&&which==='enhance')return;
+    }
+    const active=engine;
+    if(!active)return;
+    if(mode!==which){mode=which;compare=which==='strings'&&three?0:1;}
+    if(which==='strings'&&!three&&compare===2)compare=1;
     const job=jobController=new AbortController();
     try{
-      preparing=true;failure='';same=false;
+      preparing=true;failure='';chart=undefined;ending=undefined;clips=undefined;impact='';
       active.stopPreview();
       await active.voiceContext.resume();
       job.signal.throwIfAborted();
-      if(cache?.source!==source||cache.engine!==active){
-        const pair=await renderComparison(source,active.renderProbe.bind(active),job.signal);
-        job.signal.throwIfAborted();
-        if(source!==track||active!==engine||disabled||!dialog.open)return;
-        cache={source,engine:active,pair};
-      }
-      same=cache.pair.identical;
-      ending=cache.pair.ending;
-      audition=startComparison(active.voiceContext,cache.pair,compare,()=>{playing=false;});
+      const pair=await renderRemembered(source,active,job.signal,which);
+      job.signal.throwIfAborted();
+      if(source!==track||active!==engine||disabled||!dialog.open)return;
+      clips=pair;
+      showTake(compare|| (pair.takes.length===3?2:1));
+      ending=pair.ending;
+      audition=startComparison(active.voiceContext,pair,compare,()=>{playing=false;audition=undefined;},
+        repeat[which]?{from:0,to:pair.takes[0].left.length}:undefined);
       playing=true;
     }catch(error){
       if(!job.signal.aborted)failure=error instanceof Error?error.message:'Could not render a phrase.';
@@ -104,9 +159,11 @@
       if(jobController===job){preparing=false;jobController=undefined;}
     }
   }
-  function toggle(){
-    compare=!compare;
-    audition?.select(compare);
+  function listen(which:PhraseControl,second:number){
+    if(mode!==which){forget();mode=which;}
+    compare=second;
+    if(second)showTake(second);
+    audition?.select(second);
   }
   function cancel(){
     request?.controller.abort();
@@ -114,7 +171,7 @@
     request=undefined;
     progress='';
   }
-  onDestroy(()=>{cancel();stop();});
+  onDestroy(()=>{starting=undefined;cancel();stop();});
   function current(job:Request){
     // Writing notes while the worker runs is safe. A different project,
     // undo or a replaced instrument must never receive this result.
@@ -164,7 +221,7 @@
   }
   async function enable(refresh=false){
     if(disabled || request || !bank || !catalogued)return;
-    stop();
+    forget();
     failure=details='';
     preserved=undefined;
     progress='Preparing local analysis…';
@@ -255,8 +312,7 @@
   }
   function physical(enabled:boolean){
     if(disabled || !strings.enabled || !strings.blend)return;
-    const physical={...(strings.physical??newStringModel(family)),enabled};
-    onChange({...beginStrings(track),articulation:{...strings,physical}});
+    onChange(physicalTrack(track,enabled));
   }
   async function hear(){
     stop();
@@ -266,19 +322,20 @@
   }
 </script>
 
-<button class="enhance-trigger" disabled={disabled&&!request} class:engaged={enabled} aria-label="Automatic SoundFont Enhancement"
-  aria-haspopup="dialog" title="Analyse and enhance the selected SoundFont preset"
+<button class="enhance-trigger" disabled={disabled&&!request} aria-label="Automatic SoundFont Enhancement"
+  aria-haspopup="dialog" title="Check how this instrument responds and compare small changes in tone"
   onclick={()=>dialog.showModal()}>Enhance{request?'…':enabled?' · '+amount+'%':''}</button>
-<dialog class="enhance" bind:this={dialog} onclose={()=>{stop();if(!request)engine?.stopPreview();cache=undefined;same=false;ending=undefined;}} aria-labelledby="enhancement-title"
+<dialog class="enhance" bind:this={dialog} onclose={()=>{starting=undefined;forget();if(!request)engine?.stopPreview();}} aria-labelledby="enhancement-title"
   onkeydowncapture={e=>{if(e.key==='Escape')e.stopPropagation();}}>
   <header>
-    <div><small>{bank?.name??'Library unavailable'} · {track.instrument.name}</small>
-      <h2 id="enhancement-title">Automatic SoundFont Enhancement</h2></div>
+    <div><h2 id="enhancement-title">Enhance this instrument</h2>
+      <small>{bank?.name??'Library unavailable'} · {track.instrument.name}</small></div>
     <button aria-label="Close enhancement" onclick={()=>dialog.close()}>×</button>
   </header>
   <div class="content">
+    <p>Enhance checks how this preset responds to soft and loud notes. It can vary repeated notes or shape how a note starts and fades. Your notes and SoundFont file stay intact.</p>
     <label class="switch">Enhance this preset
-      <input type="checkbox" checked={enabled||!!request} disabled={!request&&(disabled||unavailable)}
+      <input type="checkbox" checked={enabled||!!request} disabled={!request&&(disabled||unavailable||!!starting)}
         onchange={e=>{if(request)cancel();else if(e.currentTarget.checked)void enable();else edit({enabled:false});}}/>
     </label>
     <div class="status" role="status">
@@ -293,107 +350,172 @@
       {:else if failure}<span class="warning">{failure}</span>
       {:else if unavailable}Load the original SoundFont to use this preset.
       {:else if originalOnly}
-        Original sound retained for this preset. No project changes.
+        Original sound retained for this preset. No project changes. Enhance leaves some distinctive or processed sounds alone.
         <div class="line"><small>{details}</small>
           <button onclick={()=>enable(true)} {disabled}>Run full analysis</button>
         </div>
       {:else if stale}The SoundFont changed. Turn enhancement on to analyse this version.
-      {:else if enabled && !amount}Bypassed at 0%. The instrument plays as written.
+      {:else if enabled && !amount}Bypassed at 0%. Raise the amount to hear any adjustments.
       {:else if enabled && saved}
         {saved.summary}
         {#if saved.recovery && layerContext(track)!==saved.recovery.context} Blend changed. Analyse again to restore detail.{/if}
         {#if !saved.recovery && !Object.keys(saved.contour).length}
           {#if saved.variation} Compare repeated notes to hear the variation.{:else} No changes applied.{/if}
         {/if}
-      {:else}Analyse this preset locally across pitches and velocities. No reference recording needed.
+      {:else if saved}Enhance is off. Turn it back on to restore your saved settings.
+      {:else}Turn this on to check the preset locally and apply any adjustments to this track. No recording needed.
       {/if}
     </div>
-    <label class="amount">Enhancement amount <output>{amount}%</output>
-      <input aria-label="Enhancement amount" type="range" min="0" max="100" step="1" value={amount}
-        disabled={disabled||!enabled||!!request} oninput={e=>sliding=e.currentTarget.valueAsNumber}
-        onpointercancel={()=>sliding=undefined} onblur={()=>sliding=undefined}
-        onchange={e=>{edit({amount:e.currentTarget.valueAsNumber});sliding=undefined;}}/>
-    </label>
-    <label class="switch">Character
-      <select aria-label="Character" value={saved?.character??'natural'} disabled={disabled||!enabled||!!request}
-        onchange={e=>edit({character:e.currentTarget.value as Enhancement['character']})}>
-        <option value="faithful">Faithful</option>
-        <option value="natural">Natural</option>
-        <option value="cinematic">Cinematic</option>
-      </select>
-    </label>
+    <div class="settings">
+      <label class="amount">Amount <output>{amount}%</output>
+        <input aria-label="Enhancement amount" type="range" min="0" max="100" step="1" value={amount}
+          disabled={disabled||!enabled||!!request} oninput={e=>{sliding=e.currentTarget.valueAsNumber;forget();}}
+          onpointercancel={()=>sliding=undefined} onblur={()=>sliding=undefined}
+          onchange={e=>{edit({amount:e.currentTarget.valueAsNumber});sliding=undefined;}}/>
+      </label>
+      <label class="character">Character
+        <select aria-label="Character" value={saved?.character??'natural'} disabled={disabled||!enabled||!!request}
+          onchange={e=>edit({character:e.currentTarget.value as Enhancement['character']})}>
+          <option value="faithful">Faithful</option>
+          <option value="natural">Natural</option>
+          <option value="cinematic">Cinematic</option>
+        </select>
+      </label>
+    </div>
     {#if enabled}
+      <small>{saved?.character==='faithful'?'Faithful keeps changes gentle.':saved?.character==='cinematic'?'Cinematic gives the changes more emphasis.':'Natural uses the measured balance.'}
+        Amount controls how much of the adjustment you hear.</small>
       <div class="line"><small>{details||'Saved with this project'}</small>
         <button disabled={disabled||!!request} onclick={()=>enable(true)}>Analyse again</button></div>
     {/if}
+    {#if enabled || originalOnly}
+      <section>
+        <h3>Hear what changed</h3>
+        <small>{originalOnly?'Play a five-note example with your current sound.':
+          'Play five example notes to see the waveforms. Switch between takes as they play at matched volume.'}</small>
+        {@render comparison('enhance',['Original','Enhanced'])}
+      </section>
+    {/if}
     {#if isFretted(family)}
-      <div class="separate">
+      <section>
+        <h3>Separate playing controls</h3>
         {#if family==='bass'}
           <label class="switch">Auto Performance
             <input type="checkbox" checked={!!track.autoPerformance?.enabled} {disabled} onchange={e=>performance(e.currentTarget.checked)}/>
           </label>
+          <small>Choose playing techniques from the notes in your bass line.</small>
         {/if}
-        <label class="switch">Physical resonance
+        <label class="switch">Physical string model
           <input type="checkbox" checked={resonance} disabled={disabled||!strings.enabled||!strings.blend}
             onchange={e=>physical(e.currentTarget.checked)}/>
         </label>
-        <small>{!strings.enabled || !strings.blend?'Enable string simulation with a positive blend in Soundboard.':
-          'These controls remain independent of enhancement.'}</small>
-      </div>
-    {/if}
-    {#if enabled || originalOnly}
-      <div class="separate">
-        <div class="line">
-          <button onclick={auditionPhrase} disabled={disabled||!!request||!ready}>
-            {preparing?'Cancel phrase':playing?'Stop phrase':'Audition phrase'}
-          </button>
-          {#if !originalOnly}
-          <button class="compare" aria-label="Enhanced phrase" aria-pressed={compare} onclick={toggle}
-            disabled={disabled||!!request}>{compare?'Enhanced':'Original'}</button>
+        <small>Simulates how the string vibrates. This can soften the attack or reduce brightness.
+          {#if !strings.enabled || !strings.blend}Enable string simulation with a positive blend in Soundboard.
+          {:else if three}Preset first keeps the SoundFont attack and fades in the string on plain notes. Marked techniques keep their usual sound.
+          {:else}Compare with Enhance off on both sides. The checkbox above controls your track.{/if}</small>
+        {#if strings.enabled && strings.blend}
+          {#if three}
+            <small>On this track · {stringNames[savedChoice]}. Compare five plain notes with Enhance off. Original switches off the physical model.</small>
           {/if}
-        </div>
-        <small aria-live="polite">
-          {#if originalOnly}{preparing?'Preparing the original sound…':'Audition the original preset with your track settings.'}
-          {:else if preparing}Rendering two level-matched takes…
-          {:else if same}Both takes are identical. These settings leave this phrase unchanged.
-          {:else if ending!==undefined}The first {noteName(ending)} plays without enhancement. Switch takes to compare the held {noteName(ending)} at the end.
-          {:else if enabled && saved && (!amount||(!saved.recovery && !saved.variation && !Object.keys(saved.contour).length))}
-            Both takes use the original sound with these settings.
-          {:else}Switch between Original and Enhanced at matched levels. Timing and velocities stay the same.{/if}
-        </small>
-      </div>
+          {@render comparison('strings',three?stringNames:['Model off','Model on'])}
+          {#if three && mode==='strings' && clips?.takes.length===3}
+            <div class="line"><small>Preview · {stringNames[compare]}</small>
+              {#if savedChoice!==compare}
+                <button disabled={disabled||!!request||preparing} onclick={keepStrings}>Use {stringNames[compare]} on track</button>
+              {:else}<small>Current track setting</small>{/if}
+            </div>
+          {/if}
+        {/if}
+      </section>
     {/if}
     <footer>
       <button onclick={()=>{dialog.close();onAdvanced();}} disabled={disabled}>Advanced settings</button>
-      <button class="primary" onclick={hear} disabled={disabled||!catalogued}>Audition note</button>
+      <button onclick={hear} disabled={disabled||!catalogued||!!starting}>Audition note</button>
     </footer>
   </div>
 </dialog>
 
+{#snippet comparison(which:PhraseControl, labels:readonly string[])}
+  <div class="line">
+    <button class="primary" onclick={()=>auditionPhrase(which)} disabled={locked(which)}>
+      {starting===which?'Starting audio…':mode===which&&preparing?'Cancel phrase':mode===which&&playing?'Stop phrase':which==='strings'?'Compare strings':'Audition phrase'}
+    </button>
+    {#if which==='strings'||!originalOnly}
+      <div class="sides" role="group" aria-label={which==='strings'?'String model comparison':'Enhancement comparison'}>
+        {#each labels as label,i}
+          <button aria-pressed={(mode===which?compare:labels.length===3?0:1)===i} aria-label={which==='strings'?label:label+' phrase'} disabled={locked(which)}
+            onclick={()=>listen(which,i)}>{label}</button>
+        {/each}
+      </div>
+    {/if}
+    <label class="loop"><input type="checkbox" aria-label={which==='strings'?'Loop string comparison':'Loop enhancement comparison'}
+      disabled={busy||locked(which)} bind:checked={repeat[which]}/>Loop</label>
+  </div>
+  {#if mode===which}
+    <div class="help" aria-live="polite">
+      {#if preparing}<small>{which!=='strings'&&originalOnly?'Preparing the original sound…':labels.length===3?'Matching three string examples…':'Rendering two level-matched takes…'}</small>
+      {:else if chart}
+        {#if ending!==undefined && chart.change}
+          <small>The first {noteName(ending)} plays without enhancement. Compare the held {noteName(ending)} at the end.</small>
+        {/if}
+        <PhraseDifference {chart} labels={[labels[0],labels[visual]]}/>
+        {#if impact}<small class="attack">{impact}</small>{/if}
+      {:else if which!=='strings' && enabled && saved && (!amount||(!saved.recovery && !saved.variation && !Object.keys(saved.contour).length))}
+        <small>Both takes use the original sound with these settings.</small>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 <style>
   .enhance-trigger{white-space:nowrap}
-  dialog.enhance{width:min(420px,calc(100vw - 20px));max-height:92dvh;background:#222727;color:#e5efec;
-    border:1px solid #53605e;border-radius:10px;padding:0;box-shadow:0 12px 56px #0009;text-align:left}
-  .enhance::backdrop{background:#0009}
-  .enhance header,.enhance .switch,.enhance .line,.enhance footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
-  .enhance header{padding:16px;background:#1b201f;align-items:flex-start}
-  .enhance h2{font-size:17px;font-weight:600;line-height:1.35;margin:5px 0 0}
-  .enhance header button{font-size:19px;width:32px;flex-shrink:0}
-  .content,.separate{display:grid;gap:12px}
-  .content{padding:16px}
-  .enhance small,.enhance .status{color:#b4c3bf;font-size:12px;line-height:1.45;overflow-wrap:anywhere;white-space:normal}
-  .enhance .status{margin:0;padding:10px 12px;background:#192321;border-radius:6px;border-left:3px solid #629a8e}
-  .enhance .status button{display:block;margin-top:8px}
-  .enhance label{margin:0;color:#e5efec;font-size:13px;font-weight:500;flex-direction:row}
-  .enhance label input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:#83d2bc}
-  .enhance label select{max-width:145px;width:auto;flex:none}
-  .enhance .amount{display:grid;grid-template-columns:1fr auto;gap:8px}
-  .enhance .amount input{grid-column:1/-1;width:100%;margin:0;accent-color:#83d2bc}
-  output{color:#ace8cd;font-variant-numeric:tabular-nums}
-  .separate,.enhance footer{border-top:1px solid #414a48;padding-top:12px}
-  .compare{min-width:106px}
-  .compare[aria-pressed=true]{color:#b6ffdf;border-color:#629a8e;background:#24453c}
-  .warning{color:#ffc096}
-  .enhance footer{flex-wrap:wrap}
-  @media(pointer:coarse){.enhance button,.enhance select,.enhance .switch{min-height:38px}}
+  dialog.enhance{width:min(480px,calc(100vw - 20px));max-height:calc(100dvh - 24px);
+    background:var(--panel);color:var(--text);border:1px solid var(--control-line);border-radius:8px;
+    padding:0;box-shadow:0 12px 56px #0005;text-align:left;overflow:hidden;white-space:normal}
+  dialog.enhance[open]{display:flex;flex-direction:column}
+  .enhance::backdrop{background:#0008}
+  .enhance header,.enhance .switch,.enhance .line{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .enhance header{padding:14px 16px;flex:none;border-bottom:1px solid var(--line)}
+  .enhance h2,.enhance h3{margin:0;font-size:14px;font-weight:600;line-height:1.35;color:var(--text)}
+  .enhance h2{font-size:17px;margin-bottom:3px}
+  .enhance header button{font-size:18px;width:32px;padding:4px;flex-shrink:0}
+  .content,section{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+  .content{min-height:0;overflow:auto;overscroll-behavior:contain;padding:14px 16px}
+  .enhance p,.enhance small,.enhance .status{color:var(--secondary-text);font-size:12px;line-height:1.45;overflow-wrap:anywhere;white-space:normal}
+  .enhance p{font-size:13px;margin:0}
+  .enhance .status{margin:0;padding:9px 10px;background:var(--control);border-radius:4px}
+  .enhance .status .line{margin-top:8px}
+  .enhance .line{flex-wrap:wrap}
+  .enhance footer{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:0;background:transparent}
+  .enhance footer button{white-space:normal;overflow-wrap:anywhere}
+  .enhance label{margin:0;color:var(--text);font-size:13px;font-weight:500;flex-direction:row}
+  .enhance label input[type=checkbox]{width:17px;height:17px;margin:0}
+  .enhance label select{width:100%;margin:0}
+  .settings{display:grid;grid-template-columns:minmax(0,1fr) 120px;gap:18px}
+  .enhance .amount,.enhance .character{display:grid;gap:4px;align-items:center}
+  .enhance .amount{grid-template-columns:minmax(0,1fr) auto}
+  .enhance .amount input{grid-column:1/-1;width:100%;margin:0}
+  .enhance .loop{display:flex;align-items:center;gap:5px;font-size:12px}
+  output{color:var(--accent);font-variant-numeric:tabular-nums}
+  section,.enhance footer{border-top:1px solid var(--line);padding-top:12px}
+  .sides{display:flex;min-width:0;max-width:100%}
+  .sides button{min-width:0;white-space:normal;overflow-wrap:anywhere}
+  .sides:has(> button:nth-child(3)){order:1;width:100%}
+  .sides:has(> button:nth-child(3)) button{flex:1;padding-inline:5px}
+  .sides button+button{margin-left:-1px;border-radius:0}
+  .sides button:is(:focus-visible,[aria-pressed=true]){z-index:1}
+  .attack{margin-top:5px}
+  .sides button:first-child{border-radius:3px 0 0 3px}
+  .sides button:last-child{border-radius:0 3px 3px 0}
+  .sides button[aria-pressed=true]{color:var(--mode-text);border-color:var(--active-line);background:var(--active-bg)}
+  .help:empty{display:none}
+  .help small{display:block}
+  .warning{color:var(--error)}
+  @media(max-width:425px){
+    .enhance header,.content{padding:12px}
+    .settings{gap:10px;grid-template-columns:minmax(0,1fr) 107px}
+    .sides{order:1;width:100%}.sides button{flex:1}
+    .enhance button{white-space:normal}
+  }
+  @media(pointer:coarse){.enhance button,.enhance select,.enhance .switch{min-height:var(--button-height)}}
 </style>

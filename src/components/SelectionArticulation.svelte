@@ -85,7 +85,7 @@
   }
   function dialogKey(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.isComposing) return;
-    // Keep this dismissal inside Combine, including when nested in mobile settings.
+    // Keep this dismissal inside Adjust note, including when nested in mobile settings.
     event.preventDefault();
     event.stopPropagation();
     cancel();
@@ -185,11 +185,11 @@
   </div>
 {/snippet}
 {#if stringsOnly || (notes.length && attacks[family])}
-  <button class="combine-actions" title="Combine playing techniques on the selection" disabled={disabled || !notes.length} onclick={combine}>Combine</button>
-  <dialog class="combine-dialog" bind:this={dialog} aria-label="Combine actions" onkeydowncapture={dialogKey}>
+  <button class="combine-actions" title="Adjust technique, damping and expression on the selection" disabled={disabled || !notes.length} onclick={combine}>Adjust note</button>
+  <dialog class="combine-dialog" bind:this={dialog} aria-label="Adjust note" onkeydowncapture={dialogKey}>
     <form onsubmit={event=>{event.preventDefault();apply()}}>
       <header>
-        <h3>Combine actions</h3>
+        <h3>Adjust note</h3>
         <small>{notes.length} selected {notes.length===1?'note':'notes'} · velocity stays unchanged</small>
       </header>
       {#if !stringsOnly && !profile}

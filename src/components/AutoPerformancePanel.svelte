@@ -147,7 +147,7 @@
 </dialog>
 
 <style>
-  .auto-trigger { display:inline-flex; align-items:center; gap:5px; }
+  .auto-trigger { gap:var(--button-gap); }
   dialog.bass-auto { color:var(--text); background:var(--panel); width:min(445px,calc(100vw - 24px)); max-width:100%;
     max-height:calc(100dvh - 28px); padding:0; border:1px solid var(--control-line); border-radius:14px; box-shadow:0 20px 70px #0005;
     text-align:left; font-size:13px; white-space:normal; line-height:1.4; overflow:auto }

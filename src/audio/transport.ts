@@ -3,6 +3,9 @@ import { eventOrder, type Event, type PlaybackPlan } from './plan';
 import { TempoMap } from '../core/tempo';
 
 export interface TransportOptions {
+  // Temporary editor listening mode. Recording and export never set this.
+  normalSoundFont?: boolean;
+  playbackSound?: import('./soundfont-comparison').PlaybackSound;
   voiceTake?: import('./voice').VoiceTake;
   loop: boolean;
   metronome: boolean;

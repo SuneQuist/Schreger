@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ActionIcon from './ActionIcon.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import type { AudioEngine } from '../audio/engine';
   import type { OutputMonitor } from '../audio/monitor';
@@ -35,6 +36,9 @@
   import VariationPanel from './VariationPanel.svelte';
   import type { MixEffects, Feel } from '../core/mix';
   import type { Patch, Variation } from '../core/project';
+  import PlaybackSound from './PlaybackSound.svelte';
+  import type { PlaybackSound as ListeningSound } from '../audio/soundfont-comparison';
+  import SoundfontComparison from './SoundfontComparison.svelte';
   import SoundPanel from './SoundPanel.svelte';
   import AutomationPanel from './AutomationPanel.svelte';
   import type { AutomationPoint } from '../core/automation';
@@ -43,11 +47,13 @@
   import { advancedPages, panelNames, type Page, type Stage, type SearchResult } from '../ui/sound-search';
   import { revealSetting } from '../ui/reveal-setting';
 
-  let { score, selection, onSpace, onPerformance, onDrumClarity, onDrumRoom, name, presets, initialKey, onSustained, onImpact, onFamily, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
+  let { score, playbackSound, onPlaybackSound, selection, onSpace, onPerformance, onDrumClarity, onDrumRoom, name, presets, initialKey, onSustained, onImpact, onFamily, onArticulation, initialArticulation, onPreset, onFeel, onVariation, onMaster, onEffects, onInstrumentEffects, trackId, track, project, marker, settings, engine, playing, disabled, repetitionDisabled, canEnable, onAutomation, onUndo, onRedo, canUndo, canRedo,
     notice, onEnable, onAudition, onPlay, onStop, showPause, onChange, onPreview, onClose, sections, sectionId, onScope, onInherit, sectionCustomized,
     reference = $bindable() }: {
     reference?: ReferenceRecording;
     score:Project;
+    playbackSound:ListeningSound;
+    onPlaybackSound:(sound:ListeningSound)=>void;
     selection:readonly string[];
     onPerformance:(next:Project)=>void;
     onDrumClarity:(value:number)=>void;
@@ -135,6 +141,7 @@
   let names = $derived(panelNames(family));
   let drumKey=$state(untrack(()=>initialKey ?? 38));
   let testing=$state(false);
+  let comparison=$state.raw<ReturnType<typeof SoundfontComparison>>();
   let physical = $derived(panel==='reference' || panel==='sustain' || panel==='model' || panel==='impact' || panel==='test' || panel === 'articulation' || panel === 'material' || panel === 'strings');
   let master = $derived(panel === 'master');
   let globalMix = $derived(master || panel==='space');
@@ -401,6 +408,9 @@
         {/if}
         <div class="board-panels">
           <div class="board-pane" class:inactive={panel !== 'sound'} inert={panel !== 'sound'}>
+            {#if panel==='sound'}
+              <SoundfontComparison bind:this={comparison} bind:testing {selection} {score} {track} {engine} disabled={disabled||playing}/>
+            {/if}
             <SoundPanel {settings} {automated} {disabled} {repetitionDisabled} {onPreview} {onChange} />
             {#if track.instrument.isDrum}
               <section class="hardware-module drum-clarity" aria-label="Drum attack">
@@ -503,12 +513,18 @@
       <div class="board-transport">
         {#if engine}
           <button disabled={disabled || testing || playing || Boolean(monitorStatus)} onclick={() => onAudition(auditionVelocity, panel === 'articulation' ? technique : undefined, panel==='impact' && family==='drums' ? drumKey : undefined)}>Audition note</button>
-          <button class="primary board-play" class:transport-running={playing} disabled={disabled || testing} onclick={onPlay}>{showPause ? 'Ⅱ Pause song' : '▶ Play song'}</button>
-          <button disabled={disabled} onclick={onStop}>■ Stop</button>
+          <button class="primary board-play" class:transport-running={playing} disabled={disabled || testing} onclick={onPlay}
+            aria-label={showPause ? 'Ⅱ Pause song' : '▶ Play song'}>
+            <ActionIcon name={showPause ? 'pause' : 'play'} /> {showPause ? 'Pause song' : 'Play song'}
+          </button>
+          <button aria-label="■ Stop" disabled={disabled} onclick={()=>{comparison?.stop();onStop();}}><ActionIcon name="stop" /> Stop</button>
         {:else}
           <button class="primary" disabled={!canEnable} onclick={onEnable}>Enable audio</button>
         {/if}
-        <small>{#if panel==='musicians'}Pause to edit · Play the song to hear timing and phrasing
+        <PlaybackSound compact sound={playbackSound} disabled={disabled || testing} onChange={onPlaybackSound}/>
+        <small> {#if playbackSound==='bare'}Bare plays written notes on the main preset. Audition note still previews your edits.
+          {:else if playbackSound==='normal'}Normal keeps performed timing and layers with a dry SoundFont. Audition note still previews your edits.
+          {:else if panel==='musicians'}Pause to edit · Play the song to hear timing and phrasing
           {:else if panel==='space'}Drag to place a source · Use Play song for the complete room mix
           {:else if panel==='reference'}Compare a passage with instrument defaults · Render C to preview adjustments
           {:else if panel==='sustain'}Changes affect new notes · Use Audition note to listen
@@ -684,7 +700,7 @@
   @media (max-width: 360px) {
     .board-header { gap: 4px; }
     .board-title h2 { font-size: 15px; }
-    .board-history button { font-size: 12px; padding-inline: 5px; }
+    .board-history button { padding-inline: 5px; }
     .board-tabs button { font-size: 12px; }
   }
 </style>

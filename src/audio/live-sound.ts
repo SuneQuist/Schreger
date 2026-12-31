@@ -1,3 +1,4 @@
+import { normalSettings, bareSettings } from './soundfont-comparison';
 import { sectionsForTrack } from '../core/arrangement';
 import { barBoundaries, barTicks, songTicks, type ArrangementSection, type Project, type SoundSettings, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
@@ -28,7 +29,7 @@ export class LiveSoundState {
   private ticks: number;
   private bars: number[];
 
-  constructor(project: Project, plan: PlaybackPlan) {
+  constructor(project: Project, plan: PlaybackPlan, private normal = false, private bare = false) {
     this.meter = barTicks(project);
     this.ticks = songTicks(project);
     this.bars = barBoundaries(project, project.bars);
@@ -91,7 +92,7 @@ export class LiveSoundState {
     // controls during playback; retaining the leased repetition also protects
     // previews and history from reallocating or retuning another voice.
     const track = sound === lane.track.sound ? lane.track : {
-      ...lane.track, sound: { ...sound, repetition: lane.track.sound.repetition }
+      ...lane.track, sound: { ...(this.bare ? bareSettings(sound) : this.normal ? normalSettings(sound) : sound), repetition: lane.track.sound.repetition }
     };
     this.resolved.set(lane, { sound, track });
     return track;

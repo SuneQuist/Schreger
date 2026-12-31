@@ -8,6 +8,12 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const sourceDirectory = join(root, 'src');
 
 const requiredFiles = [
+  'scripts/prepare-rc61.mjs','src/audio/string-choice.ts','src/audio/link-endings.ts','src/components/ActionIcon.svelte','tests/button-layout-browser.cjs','tests/preset-first.test.cjs','tests/playback-modes.test.cjs',
+  'tests/soundfont-comparison-browser.cjs',
+  'tests/quick-run-browser.cjs',
+  'src/core/humanize.ts',
+  'scripts/prepare-rc60.mjs','src/core/finish-links.ts','tests/finish-links-browser.cjs','src/components/PlaybackSound.svelte','src/components/PhraseDifference.svelte','tests/enhancement-visual-browser.cjs','src/audio/phrase-difference.ts','src/audio/piano-balance.ts','src/core/piano-trim.ts','tests/piano-balance.test.cjs','tests/playback-sound-browser.cjs',
+  'scripts/prepare-rc59.mjs','src/audio/phrase-reuse.ts','src/audio/soundfont-comparison.ts','src/components/SoundfontComparison.svelte','tests/soundfont-comparison.test.cjs','src/core/ring-preview.ts','src/audio/match-phrase.ts','tests/open-browser.cjs',
   'src/core/slap-preview.ts','src/audio/slap-audition.ts','src/components/SlapPreview.svelte',
   'scripts/prepare-rc58.mjs','scripts/restore-study-banks.mjs','tests/ring-preview.test.cjs','scripts/prepare-rc57.mjs','tests/slap-preview.test.cjs','tests/slap-audition.test.cjs','tests/slap-browser.cjs',
   'src/audio/layer-cache.ts','src/audio/shared-probes.ts',

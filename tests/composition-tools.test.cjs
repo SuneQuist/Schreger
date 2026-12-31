@@ -261,3 +261,74 @@ test('workspace wiring keeps ghosts read-only, playback snapshot separate from e
   assert.ok(grid.includes('return track.notes;'));
   assert.ok(app.includes('onAdjust={adjustSelection}'));
 });
+
+const planned = (options = {}) => ({kind:'humanize',style:'phrase',timingMs:16,velocity:10,keepChords:true,...options});
+
+test('Phrase contour builds toward a local high note and relaxes on the way down without rolling dice',()=>{
+  const keys=[48,52,55,60,55,52,48];
+  const notes=keys.map((k,i)=>makeNote(k,i*240,120,88));
+  const before=structuredClone(notes);
+  const a=adjust(notes,notes,planned(),()=>assert.fail('unexpected random draw'));
+  const v=a.notes.map(n=>n.velocity);
+  assert(v[0]<v[1]&&v[1]<v[2]&&v[2]<v[3]&&v[3]>v[4]&&v[4]>v[5]&&v[5]>v[6]);
+  assert.equal(a.notes[0].start,0);
+  assert(a.notes[1].start<240 && a.notes[3].start>720);
+  assert.deepEqual(adjust([...notes].reverse(),notes,planned()).notes.reverse(),a.notes);
+  assert.deepEqual(notes,before);
+  assert.deepEqual(adjust(notes,notes,planned({timingMs:0,velocity:0})).notes,notes);
+  assert.deepEqual(adjust(notes,notes,planned({style:'random'})),adjust(notes,notes,planned({style:undefined})));
+});
+
+test('Separate phrase contours reset across rests and unselected attacks, with no bias toward absolute register',()=>{
+  const notes=[48,52,55,72,76,79].map((k,i)=>makeNote(k,i*240+(i>2?1800:0),120,80));
+  const first=adjust(notes,notes,planned()).notes;
+  assert.deepEqual(first.slice(0,3).map(n=>n.velocity),first.slice(3).map(n=>n.velocity));
+  const gap=makeNote(127,600,90);
+  const joined=notes.map((n,i)=>({...n,start:i*240}));
+  const second=adjust([...joined,gap],joined,planned()).notes;
+  assert.deepEqual(second.slice(0,6).map(n=>n.velocity),first.map(n=>n.velocity));
+  assert.equal(second[6],gap);
+});
+
+test('Arpeggio rolls chord attacks in pitch order and an explicit together option preserves simultaneity',()=>{
+  const notes=[67,60,64].map(key=>makeNote(key,0,240,96));
+  const arp=planned({style:'arpeggio',timingMs:25,keepChords:false});
+  assert.deepEqual(adjust(notes,notes,arp).notes.map(n=>n.start),[48,0,24]);
+  assert.deepEqual(adjust(notes,notes,{...arp,direction:'down'}).notes.map(n=>n.start),[0,48,24]);
+  assert.deepEqual(adjust(notes,notes,{...arp,keepChords:true}).notes.map(n=>n.start),[0,0,0]);
+  assert.deepEqual(adjust(notes,notes.slice(0,2),arp).notes.map(n=>n.start),[0,0,0]);
+  const velocities=adjust(notes,notes,arp).notes.map(n=>n.velocity);
+  assert(velocities[0]>velocities[2] && velocities[2]>velocities[1]);
+  assert.throws(()=>adjust(notes,notes,arp,()=>1,drums),/percussion/);
+});
+
+test('Planned humanize leaves protected notes, authored velocities, muted strokes and physical links alone',()=>{
+  const flags=[{protected:true},{autoHold:true},{velocity:0},{articulation:'dead'},
+    {autoKept:{articulation:'pop'}},{fingering:{string:1}},{articulation:'hammer',fingering:{string:1}}];
+  for (const style of ['phrase','arpeggio']){
+    const notes=flags.map((fields,i)=>({...makeNote(40+i,i*240,100),...fields}));
+    notes.push({...makeNote(48,1800,120,21),entryVelocity:'authored'},makeNote(55,2040,120,126));
+    const a=adjust(notes,notes,planned({style}));
+    notes.slice(0,flags.length).forEach((n,i)=>assert.equal(a.notes[i],n));
+    assert.equal(a.notes.at(-2).velocity,21);
+    assert.equal(a.notes.at(-1).velocity,127);
+    assert(adjust(notes,notes,planned({style,preserveDynamics:false})).notes.at(-2).velocity<21);
+  }
+});
+
+test('Arpeggio shares free space between neighbours, respects the tempo map and keeps all durations',()=>{
+  const p=song();
+  p.tempoChanges=[{tick:PPQ,bpm:60}];
+  const notes=[makeNote(60,0,240),makeNote(67,0,240),makeNote(60,PPQ,240),makeNote(67,PPQ,240)];
+  const arp=planned({style:'arpeggio',timingMs:50,velocity:0,keepChords:false});
+  const result=adjust(notes,notes,arp,()=>0,piano,p);
+  assert.deepEqual(result.notes.map(n=>n.start),[0,96,PPQ,PPQ+48]);
+  const blocker=makeNote(67,247,120);
+  const limited=adjust([...notes,blocker],notes,arp,()=>0,piano,p,PPQ+240);
+  assert(limited.notes[1].start+240<=blocker.start);
+  assert.equal(limited.notes[4],blocker);
+  assert.equal(limited.notes[3].start,PPQ);
+  assert.deepEqual(limited.notes.slice(0,4).map(n=>n.duration),[240,240,240,240]);
+  const fast=[60,64,67,72,60,57,60].map((k,i)=>makeNote(k,2*i,1));
+  assert.deepEqual(adjust(fast,fast,arp).notes.map(n=>n.start),fast.map(n=>n.start));
+});

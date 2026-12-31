@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ActionIcon from './components/ActionIcon.svelte';
   import type { RecordingSpace } from './core/space';
   import { stagePositions } from './core/stage';
   import { defaultSustained, isSustained, withSustained, type Sustained } from './core/sustained';
@@ -17,6 +18,8 @@
   import SlapPreview from './components/SlapPreview.svelte';
   import { rememberEntryEdits } from './core/project';
   import AutoPerformancePanel from './components/AutoPerformancePanel.svelte';
+  import PlaybackSound from './components/PlaybackSound.svelte';
+  import type { PlaybackSound as ListeningSound } from './audio/soundfont-comparison';
   import EnhancementPanel from './components/EnhancementPanel.svelte';
   import { changedRun, createBassInterpreter } from './core/auto-performance';
   import { unchangedGesture } from './core/kept-gesture';
@@ -203,6 +206,8 @@
   // Temporary audition and reference settings never enter Project or history.
   let ghostIds = $state.raw<Set<string>>(new Set());
   let listeningMode = $state<ListeningMode>('all');
+  // Listening is temporary. Do not write the monitor choice to history or the score.
+  let playbackSound = $state<ListeningSound>('tuned');
   let ghosts = $derived(ghostTracks(project.tracks, selected, ghostIds).map(track => ({
     track, color: colors[project.tracks.indexOf(track) % colors.length]
   })));
@@ -615,6 +620,7 @@
     views = new WorkspaceViews();
     ghostIds = new Set();
     listeningMode = 'all';
+    playbackSound = 'tuned';
     audioSelection = null;
     if (voiceTake?.enabled) voiceTake = { ...voiceTake, enabled: false };
     selectTrack(next.tracks[0].id);
@@ -688,6 +694,13 @@
     listeningMode = mode;
     sourceSeekPending = false;
     captureSourceCursor();
+    restartListening();
+  }
+
+  function changePlaybackSound(sound:ListeningSound) {
+    if (transportLocked || playbackSound === sound) return;
+    if (!playing) engine?.stopPreview();
+    playbackSound = sound;
     restartListening();
   }
 
@@ -1562,6 +1575,7 @@
       }, {
         voiceTake: listeningMode === 'all' ? voiceTake : undefined,
         editVelocities: true,
+        playbackSound,
         loop,
         metronome: !compact && metronome,
         startTick: positionTick,
@@ -1768,7 +1782,8 @@
         key:0, velocity:100, start:0, master:true, room:true, projectTiming:true });
       replaying = true;
       engine.stopPreview();
-      const started = await engine.play(excerpt, () => { replaying = false; });
+      const started = await engine.play(excerpt, () => { replaying = false; },
+        { loop:false, metronome:false, playbackSound });
       if (!started) replaying = false;
     } catch (cause) {
       replaying = false;
@@ -1996,7 +2011,7 @@
     exportAbort?.abort();
   }
 
-  function preview(key: number, velocity: number, articulation?: Articulation, stringIndex?: number, actions?: Note['actions'], note?:Note) {
+  function preview(key: number, velocity: number, articulation?: Articulation, stringIndex?: number, actions?: Note['actions'], note?:Note, sound:ListeningSound=playbackSound) {
     if (!engine || !ready || busy)
       return;
 
@@ -2017,7 +2032,7 @@
         }
       }
       engine.preview(selected, key, velocity, decision?.articulation ?? articulation,
-        decision?.fingering?.string ?? stringIndex, false, decision?.actions ?? actions, project, note);
+        decision?.fingering?.string ?? stringIndex, false, decision?.actions ?? actions, project, note, sound!=='tuned',sound==='bare');
     } catch (cause) {
       error = message(cause);
     }
@@ -2978,12 +2993,13 @@
         disabled={transportLocked} title={mode.title} onclick={() => changeListeningMode(mode.id as ListeningMode)}>{mode.label}</button>
     {/each}
   </div>
+  <PlaybackSound sound={playbackSound} disabled={transportLocked} onChange={changePlaybackSound}/>
 {/snippet}
 
 {#snippet trackManagement()}
-  <button class="mini" aria-label="Add track" title="Add track" disabled={busy || project.tracks.length >= 64} onclick={addTrack}>+</button>
+  <button class="mini" aria-label="Add track" title="Add track" disabled={busy || project.tracks.length >= 64} onclick={addTrack}><ActionIcon name="add" /></button>
   <button class="mini duplicate-track" aria-label="Duplicate selected track" title="Duplicate selected track" disabled={busy || project.tracks.length >= 64} onclick={() => void copyTrack()}>{@render copyTrackIcon()}</button>
-  <button class="mini" aria-label="Remove selected track" title="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={() => deleteTrack()}>−</button>
+  <button class="mini" aria-label="Remove selected track" title="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={() => deleteTrack()}><ActionIcon name="remove" /></button>
 {/snippet}
 
 {#snippet autoPanel()}
@@ -2993,7 +3009,7 @@
         digest={selected.instrument.bankId??engine?.generalDigest??''} {ready}
         disabled={busy || catalogLoading || !!profileController} {initialize} source={analysisSource}
         onChange={(next,keepPreview)=>{if(!keepPreview)engine?.stopPreview();return changeTrack(selected.id,()=>next);}}
-        onHear={()=>preview(profilePitch,profileVelocity,profileNote?.articulation,profileNote?.fingering?.string,profileNote?.actions,profileNote)}
+        onHear={()=>preview(profilePitch,profileVelocity,profileNote?.articulation,profileNote?.fingering?.string,profileNote?.actions,profileNote,'tuned')}
         onAdvanced={openSoundboard}/>
     {/key}
   {/if}
@@ -3004,7 +3020,7 @@
     {/if}
     <AutoPerformancePanel track={selected} decisions={autoDecisions} {selection} {ready} onInitialize={initialize} disabled={busy || catalogLoading}
       onChange={next=>{engine?.stopPreview();changeTrack(selected.id,()=>next);}}
-      onHear={note=>preview(note.key,note.velocity,note.articulation,note.fingering?.string,note.actions,note)} />
+      onHear={note=>preview(note.key,note.velocity,note.articulation,note.fingering?.string,note.actions,note,'tuned')} />
   {/if}
 {/snippet}
 
@@ -3038,7 +3054,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.58">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.61">Schreger</div>
 
       <input
         class="project-name"
@@ -3104,22 +3120,21 @@
         </button>
       {:else}
         <button class="primary transport-play" class:transport-running={playing} disabled={transportLocked} onclick={togglePlayback} aria-label={showPause ? 'Pause' : 'Play'}>
-          <span class="desktop-label">{showPause ? 'Ⅱ Pause' : positionTick > 0 && positionTick < totalTicks ? '▶ Resume' : '▶ Play'}</span>
-          <span class="compact-label" aria-hidden="true">{showPause ? 'Ⅱ' : '▶'}</span>
+          <ActionIcon name={showPause ? 'pause' : 'play'} />
+          {showPause ? 'Pause' : positionTick > 0 && positionTick < totalTicks ? 'Resume' : 'Play'}
         </button>
-        <button disabled={exporting} onclick={stop} title="Stop and return to start (Ctrl+Space)" aria-label="Stop"><span class="desktop-label">■ Stop</span><span class="compact-label" aria-hidden="true">■</span></button>
+        <button disabled={exporting} onclick={stop} title="Stop and return to start (Ctrl+Space)" aria-label="Stop"><ActionIcon name="stop" /> Stop</button>
       {/if}
 
-      <button disabled={busy} title="Add WAV or MP3 at the playback marker" aria-label="Import audio" onclick={() => audioInput.click()}>{audioBusy ? 'Loading…' : '+ Audio'}</button>
+      <button disabled={busy} title="Add WAV or MP3 at the playback marker" aria-label="Import audio" onclick={() => audioInput.click()}>{#if audioBusy}Loading…{:else}<ActionIcon name="add" /> Audio{/if}</button>
       <button class={voiceTake?.enabled ? 'engaged' : ''} aria-label="Voice recorder" aria-haspopup="dialog"
         title="Voice recorder" disabled={busy || catalogLoading} onclick={openVoice}>
-        <span aria-hidden="true" style:color="#cb6262">●</span> Voice{voiceTake?.enabled ? ' ✓' : ''}
+        <ActionIcon name="voice" /> Voice{voiceTake?.enabled ? ' ✓' : ''}
       </button>
       <button class="loop-toggle" class:engaged={loop} aria-pressed={loop} disabled={transportLocked}
         onclick={toggleLoop} title={loop ? 'Disable loop playback' : 'Enable loop playback'}
         aria-label="Loop playback">
-        <span class="desktop-label">↻ Loop</span>
-        <span class="compact-label" aria-hidden="true">↻</span>
+        <ActionIcon name="loop" /> Loop
       </button>
 
       <span class="clock">
@@ -3146,7 +3161,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.58">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.61">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3173,16 +3188,14 @@
                 </svg>
               </button>
             {/if}
-          </div>
-        </div>
-        <div class="mobile-toolbar">
-          <div class="mobile-button-group">
             <button class="mobile-icon" aria-label="Settings" title="Settings" onclick={() => showMobileSettings()}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                 <path d="M4 5h16M4 12h16M4 19h16M9 2v6m6 1v6m-5 1v6" />
               </svg>
             </button>
           </div>
+        </div>
+        <div class="mobile-toolbar">
           <div class="mobile-button-group segmented-controls" role="group" aria-label="Playback">
             <button class="mobile-icon mobile-rewind" disabled={transportLocked} aria-label="Return to beginning" title="Return to beginning" onclick={rewind}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M5 5h3v14H5zM19 5 9 12l10 7z" /></svg>
@@ -3281,18 +3294,18 @@
         <h2>Instruments</h2>
         <div class="track-actions">
           <button onclick={addTrack} disabled={busy || project.tracks.length >= 64}
-            title="Add track" aria-label="Add track">+</button>
+            title="Add track" aria-label="Add track"><ActionIcon name="add" /></button>
           <button class="duplicate-track" title="Duplicate selected track" aria-label="Duplicate selected track"
             disabled={busy || project.tracks.length >= 64} onclick={() => void copyTrack()}>{@render copyTrackIcon()}</button>
           <button onclick={() => deleteTrack()} disabled={busy || project.tracks.length <= 1}
-            title="Remove selected track" aria-label="Remove selected track">−</button>
+            title="Remove selected track" aria-label="Remove selected track"><ActionIcon name="remove" /></button>
         </div>
       </div>
 
       {@render listeningControls()}
       <div class="tracks-scroll" aria-label="Instrument tracks and libraries">
         {#if project.audioTracks?.length}
-          <div class="audio-list-title">Audio <button class="mini" disabled={busy} onclick={() => audioInput.click()} aria-label="Add audio track">+</button></div>
+          <div class="audio-list-title">Audio <button class="mini" disabled={busy} onclick={() => audioInput.click()} aria-label="Add audio track"><ActionIcon name="add" /></button></div>
           {#each project.audioTracks as audio (audio.id)}
             <div class="track" data-audio-id={audio.id}>
               <button class="track-select" disabled={transportLocked} onclick={() => focusAudio(audio)}>
@@ -3627,10 +3640,13 @@
       actions={noteContextActions(noteContext.tick)} onClose={closeNoteActions} />
   {/key}
 {:else if noteActionsOpen}
-  <NoteActions instrument={selected.instrument} notes={selectedNotes} marker={sourceCursorTick} canPaste={Boolean(clipboard)}
+  <NoteActions {project} track={selected} engine={ready ? engine : undefined} {initialize} disabled={busy || catalogLoading}
+    onBalanced={(snapshot,notes)=>snapshot===project && changeTrack(selected.id,track=>({...track, notes}))}
+    instrument={selected.instrument} notes={selectedNotes} marker={sourceCursorTick} canPaste={Boolean(clipboard)}
     onCopy={copySelection} onCut={cutSelection} onPaste={() => clipboard && pastePattern(clipboard)}
     onDuplicate={duplicateSelection} onSplit={() => splitNotes()} onDelete={deleteSelection}
     onClear={() => setSelection([])} onAll={selectAll} defaultStep={gridStep} onAdjust={adjustSelection}
+    previewAdjustment={adjustment => adjustNotes(selected.notes, new Set(selection), fingeringPatch(selected), adjustment, tempo, workingTicks)}
     onClose={closeNoteActions} />
 {/if}
 
@@ -3746,7 +3762,7 @@
 {/if}
 
 {#if soundboardOpen}
-  <Soundboard score={project} {selection} bind:reference onPerformance={next=>{engine?.stopPreview();commit(next);}} onSpace={changeSpace} {presets} onImpact={changeImpact} onSustained={changeSustained} initialKey={selectedNotes[0]?.key}
+  <Soundboard score={project} {playbackSound} onPlaybackSound={changePlaybackSound} {selection} bind:reference onPerformance={next=>{engine?.stopPreview();commit(next);}} onSpace={changeSpace} {presets} onImpact={changeImpact} onSustained={changeSustained} initialKey={selectedNotes[0]?.key}
     onFamily={family=>{ engine?.stopPreview(); changeTrack(selected.id,t=>changeFamily(t,family)); }}
     onArticulation={changeArticulation} initialArticulation={selectedNotes[0]?.articulation} onPreset={changeRealism} onMaster={changeMaster} onEffects={changeEffects}
     onFeel={feel => { engine?.stopPreview(); changeTrack(selected.id, track => ({ ...track, feel })); }}

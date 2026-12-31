@@ -49,7 +49,7 @@ export function sampled(e: Event) {
 }
 
 export function sameAttack(a: PreviewAttack, b: PreviewAttack, allowGate = false) {
-  if (!sameOnset(a,b) || a.from?.id !== b.from?.id || a.from?.start !== b.from?.start ||
+  if (!sameOnset(a,b) || a.event.lane !== b.event.lane || a.from?.id !== b.from?.id || a.from?.start !== b.from?.start ||
       sampled(a.event) !== sampled(b.event)) return false;
   const x = a.event.stroke, y = b.event.stroke;
   // A plain sample-only track may acquire inactive normal strokes when its
@@ -66,14 +66,24 @@ export function sameAttack(a: PreviewAttack, b: PreviewAttack, allowGate = false
 // Gate-only approvals are stricter than a change of technique. Every
 // attack, including the approved note, must keep its original routing.
 export function gatesPreserveAttacks(p: Project, original: Track, edited: Track,
-    changed: ReadonlySet<string>): boolean {
+    changed: ReadonlySet<string>, muted?: ReadonlySet<string>): boolean {
   try {
     const before = previewAttacks(p,original), after = previewAttacks(p,edited);
     if (before.size !== after.size) return false;
     for (const [id,attacks] of before) {
       const proposed = after.get(id);
       if (!proposed || proposed.length !== attacks.length ||
-          attacks.some((a,i)=>!sameAttack(a,proposed[i],changed.has(id)))) return false;
+          attacks.some((a,i)=>{
+            const b=proposed[i];
+            if (!muted?.has(id)) return !sameAttack(a,b,changed.has(id));
+            // Only an explicitly chosen muted stroke may lose its sample.
+            // A dead stroke can choose a different free string. It cannot
+            // borrow a source, alter the clock or change any other attack.
+            return !changed.has(id) || !sameOnset(a,b) || !!a.from || !!b.from ||
+              !activeStroke(a.event.stroke) || !activeStroke(b.event.stroke) ||
+              !['slap','pop'].includes(a.event.stroke.kind) ||
+              b.event.stroke.kind!=='dead' || sampled(b.event);
+          })) return false;
     }
     return true;
   } catch {

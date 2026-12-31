@@ -4,6 +4,8 @@ import type { Project, Track } from './project';
 import { TempoMap } from './tempo';
 
 export interface Ensemble {
+  /** Missing in legacy performances, where approved durations also move later attacks. */
+  stableGates?: boolean;
   enabled: boolean;
   amount: number;
   seed: number;
@@ -17,7 +19,7 @@ export interface Ensemble {
 }
 
 export function defaultEnsemble(seed:number):Ensemble {
-  return { enabled:true, amount:70, seed, frozen:false, leader:'', kick:false, tightness:65, drift:20 };
+  return { stableGates:true, enabled:true, amount:70, seed, frozen:false, leader:'', kick:false, tightness:65, drift:20 };
 }
 
 export const MUSICIAN_PRESETS = [
@@ -105,10 +107,11 @@ function value(v:unknown, lo=0, hi=100) {
 }
 
 export function readEnsemble(raw:unknown):Ensemble {
-  const { enabled, frozen, kick, leader, seed, tightness, drift, amount }=record(raw);
+  const { enabled, frozen, kick, leader, seed, tightness, drift, amount, stableGates }=record(raw);
   if (typeof enabled!=='boolean' || typeof frozen!=='boolean' || typeof kick!=='boolean' ||
     typeof leader!=='string' || leader.length>200) invalid();
-  return { enabled, frozen, kick, leader, seed:value(seed,0,4294967295),
+  if (stableGates!==undefined && typeof stableGates!=='boolean') invalid();
+  return { ...(stableGates!==undefined && {stableGates}), enabled, frozen, kick, leader, seed:value(seed,0,4294967295),
     tightness:value(tightness), drift:value(drift), amount:value(amount) };
 }
 

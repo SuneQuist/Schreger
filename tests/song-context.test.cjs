@@ -157,7 +157,7 @@ test('one stereo gain per take preserves relative attacks and sustain reversals 
     assert.equal(gains[0],1);assert(Math.abs(gains[1]-.5)<1e-10);
     assert(Math.abs(rows[1].attack[1]-rows[1].sustain[1])<1e-9);
     assert(Math.abs(rows[1].attack[0]-rows[1].attack[1])<1e-9);
-    assert.deepEqual(reversals.map(r=>[r.stage,r.from,r.to,r.large]),[['attack',44,45,true],['sustain',44,45,true]]);
+    assert.deepEqual(reversals.map(r=>[r.stage,r.from,r.to,r.large]),[['attack',44,45,true],['early',44,45,true],['sustain',44,45,true]]);
     const node=phrasePlayer({
       createBuffer:(n,size,sr)=>{assert.equal(n,2);assert.equal(sr,rate);const ch=[new Float32Array(size),new Float32Array(size)];return{getChannelData:i=>ch[i]}},
       createBufferSource:()=>({connect(){}})
@@ -184,5 +184,19 @@ test('cancellation discards a pending shared audition even when a renderer ignor
       return phraseTest([.1,.2,.4,.4,.2]);
     }),{name:'AbortError'});
     assert.equal(count,n);
+  }
+});
+
+test('shared settings report a reversal confined to 40–80 ms, preserving the silence guard',()=>{
+  for(const rate of [44100,48000]){
+    const a=phraseTest([.5,.25],rate),b=phraseTest([.5,.25],rate);
+    const begin=Math.round(.54*rate),end=Math.round(.58*rate);
+    for(const ch of ['left','right'])b[ch].fill(ch==='left'?1:.5,begin,end);
+    const r=phraseLevels([44,45],a,b);
+    assert.deepEqual(r.reversals.map(x=>[x.stage,x.from,x.to,x.large]),[['early',44,45,true]]);
+    assert(Math.abs(r.reversals[0].before+6.0206)<.0001);
+    assert(Math.abs(r.reversals[0].after-6.0206)<.0001);
+    for(const ch of ['left','right'])a[ch].fill(0,begin,end);
+    assert.equal(phraseLevels([44,45],a,b).reversals.length,0);
   }
 });

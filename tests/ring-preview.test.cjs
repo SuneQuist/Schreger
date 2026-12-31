@@ -97,3 +97,145 @@ test('Authored duration survives resize back to the click length, save and reloa
  const next=apply(p,preview(p)).tracks[0];
  assert.equal(rememberEntryEdits(t,next,true),next);
 });
+
+function quick(keys=[33,45,33,35,38]){
+ const p=project(),t=p.tracks[0];
+ t.notes=keys.map((key,i)=>{
+   const n={...editorNote(key,240*i,120),articulation:key>=45?'pop':'slap'};
+   return {...n,autoKept:{...keptGesture(n,false),slapGate:n.duration}};
+ });
+ return p;
+}
+const run=p=>createPhraseDraft(p,p.tracks[0].id,new Set(notes(p).map(n=>n.id)),'open',true);
+test('Quick runs keep both low sides of octave leaps short without an explicit decision',()=>{
+ const p=quick(),d=run(p),orig=JSON.stringify(p);
+ assert.deepEqual(d.suggestions.map(x=>x.ambiguous),[true,false,true,false]);
+ const q=applyPhraseDraft(p,d);
+ assert.deepEqual(notes(q).map(n=>n.duration),[120,240,120,240,120]);
+ assert.deepEqual(facts(q),facts(p));
+ assert.equal(JSON.stringify(p),orig);
+ const ids=new Set([notes(p)[0].id]);
+ const change=touch=>applyPhraseDraft(p,d,ids,new Map([[notes(p)[0].id,touch]]));
+ assert.equal(change('short'),p);
+ for(const touch of ['ring','muted','ghost']){
+  const z=change(touch),a=notes(z)[0];
+  assert.equal(a.articulation,touch==='ring'?'slap':'dead');
+  assert.equal(a.duration,touch==='muted'?120:240);
+  assert.deepEqual(notes(z).slice(1),notes(p).slice(1));
+  assert.deepEqual(facts(z).slice(1),facts(p).slice(1));
+  assert.deepEqual(buildPlan(parseProject(JSON.stringify(z))).events,buildPlan(z).events);
+ }
+});
+test('Quick runs reject stale leap choices, authored endpoints and deselection',()=>{
+ const p=quick(),d=run(p),a=notes(p)[0],ids=new Set([a.id]),touch=new Map([[a.id,'ghost']]);
+ assert.equal(applyPhraseDraft(p,d,new Set(),touch),p);
+ assert.equal(createPhraseDraft(p,p.tracks[0].id,new Set([a.id,notes(p)[2].id]),'open',true).suggestions.length,0);
+ for(const i of [0,1])for(const extra of [{autoHold:true},{protected:true},{entryVelocity:'authored'},{entryDuration:'authored'},{notation:{articulation:'staccato'}},{fingering:{string:1},autoKept:undefined},{velocity:87},{id:'replacement'}]){
+  const z=edit(p,i,extra);
+  assert.equal(applyPhraseDraft(z,d,ids,touch),z);
+  assert.equal(applyPhraseDraft(z,retainPhraseDraft(d,z),ids,touch),z);
+ }
+ const z=edit(p,2,{start:600});
+ assert.equal(applyPhraseDraft(z,d,ids,touch),z);
+ assert.equal(applyPhraseDraft({...p,ensemble:{enabled:false}},d,ids,touch).tracks[0],p.tracks[0]);
+});
+test('Quick runs require a neighbouring sixteenth and a 65–180 ms clock interval',()=>{
+ const p=quick([33,35,38]);
+ assert.equal(run(quick([33,35])).suggestions.length,0);
+ assert.equal(run({...p,bpm:80}).suggestions.length,0);
+ assert.equal(run({...p,bpm:240}).suggestions.length,0);
+ assert.equal(run({...p,bpm:125}).suggestions.length,2);
+ assert.equal(run({...p,bpm:125,tempoChanges:[{tick:120,bpm:40}]}).suggestions.length,0);
+ assert.equal(preview(p).suggestions.length,0);
+});
+test('A quick mute retains only a valid original click for nearby automatic gestures',()=>{
+ const p=quick(),a=notes(p)[0],ids=new Set([a.id]);
+ const q=applyPhraseDraft(p,run(p),ids,new Map([[a.id,'ghost']]));
+ const reload=x=>parseProject(JSON.stringify(x));
+ assert.equal(notes(reload(q))[0].autoKept?.quickMute,true);
+ assert.equal(notes(reload(q))[0].autoKept?.slapGate,120);
+ for(const change of [{quickMute:undefined},{quickMute:'true'},{slapGate:0},{slapGate:190},{slapGate:120.5}]){
+   const bad=structuredClone(q);Object.assign(notes(bad)[0].autoKept,change);
+   assert.equal(notes(reload(bad))[0].autoKept,undefined);
+   assert.equal(notes(reload(bad))[0].articulation,'dead');
+ }
+});
+
+const {finishDraft}=load('core/ring-preview');
+function linked(){
+ const p=project(),t=p.tracks[0];
+ t.notes=[33,35,28,30,39].map((key,i)=>{
+   const n={...editorNote(key,240*i,i%2===0&&i!==4?240:120),articulation:i%2?'hammer':'slap',
+     fingering:{string:[2,2,3,3,1][i]}};
+   return {...n,autoKept:{...keptGesture(n,false),slapGate:120}};
+ });
+ return p;
+}
+const endings=(p,length='full',items=notes(p))=>finishDraft(p,p.tracks[0].id,new Set(items.map(n=>n.id)),length);
+test('Finish links is a separate preview. It changes only chosen releases and keeps the original event clock after reload',()=>{
+ const p=linked(),ns=notes(p),text=JSON.stringify(p);
+ const d=endings(p);
+ assert.deepEqual(d.suggestions.map(x=>x.id),[ns[1].id,ns[3].id]);
+ assert.deepEqual(run(p).suggestions,[]);
+ assert.equal(apply(p,d,[]),p);
+ assert.equal(ends(p,'threeQuarters'),180);
+ assert.equal(ends(p,'breath'),218);
+ assert.equal(ends(p,'full'),240);
+ function ends(p,length){return notes(apply(p,endings(p,length)))[1].duration}
+ for(const set of [[ns[1]],[ns[3]],[ns[1],ns[3]]]){
+  const q=apply(p,d,set);
+  assert.deepEqual(facts(q),facts(p));
+  assert.deepEqual(buildPlan(parseProject(JSON.stringify(q))).events,buildPlan(q).events);
+  assert.equal(ends(q,'full'),240);
+  for(const [i,n] of ns.entries())if(set.includes(n)){
+    assert.equal(notes(q)[i].duration,240);
+    assert.equal(notes(q)[i].autoKept.heldLink,true);
+    assert.equal(notes(q)[i].autoKept.slapGate,120);
+  }else assert.equal(notes(q)[i],n);
+ }
+ assert.equal(JSON.stringify(p),text);
+});
+test('Finish links protects every endpoint, manual touches, staleness and unsupported routing',()=>{
+ const p=linked(),d=endings(p),ns=notes(p),target=ns[1];
+ const eligible=q=>endings(q).suggestions.some(s=>s.id===target.id);
+ for(const i of [0,1,2]){
+   assert(!endings(p,'full',ns.filter((_,k)=>k!==i)).suggestions.some(s=>s.id===target.id));
+   for(const extra of [{protected:true},{entryDuration:'authored'},{entryVelocity:'authored'},
+     {autoHold:true},{velocity:95},{actions:{}},{contour:{}},{excitation:{}},{fingerprint:{}},{noteColour:{}},
+     {notation:{}},{autoKept:undefined},{fingering:{string:1}}]){
+     const q=edit(p,i,extra);
+     assert(!eligible(q));
+     assert.equal(apply(q,d,[target]),q);
+     const r=retainPhraseDraft(d,q);
+     assert.deepEqual(r.suggestions,[]);
+     assert.equal(apply(q,r),q);
+     assert.equal(apply(p,retainPhraseDraft(r,p)),p);
+   }
+ }
+ for(const change of [{sections:[]},{variation:{}},{autoPerformance:undefined}]){
+    const q=structuredClone(p);Object.assign(q.tracks[0],change);assert.equal(endings(q).suggestions.length,0);
+ }
+ const multi=structuredClone(p);multi.tracks[0].sound.repetition.voices=2;
+ assert(!eligible(multi));
+ const q=edit(p,2,{id:'substitute'});
+ assert.equal(apply(q,d),q);
+ assert.equal(apply(retime(131),d,[target]).tracks[0].notes[1],target);
+ function retime(bpm){return {...p,bpm}}
+ for(const bpm of [75,250])assert(!eligible(retime(bpm)));
+ const mapped={...p,tempoChanges:[{tick:360,bpm:170}]};
+ assert.equal(notes(apply(mapped,endings(mapped,'breath')))[1].duration,213);
+});
+test('A malformed held-link record never changes the playback clock on import',()=>{
+ const p=linked(),q=apply(p,endings(p));
+ const {unchangedGesture}=load('core/kept-gesture');
+ for(const m of [{protected:true},{autoHold:true},{entryDuration:'authored'},{entryVelocity:'authored'}]){
+  const edited=edit(q,1,m);
+  assert(!unchangedGesture(notes(edited)[1]));
+  assert.equal(notes(parseProject(JSON.stringify(edited)))[1].autoKept,undefined);
+ }
+ for(const patch of [{slapGate:undefined},{slapGate:120.5},{slapGate:240},{heldLink:1},
+    {heldLink:false},{quickMute:true},{pinned:true}]){
+   const f=structuredClone(q);Object.assign(notes(f)[1].autoKept,patch);
+   assert.equal(notes(parseProject(JSON.stringify(f)))[1].autoKept,undefined);
+ }
+});

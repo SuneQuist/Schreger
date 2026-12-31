@@ -7,7 +7,7 @@ import { StringHand } from './string-hand';
 import { StringProbe, type BassProbe, type StringExcitation } from './string-probe';
 import { FretContact } from './fret-contact';
 import { physicalResponse } from './physical-response';
-import { activeStroke, replacesSample, type Stroke } from './articulation';
+import { activeStroke, presetFirst, presetModelGain, replacesSample, type Stroke } from './articulation';
 import type { Touch } from './feel';
 export type { BassProbe, StringExcitation } from './string-probe';
 
@@ -130,6 +130,8 @@ class Resonator {
   private releaseRate = 1;
   private envelope = 0;
   private volume: number;
+  private presetHold = 0;
+  private presetRamp = 0;
   private t60: number;
   private response: number;
   private strikeDecay: number;
@@ -263,6 +265,14 @@ class Resonator {
     this.strikeDecay = Math.exp(-1 / (rate * .026 * contactTime));
     this.volume = replacesSample(stroke) ? 1 : s.blend / 100;
     if (b) this.volume *= b.volume / (100 * Math.sqrt(b.count));
+    else if (presetFirst(stroke)) {
+      // Keep simulating from note-on. Fade only the output. Compress the
+      // hand-off for short gates and as blend approaches model solo.
+      const scale = Math.max(0, Math.min(1, stroke.duration / .18, (1 - this.volume) * 4));
+      this.presetHold = Math.round(rate * .04 * scale);
+      this.presetRamp = Math.round(rate * .10 * scale);
+      this.volume = presetModelGain(stroke);
+    }
     this.t60 = Math.min(14, 8 / damping + .14);
     if (physical) {
       this.end = Math.ceil(this.t60 * rate);
@@ -536,6 +546,10 @@ class Resonator {
     }
   }
   private output(value:number,age:number){
+    if (this.presetRamp && age < this.presetHold + this.presetRamp) {
+      const t = Math.max(0, (age - this.presetHold) / this.presetRamp);
+      value *= t * t * (3 - 2 * t);
+    }
     if(age>this.fade)value*=Math.max(0,(this.end-age)/(this.end-this.fade));
     if(!this.delay)return value;
     const delayed=this.delay[this.cursor];

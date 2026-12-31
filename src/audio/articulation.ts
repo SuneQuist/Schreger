@@ -8,13 +8,16 @@ import type { Note, Track } from '../core/project';
 import type { TempoMap } from '../core/tempo';
 import type { StringPosition } from './string-layout';
 import { activeImpact, familyOf, modelTuning } from '../core/modelling';
-import { isFretted } from '../core/families';
+import { isFretted, suggestedFamily } from '../core/families';
 import { impactControls, impactFor, type StruckSettings } from '../core/struck';
 import { performanceId, random01 } from './feel';
 
 // Only this value object crosses the worklet boundary. Do not retain source
 // notes, projects, controller curves or presets in a resonating string.
 export interface Stroke {
+  // Positive permission from the planner. Never infer this from a resolved
+  // normal stroke alone, which can also represent a protected note.
+  presetEligible?: true;
   noteOffsets?: Record<string, number>;
   electric?: boolean;
   struck?: StruckSettings;
@@ -91,8 +94,44 @@ export function replacesSample(stroke: Stroke) {
   return stroke.settings.blend === 100 || stroke.kind === 'dead' || stroke.mute === 'dead' || stroke.transition === 'bend' || stroke.from !== undefined;
 }
 
+// Legacy string settings can force a bass model onto an unrelated instrument.
+// Check the actual preset and both halves of any program split independently.
+export function supportsPresetFirst(track: Track): boolean {
+  const family = familyOf(track);
+  if (family !== 'bass' && family !== 'electric') return false;
+  const supports = (patch: Track['instrument']) => !patch.isDrum &&
+    suggestedFamily(patch) === family &&
+    !/acoustic|fretless|upright|contra ?bass|nylon|synth|double ?bass/i.test(patch.name) &&
+    !((!patch.bankId || patch.bankId === 'generaluser') &&
+      (patch.program === 32 || patch.program === 35));
+  return supports(track.instrument) &&
+    (!track.variation || supports({...track.instrument, ...track.variation.alternate}));
+}
+
+function unmarked(note: Note) {
+  return !note.protected && !note.autoHold && !note.autoKept && !note.actions &&
+    note.articulation === undefined && !note.notation?.articulation;
+}
+
+// Only unmarked electric fretted attacks share this routing. Both halves
+// of a sampler velocity crossfade need the same taper. sampleOnly still
+// suppresses a duplicate model voice at press time.
+export function presetFirst(s: Stroke) {
+  const p = s.settings.physical;
+  return !!(s.presetEligible && p?.presetFirst && p.enabled && s.electric && !p.companion.enabled &&
+    !s.struck && !s.sustained && s.kind === 'normal' && s.from === undefined &&
+    !s.strike && !s.mute && !s.expression && !s.transition && !s.companionSample &&
+    s.bend === undefined && activeStroke(s) && !replacesSample(s));
+}
+
+// Share the same model amplitude with the complementary sampler trim.
+export function presetModelGain(stroke: Stroke) {
+  return (stroke.settings.blend / 100) ** 3;
+}
+
 export function strokeFor(track: Track, note: Note, voice: number, position: StringPosition,
-  settings: ArticulationSettings, seed: number, duration: number, tempo?: TempoMap): Stroke {
+  settings: ArticulationSettings, seed: number, duration: number, tempo?: TempoMap,
+  allowPreset = !!settings.physical?.presetFirst && supportsPresetFirst(track) && !position.next): Stroke {
   const { open, fret, string, from } = position;
   const tuning = modelTuning(track);
   const family = familyOf(track);
@@ -101,6 +140,7 @@ export function strokeFor(track: Track, note: Note, voice: number, position: Str
   const kind = strokeKind(note);
   return {
     kind, settings, open, fret, neighbour, duration,
+    ...(allowPreset && !from && unmarked(note) && { presetEligible:true }),
     electric:family==='bass' || family==='electric',
     ...(a && { strike: a.strike }),
     ...(a?.expression && {expression:a.expression}),
@@ -131,7 +171,7 @@ export function impactStroke(track:Track, note:Note, voice:number, struck:Struck
     seed:Math.floor(random01(seed,performanceId(track,note),voice)*4294967296) };
 }
 
-export function auditionStroke(track: Track, key: number, velocity: number, kind?: Articulation, index?: number, actions?: NoteActions) {
+export function auditionStroke(track: Track, key: number, velocity: number, kind?: Articulation, index?: number, actions?: NoteActions, written?: Note) {
   const family=familyOf(track);
   const target={id:'preview',key,velocity,start:0,duration:1,actions};
   if(isSustained(family)) {
@@ -146,7 +186,16 @@ export function auditionStroke(track: Track, key: number, velocity: number, kind
   const first = strings.findIndex(open => key >= open && key <= open + 24);
   const string = index !== undefined && strings[index] !== undefined ? index : Math.max(0, first);
   const open = strings[string];
-  const note = { id: 'preview', key, velocity, duration: 1, start: 0, articulation: kind, actions };
+  const note = { id: 'preview', key, velocity, duration: 1, start: 0,
+    articulation: kind === 'normal' && !written ? undefined : kind, actions };
+  // Grid previews have no resolved string layout. Preserve an ambiguous
+  // launch if a connected gesture could follow it in the source.
+  const allowPreset = !!track.articulation?.physical?.presetFirst && supportsPresetFirst(track) &&
+    (!written || (unmarked(written) && !track.autoPerformance?.enabled && !track.sections?.length &&
+      !track.notes.some(other => other.start > written.start &&
+        other.start <= written.start + written.duration + 960 &&
+        (other.actions?.expression?.legato ||
+          ['hammer','pull','slide'].includes(other.actions?.transition ?? other.articulation ?? '')))));
   return strokeFor(track, note, 0, { string, open, fret: Math.max(0, key - open) },
-    track.articulation ?? DEFAULT_ARTICULATION, 0, .35);
+    track.articulation ?? DEFAULT_ARTICULATION, 0, .35, undefined, allowPreset);
 }

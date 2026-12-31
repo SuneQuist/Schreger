@@ -2,10 +2,12 @@
   import { tick, untrack, onDestroy } from 'svelte';
   import { noteName } from '../core/instruments';
   import type { Project, Track } from '../core/project';
-  import { createPhraseDraft, retainPhraseDraft, applyPhraseDraft,
-    type PhraseMode, type PhraseDraft } from '../core/ring-preview';
+  import type { LinkLength } from '../core/finish-links';
+  import { finishDraft, createPhraseDraft, retainPhraseDraft, applyPhraseDraft,
+    type PhraseMode, type PhraseDraft, type QuickTouch } from '../core/ring-preview';
   import type { AudioEngine } from '../audio/engine';
-  import { phraseWindows, slapComparisons, changeWindow } from '../audio/slap-audition';
+  import { phraseWindows, slapComparisons, changeWindows } from '../audio/slap-audition';
+  import { reviewEndings } from '../audio/link-endings';
   import { startComparison } from '../audio/phrase-comparison';
 
   let { project, track, selection, engine, ready, disabled, initialize, onApprove, pending=$bindable(false) }:{
@@ -17,13 +19,14 @@
     {id:'follow',name:'Follow',hint:'Answer a pair of muted notes and a high pop with low thumb strokes. Stop at a break or after four beats.'},
     {id:'thumb',name:'Thumb',hint:'Favor thumb strokes on selected low notes. Use this only where you want slap.'},
     {id:'connect',name:'Connect',hint:'Try thumb strokes and short hammer-ons or pull-offs. Approving a link also extends the first note.'},
-    {id:'open',name:'Open',hint:'Let short slaps and pops ring to the next selected note. Keep the current technique. To use Connect first, keep those changes and reopen this selection.'}
+    {id:'open',name:'Open',hint:'Adjust note lengths while keeping the current technique. To use Connect first, keep those changes and reopen this selection.'}
   ] as const;
   const name=(kind:string)=>({hammer:'Hammer-on',pull:'Pull-off',slap:'Slap',pop:'Pop',finger:'Finger',dead:'Muted',normal:'Normal'}[kind]??kind);
   let dialog:HTMLDialogElement;
   let draft=$state.raw<PhraseDraft>();
   let snapshot:Project|undefined;
   let chosen=$state.raw(new Set<string>());
+  let touches=$state.raw(new Map<string,QuickTouch>());
   let approvedTake=$state(true);
   let page=$state(0);
   let status=$state(''),failure=$state(''),playing=$state(false);
@@ -33,7 +36,12 @@
   const cache=slapComparisons();
   let activeDevice:AudioEngine|undefined;
   let focused=$state(false),identical=$state(false);
+  let focusIndex=$state(0),focusCount=$state(0);
+  let reviewId=$state<string>();
   const suggestions=$derived(draft?.suggestions??[]);
+  const quick=$derived(draft?.mode==='open' && draft.quick);
+  const finish=$derived(draft?.mode==='open'?draft.finish:undefined);
+  const automatic=$derived(suggestions.filter(s=>!('ambiguous' in s && s.ambiguous)));
   const notes=$derived.by(()=>new Map([...track.notes].sort((a,b)=>a.start-b.start||a.key-b.key)
     .map((n,i)=>[n.id,{...n,ordinal:i+1}])));
   const rows=$derived(suggestions.flatMap(s=>{
@@ -45,7 +53,14 @@
     draft.selection.some(id=>!selectedIds.has(id))));
   const windows=$derived(draft?phraseWindows(project,track.id,draft.selection):[]);
   const links=$derived(suggestions.filter(s=>s.sourceId&&chosen.has(s.id)).length);
-  const proposed=$derived(draft&&chosen.size ? applyPhraseDraft(project,draft,chosen) : project);
+  const proposed=$derived(draft&&chosen.size ? applyPhraseDraft(project,draft,chosen,touches) : project);
+  // A re-planned subset may lose an interacting edit. Show exactly what
+  // would be withheld and never commit a different set behind the dialog.
+  const withheld=$derived.by(()=>{
+    if(!chosen.size)return [];
+    const updated=proposed.tracks.find(t=>t.id===track.id);
+    return track.notes.flatMap((n,i)=>chosen.has(n.id)&&n===updated?.notes[i]?[notes.get(n.id)?.ordinal]:[]);
+  });
 
   function stop(){
     controller?.abort();
@@ -54,20 +69,22 @@
     player=undefined; playing=false; status='';
   }
   function invalidate(keepSource=false){
-    stop();failure='';focused=false;identical=false;
+    stop();failure='';focused=false;identical=false;focusIndex=0;focusCount=0;reviewId=undefined;
     if(keepSource)cache.dropPreview();
     else {cache.clear();activeDevice=undefined;}
   }
   function reset(){
     invalidate();snapshot=undefined;draft=undefined;pending=false;
-    chosen=new Set();page=0;approvedTake=true;
+    chosen=new Set();touches=new Map();page=0;approvedTake=true;
   }
   onDestroy(reset);
-  function stage(mode:PhraseMode, ids:readonly string[]){
+  function stage(mode:PhraseMode, ids:readonly string[],runs=false,length?:LinkLength,retain=false){
     invalidate(true);
-    draft=createPhraseDraft(project,track.id,new Set(ids),mode);
+    draft=length?finishDraft(project,track.id,new Set(ids),length)
+      :createPhraseDraft(project,track.id,new Set(ids),mode,runs);
+    touches=new Map();
     snapshot=project; page=0;
-    chosen=new Set(draft.suggestions.map(s=>s.id));
+    chosen=new Set(automatic.filter(s=>!retain||chosen.has(s.id)).map(s=>s.id));
     approvedTake=true;
   }
   export function open(){
@@ -97,8 +114,19 @@
     if(include)checked.add(id);else checked.delete(id);
     toggle(checked);
   }
+  function changeTouch(id:string,touch:QuickTouch){
+    const updated=new Map(touches);
+    if(touch==='short')updated.delete(id);else updated.set(id,touch);
+    touches=updated;
+    check(id,touch!=='short');
+  }
+  function toggleAll(){
+    // Bulk selection never opts into a change of technique.
+    if(chosen.size){touches=new Map();toggle(new Set());}
+    else toggle(new Set(automatic.map(s=>s.id)));
+  }
   function switchTake(b:boolean){approvedTake=b;player?.select(b);}
-  async function hear(changes=false){
+  async function hear(changes=false,index=0){
     if(controller)return;
     if(playing)stop();
     focused=changes;
@@ -123,7 +151,16 @@
       job.signal.throwIfAborted();
       if(before!==project||after!==proposed||active!==engine||disabled||!dialog.open)return;
       identical=pair.identical;
-      const focus=changes?changeWindow(pair):undefined;
+      let loops=changes?changeWindows(pair):[];
+      reviewId=undefined;
+      if(finish&&loops.length) {
+        const review=reviewEndings(pair.takes[0],part.seek,finish.choices,chosen,loops);
+        reviewId=review.id;
+        loops=review.windows;
+      }
+      focusCount=loops.length;
+      focusIndex=index<loops.length?index:0;
+      const focus=loops[focusIndex];
       if(changes&&!focus){focused=false;return;}
       player=startComparison(active.voiceContext,pair,approvedTake,()=>{playing=false;player=undefined;},focus);
       playing=true;
@@ -134,7 +171,7 @@
     }
   }
   function keep(){
-    if(disabled||!draft||snapshot!==project||!chosen.size||proposed===project)return;
+    if(disabled||!draft||snapshot!==project||!chosen.size||withheld.length||proposed===project)return;
     invalidate();
     if(onApprove(project,proposed)){reset();dialog.close();}
     else failure='The part changed. Review your selection again.';
@@ -160,8 +197,29 @@
         {/each}
       </div>
       <p>{modes.find(m=>m.id===draft?.mode)?.hint}</p>
+      {#if draft.mode==='open'}
+        <div class="modes" role="group" aria-label="Note spacing">
+          <button aria-pressed={!quick&&!finish} onclick={()=>stage('open',draft!.selection)}>Long gaps</button>
+          <button aria-pressed={quick} onclick={()=>stage('open',draft!.selection,true)}>Quick runs</button>
+          <button aria-pressed={!!finish} onclick={()=>stage('open',draft!.selection,false,'full')}>Finish links</button>
+        </div>
+        {#if finish}
+          <label class="length">Linked note ending
+            <select value={finish.length} onchange={e=>stage('open',draft!.selection,false,e.currentTarget.value as LinkLength,true)}>
+              <option value="full">Ring to next attack</option>
+              <option value="breath">Leave about 10 ms</option>
+              <option value="threeQuarters">Ring for 75% of gap</option>
+            </select>
+          </label>
+          <small>Hold the second pitch of a kept hammer-on or pull-off. Uncheck any you want to keep short. Check the technique first. Hear changes starts with the strongest original ending it can measure.</small>
+        {:else if quick}
+          <small>Carry short slaps and pops through sixteenth-note runs. Low strokes beside an octave leap stay short unless you choose a different touch.</small>
+        {:else}
+          <small>Keep long gaps first. Reopen this selection and choose Quick runs for the faster notes.</small>
+        {/if}
+      {/if}
       {#if otherSelection}
-        <button onclick={()=>stage(draft!.mode,selection)}>Use current selection ({selection.length})</button>
+        <button onclick={()=>stage(draft!.mode,selection,quick,finish?.length)}>Use current selection ({selection.length})</button>
       {/if}
       {#if suggestions.length}
         <div class="audition">
@@ -184,37 +242,66 @@
           <div class="row">
             <button disabled={disabled||!!status||identical||proposed===project||!windows[page]}
               onclick={()=>hear(!(focused&&playing))}>{focused&&playing?'Whole phrase':'Hear changes'}</button>
+            {#if focused&&playing&&focusCount>1}
+              <button onclick={()=>hear(true,(focusIndex+1)%focusCount)}>Next change</button>
+            {/if}
             <small role="status">{status||(identical?'These takes sound identical in this excerpt.':
-              focused&&playing?'Looping the first change · Matched levels':'Matched levels · Switch during playback')}</small>
+              focused&&playing?`Looping change area ${focusIndex+1} of ${focusCount} · Matched levels`:'Matched levels · Switch during playback')}</small>
           </div>
+          {#if focused&&playing&&reviewId&&focusIndex===0}
+            <small class="ending-cue">Listen to <b>#{notes.get(reviewId)?.ordinal}</b> and the next attack.
+              This ending already rings most strongly relative to its attack among the checked links measured here.
+              Switch to Original to compare. Uncheck it to keep it short.</small>
+          {/if}
         </div>
         {#if failure}<p role="alert">{failure}</p>{/if}
         <div class="row">
           <strong>{chosen.size} of {suggestions.length} changes{links?' · '+links+(links===1?' link':' links'):''}</strong>
-          <button onclick={()=>toggle(chosen.size===suggestions.length?new Set():new Set(suggestions.map(s=>s.id)))}>
-            {chosen.size===suggestions.length?'Clear all':'Select all'}
-          </button>
+          {#if automatic.length||chosen.size}
+            <button onclick={toggleAll}>
+              {chosen.size?'Clear all':quick?'Select suggested':'Select all'}
+            </button>
+          {/if}
         </div>
-        <div class="changes" role="group" aria-label="Changes to keep">
+        {#if withheld.length}
+          <small role="alert">Cannot keep {withheld.map(i=>'#'+i).join(', ')} in this combination without changing another attack. Check the linked choices together or clear them.</small>
+        {/if}
+        <div class="changes"  role="group" aria-label="Changes to keep">
           {#each rows as {s,n,launch} (s.id)}
+            {#if 'ambiguous' in s && s.ambiguous}
+              <label class="touch" title={s.reason}>
+                <span><b>#{n.ordinal} · {noteName(n.key)}</b><small>{name(s.from)} · Octave leap</small></span>
+                <select aria-label={'Touch for note '+n.ordinal} value={touches.get(n.id)??'short'}
+                  onchange={e=>changeTouch(n.id,e.currentTarget.value as QuickTouch)}>
+                  <option value="short">Short · original</option>
+                  <option value="ring">Ring to next</option>
+                  <option value="muted">Muted · short</option>
+                  <option value="ghost">Muted · to next</option>
+                </select>
+              </label>
+            {:else}
               <label title={s.reason}>
                 <input type="checkbox" checked={chosen.has(s.id)} onchange={e=>check(s.id,e.currentTarget.checked)}/>
                 <span><b>#{n.ordinal} · {noteName(n.key)}</b><small>Tick {n.start} · velocity {n.velocity}</small></span>
                 <span>
                   {#if draft.mode==='open'}
-                    <b>{name(s.from)}</b> · Let ring
+                    <b>{name(s.from)}</b> · {finish?'Extend ending':'Let ring'}
                     <small class="gate">{s.oldDuration} → {s.newDuration} ticks</small>
                   {:else}
                     {name(s.from)} → <b>{name(s.to)}</b>
+                  {/if}
+                  {#if s.requires?.length}
+                    <small class="gate">Keep with {s.requires.map(id=>'#'+notes.get(id)?.ordinal).join(', ')}</small>
                   {/if}
                   {#if launch}
                     <small class="gate">#{launch.ordinal} {noteName(launch.key)} · {name(s.sourceFrom??'')} → {name(s.sourceTo??'')} · {s.oldDuration} → {s.newDuration} ticks</small>
                   {/if}
                 </span>
               </label>
+            {/if}
           {/each}
         </div>
-        <small>Only checked changes will be written. Undo restores the whole edit.</small>
+        <small>{quick?'Only checked lengths and explicit touch choices will be written.':'Only checked changes will be written.'} Undo restores the whole edit.</small>
       {:else}
         <p class="empty" role="status">{draft.reason||'No changes fit this selection.'}</p>
       {/if}
@@ -222,7 +309,7 @@
     <footer>
       <button onclick={discard}>Discard</button>
       <button onclick={park}>Back to editor</button>
-      <button class="play" disabled={disabled||!chosen.size||proposed===project} onclick={keep}>Keep checked</button>
+      <button class="play" disabled={disabled||!chosen.size||!!withheld.length||proposed===project} onclick={keep}>Keep checked</button>
     </footer>
   {/if}
 </dialog>
@@ -241,7 +328,8 @@
   .content{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:16px 18px;overflow:auto;min-height:0}
   .modes{display:flex;gap:4px;flex:1}
   .modes button{min-width:0;flex:1}
-  .slap-preview button{min-height:33px;padding:5px 10px;border-radius:6px}
+  .modes[aria-label="Note spacing"] button{white-space:normal}
+  .slap-preview button{min-height:var(--button-height);padding:var(--button-padding);border-radius:6px}
   button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--active-bg)}
   p,small{margin:0;color:var(--muted);line-height:1.45}small{display:block;font-size:12px}
   .empty,.audition{background:var(--background);padding:12px;border-radius:8px}
@@ -249,6 +337,10 @@
   .changes{max-height:min(34dvh,310px);overflow:auto;border:1px solid var(--line);border-radius:8px}
   label{display:grid;grid-template-columns:18px minmax(100px,.85fr) minmax(110px,1.15fr);align-items:center;gap:8px;padding:9px;cursor:pointer}
   label+label{border-top:1px solid var(--line)}label:hover{background:var(--hover)}label input{margin:0;accent-color:var(--accent)}
+  label.touch{grid-template-columns: minmax(0,1fr) minmax(112px,1.1fr);background:var(--background)}
+  label.length{display:flex;flex-wrap:wrap;justify-content:space-between;padding:0}
+  label.length select{max-width:100%;height:34px}
+  label.touch select{min-width:0;width:100%;height:34px;font-size:13px}
   .play{color:white;background:var(--primary)}.play:hover:not(:disabled){background:var(--primary-hover)}
   .gate,[role=alert]{color:var(--marker)}footer{border-top:1px solid var(--line)}footer .play{margin-left:auto}
   @media(max-width:380px){.modes[aria-label="Slap phrasing"]{display:grid;grid-template-columns:1fr 1fr}}

@@ -1,3 +1,4 @@
+import { pianoTrim } from '../core/piano-trim';
 import { enhancementFor } from '../core/enhancement';
 import { performanceSnapshot } from '../core/interpretation';
 import { DEFAULT_ARTICULATION, type ArticulationSettings } from '../core/articulation';
@@ -6,16 +7,16 @@ import { activeImpact, activeSustained, familyOf } from '../core/modelling';
 import { isFretted } from '../core/families';
 import type { StruckSettings } from '../core/struck';
 import type { Sustained } from '../core/sustained';
-import { activeStroke, strokeTone, sustainedStroke, impactStroke, strokeFor, type Stroke } from './articulation';
+import { activeStroke, strokeTone, sustainedStroke, impactStroke, strokeFor, supportsPresetFirst, type Stroke } from './articulation';
 import { stringLayout } from './string-layout';
 import type { Note } from '../core/project';
 import { random01, voiceTouch, blendAttenuation, type Touch } from './feel';
-import { musicianPlan, timedNote } from './musicians';
+import { musicianPlan, timedNote, timingGates } from './musicians';
 export { random01 } from './feel';
 import { MAX_VOLUME, straight } from '../core/mix';
 import { alternateTrack, chooseAlternate } from './variation';
 import { sampledAutomation, hasAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS, type AutomationPoint } from '../core/automation';
-import { audibleTracks, songTicks, clamp, type Project, type Track } from '../core/project';
+import { audibleTracks, patchId, songTicks, clamp, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
 import { renderTrackSections } from '../core/arrangement-render';
 
@@ -140,7 +141,9 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
     const colourProfile = family + (sustained?.blend ? ':sustained' : struck?.blend ? ':impact' :
       strings && settings.enabled && settings.blend && settings.physical?.enabled ? ':material' : ':sound');
     const positions = articulated ? stringLayout(source, runs.flatMap(r => r.track.notes), tempo) : undefined;
+    const presetAttack = !!settings.physical?.presetFirst && supportsPresetFirst(source);
     const part=perform?.(source,runs,positions);
+    const timingGate=timingGates(project.ensemble,source);
     // Link to the closest sounding predecessor of a distinct attack group.
     // Avoid quadratic pair searches in large sustained parts.
     const links=new Map<Note,Note>();
@@ -219,14 +222,22 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
         })
           .sort((left, right) => left.start - right.start || left.note.id.localeCompare(right.note.id));
 
-        for (const { note, start, finish, touch: performance } of notes) {
+        for (const [i,{ note, start, finish, touch: performance }] of notes.entries()) {
           const position = positions?.get(note);
-          const stroke = sustained?.enabled ? sustainedStroke(source,note,voice,sustained,project.seed,finish-start,links.get(note)) : struck ? impactStroke(source,note,voice,struck,project.seed,finish-start) : position && strokeFor(source, note, voice, position, settings, project.seed, finish - start, tempo);
+          const stroke = sustained?.enabled ? sustainedStroke(source,note,voice,sustained,project.seed,finish-start,links.get(note)) : struck ? impactStroke(source,note,voice,struck,project.seed,finish-start) : position && strokeFor(
+            source, note, voice, position, settings, project.seed, finish - start, tempo,
+            // A hammer, pull or slide needs the original launch as well as
+            // the destination. Compare occurrences rather than reused IDs.
+            presetAttack && (!position.next || positions?.get(position.next)?.from !== note));
           const offsets = note.noteColour?.profile === colourProfile ? note.noteColour.offsets : undefined;
           if (offsets && stroke && !colourProfile.endsWith(':sound')) stroke.noteOffsets = offsets;
           const baseTouch = toneKeys.has(note.key)
             ? { ...(performance ?? { ...straight, seed: 0 }), noteTone: offsets?.tone ?? 0 } : performance;
           const touchFor = (sounding: Track) => {
+            if (note.pianoBalance && family==='piano' && !stroke && !project.ensemble?.enabled && !source.variation && !source.sections) {
+              const contour=pianoTrim(note,sounding,patchId(sounding.instrument),bundledDigest);
+              if(contour) return voiceTouch(baseTouch,source,{...note,contour});
+            }
             const gesture = strokeTone(sounding,stroke,note);
             const auto=sounding.enhancement && enhancementFor(sounding,note,gesture?.contour,
               random01(project.seed,note.id,voice)*2-1,bundledDigest,stroke);
@@ -264,7 +275,14 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
               available.push(lane);
             }
 
-            lane.keyEnd.set(note.key, finish);
+            // The same-string cutoff below already shortens this approved
+            // gate. Account for it before reserving a second lane on a repeat.
+            const next = notes[i+1];
+            const clips = next && settings.enabled && settings.blend && position?.next === next.note &&
+              next.note.key === note.key && next.start > start && timingGate?.(note) !== undefined &&
+              (note.articulation === 'slap' || note.articulation === 'pop' ||
+                (note.autoKept?.heldLink === true && (note.articulation === 'hammer' || note.articulation === 'pull')));
+            lane.keyEnd.set(note.key, clips ? Math.min(finish,next.start) : finish);
             if (touch || stroke || fade) shapedKeys.add(lane.index * 128 + note.key);
             else hasPlainAttack = true;
             if (events.length + 2 > MAX_AUTOMATION_EVENTS)

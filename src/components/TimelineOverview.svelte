@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ActionIcon from './ActionIcon.svelte';
   import { adjacentPosition, notePositions, occupiedPassages, overviewStart, type TimelineRange } from '../core/timeline';
   import { boundaryIndex, type Note } from '../core/project';
 
@@ -178,7 +179,7 @@
 <svelte:window onkeydown={shortcuts} />
 
 <div class="timeline-overview" role="group" aria-label="Timeline navigation">
-  <button class="overview-skip" aria-label="Previous populated section" title="Previous section (Shift+Page Up)" disabled={previous === undefined} onclick={() => jump(-1, true)}>◀</button>
+  <button class="overview-skip" aria-label="Previous populated section" title="Previous section (Shift+Page Up)" disabled={previous === undefined} onclick={() => jump(-1, true)}><ActionIcon name="previous" /></button>
   <div class="overview-map" bind:clientWidth={canvasWidth} bind:clientHeight={canvasHeight}>
     <canvas bind:this={canvas} aria-hidden="true"></canvas>
     <span class="overview-window" style:left={`${left / total * 100}%`} style:width={`${visible / total * 100}%`}></span>
@@ -188,7 +189,7 @@
       onpointerdown={down} onpointermove={move} onpointerup={end} onpointercancel={end} onlostpointercapture={end}
       onkeydown={sliderKeys} oninput={(event) => browse(Number(event.currentTarget.value))} />
   </div>
-  <button class="overview-skip" aria-label="Next populated section" title="Next section (Shift+Page Down)" disabled={next === undefined} onclick={() => jump(1, true)}>▶</button>
+  <button class="overview-skip" aria-label="Next populated section" title="Next section (Shift+Page Down)" disabled={next === undefined} onclick={() => jump(1, true)}><ActionIcon name="next" /></button>
   <button disabled={!passages.length} onclick={fit} title="Fit occupied bars">Fit</button>
   <button class:engaged={following} aria-pressed={following} onclick={onFollow} title="Follow the playback marker">Follow</button>
   <span class="overview-bars" title="Visible bars / total bars">{firstBar}–{lastBar} / {totalBars}</span>

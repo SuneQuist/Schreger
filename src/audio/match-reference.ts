@@ -1,3 +1,4 @@
+import { chooseStrings, matchableStrings, stringChoice, stringNames, stringWindows, type StringChoice } from './string-choice';
 import { upperBalance, improvesUpper } from './upper-balance';
 import { protectsApproach } from './contact-guard';
 import { bodyFit, safeBody } from './body-fit';
@@ -50,6 +51,7 @@ type Segment = MatchWindow & { drum?:boolean; release?:number; notes: Note[] };
 type Change = { label: string; panel:string; unit?:string; from: number; to: number };
 export type MatchRow = { name: string; start?: number; changes: Change[] };
 export type MatchPatch = {
+  stringChoice?: {from:StringChoice;to:StringChoice;blend:number};
   preset?:{from:string;to:Patch};
   profile: string;
   instrument?: Colour;
@@ -67,6 +69,7 @@ function entry(label:string,validation:boolean,a:ReadingScore,b:ReadingScore):En
 }
 type Cost=ReturnType<typeof regularization>;
 export type MatchDiagnostics={
+  stringTests?:{name:string;raw:number;windows:ReturnType<typeof stringWindows>}[];
   presetSearch?:PresetSummary;
   finalReview?:{selected:string;originalRaw:number;originalPenalized:number};
   branches?:{label:string;seedTrial:number;start:number;end:number;initial:number;final:number;selectedTrial:number;
@@ -196,6 +199,12 @@ export function applyMatch(track:Track, patch:MatchPatch):Track {
     track=withPreset(track,patch.preset.to);
   }
   if (colour(track).id !== patch.profile) throw Error('The instrument has changed. Match it again.');
+  if(patch.stringChoice){
+    const c=patch.stringChoice;
+    if(!matchableStrings(track)||stringChoice(track)!==c.from||track.articulation?.blend!==c.blend)
+      throw Error('The playing technique or blend changed. Match these strings again.');
+    return chooseStrings(track,c.to);
+  }
   if (patch.instrument) {
     for (const field of matchFields(track,'deep','instrument')) {
       const value=patch.instrument[field.id];
@@ -607,11 +616,12 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
     const penalty=regularization(trial,fields,items.map(t=>t.initial),values,naturalness,strategy).total;
     return {penalty,penalized:raw+penalty};
   }
-  async function evaluateTrial(values:Colour[],name:string,origin:Candidate,changed:MatchField[],observe?:(clip:Clip,s:ReadingScore)=>void){
+  async function evaluateTrial(values:Colour[],name:string,origin:Candidate,changed:MatchField[],observe?:(clip:Clip,s:ReadingScore)=>void,choice?:StringChoice){
     signal.throwIfAborted();
     if(!finishing&&options.presetPass?.stop?.())return;
     if(trials>=ceiling)return;
     const patch=patchFor(profile.id,items,values);
+    if(choice!==undefined)patch.stringChoice={from:stringChoice(track),to:choice,blend:track.articulation!.blend};
     const trial=applyMatch(track,patch);
     const clips:Clip[]=[],scores:ReadingScore[]=[];
     let trade=false;
@@ -687,6 +697,13 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
     if(finishing&&changed.every(f=>lateFields.some(h=>h.id===f.id))){
       const signed=(c:Candidate)=>average(c.scores.filter(s=>s.scored).map(s=>s.wave!.correlation));
       if(signed(candidate)<=signed(origin))return;
+    }
+    // Discrete routing choices are independent of every continuous search
+    // coordinate. Never let a later knob trial inherit an unsaved bypass.
+    if(choice!==undefined){
+      if(trade){onsetTrades++;return;}
+      trialId.set(candidate,trials);
+      return candidate;
     }
     if(trade){
       onsetTrades++;
@@ -1246,6 +1263,40 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
     }
   }
 
+  // Compare clean alternatives from the unchanged instrument with the same
+  // recording, attack guards, budget and raw objective as the other trials.
+  // Leave held-out examples out of fitting. In a multi-preset search the
+  // independent preset screening and its reserved budget remain unchanged.
+  let stringBest:MatchResult|undefined;
+  const stringTests:NonNullable<MatchDiagnostics['stringTests']>=[];
+  if(deep && !modelOnly && !options.presetPass && scope==='instrument' &&
+    !locked.length && fields.some(f=>f.id==='model.blend') &&
+    matchableStrings(source) && training.every(t=>matchableStrings(t.example.session.tracks[0]) &&
+      t.baseline.scored && t.audible[0] && (
+        // Pitch confidence alone underrates bright electric attacks. A
+        // resolved onset can anchor a direct reference independently.
+        t.baseline.confidence>=.45 || (!live && t.baseline.motion?.a.strike &&
+          !t.baseline.motion.a.strike.fallback && t.baseline.motion.a.strike.confidence>=.75))) &&
+    training.every(t=>stringChoice(t.example.session.tracks[0])===stringChoice(track)&&
+      t.example.session.tracks[0].articulation?.blend===track.articulation?.blend)){
+    const windows=(clip:Clip)=>stringWindows(clip,segments[0].start+.006,segments[1]&&segments[1].start+.006);
+    const from=stringChoice(track),blend=track.articulation!.blend;
+    stringTests.push({name:stringNames[from],raw:main.baseline.error,windows:windows(before)});
+    for(const to of [0,2,1] as const){
+      if(from===to||trials>=ceiling)continue;
+      const label=stringNames[to];
+      const c=await evaluateTrial(baseline.values,label,baseline,[],(clip,score)=>{
+        stringTests.push({name:label,raw:score.error,windows:windows(clip)});
+      },to);
+      if(!c||!improves(c.raw,baseline.raw)||!improves(c.error,baseline.error))continue;
+      const option=result(c);
+      option.patch={profile:profile.id,notes:new Map(),stringChoice:{from,to,blend}};
+      option.rows=[{name:'Physical strings · '+stringNames[from]+' → '+label,changes:[]}];
+      shortlist.set(label,{metric:c.error,match:option});
+      if(!stringBest||improves(c.error,stringBest.error))stringBest=option;
+    }
+  }
+
   for (const step of steps) for (const field of first) await probe(field,step);
   await fitModes();
   if(eventAware){
@@ -1596,6 +1647,12 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
   }
   let winner=result();
   if(!deep)return winner;
+  if(stringBest && improves(stringBest.error,winner.error) &&
+      improves(stringBest.diagnostics!.after,winner.diagnostics!.after)){
+    if(winner.rows.length)shortlist.set('Adjusted model',{metric:winner.error,match:winner});
+    winner=stringBest;
+    options.onImprovement?.(winner);
+  }
   // A given candidate can win more than one category. Display it once.
   const signature=(m:MatchResult)=>JSON.stringify([m.rows,[...m.patch.notes],m.patch.prints?.shared,
     m.patch.prints?.local ? [...m.patch.prints.local] : []]);
@@ -1648,7 +1705,12 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
   for(const match of finalists)for(const held of validation){
     signal.throwIfAborted();
     const {example}=held;
-    const t=applyMatch(example.session.tracks[0],match.patch);
+    // A held-out excerpt can contain a marked technique even when the
+    // training excerpt is plain. Use the actual track route for this check,
+    // leaving stale-project checks on the real Apply action intact.
+    const heldTrack=example.session.tracks[0];
+    const t=match.patch.stringChoice?chooseStrings(heldTrack,match.patch.stringChoice.to):
+      applyMatch(heldTrack,match.patch);
     if(match.rows.length)renders++;
     const clip=!match.rows.length ? example.before : await render({...example.session,tracks:[t]},
       trials,limit,'Checking '+example.label,example.seconds);
@@ -1658,7 +1720,7 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
   }
   for(const match of finalists){
     match.trials=trials;
-    Object.assign(match.diagnostics!,{branches:branches.length?branches:undefined,onsetRejected,onsetTrades,onsetReasons:{...onsetReasons},onsetFrontier,renders,coordinated,attemptedLimits:{...attempts}});
+    Object.assign(match.diagnostics!,{...(stringTests.length&&{stringTests}),branches:branches.length?branches:undefined,onsetRejected,onsetTrades,onsetReasons:{...onsetReasons},onsetFrontier,renders,coordinated,attemptedLimits:{...attempts}});
   }
   return winner;
 }

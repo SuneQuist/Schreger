@@ -15,10 +15,12 @@
     "noEmitOnError": true
   },
   "files": [
+    "../src/audio/phrase-reuse.ts", "../src/audio/soundfont-comparison.ts",
     "../src/core/ring-preview.ts",
     "../src/audio/match-phrase.ts",
     "../src/core/slap-preview.ts",
     "../src/audio/slap-audition.ts",
+    "../src/audio/link-endings.ts",
     "../src/core/project.ts",
     "../src/core/realism-presets.ts",
     "../src/core/instruments.ts",
@@ -89,6 +91,7 @@
     "../src/audio/studio-dsp.ts",
     "../src/audio/instrument-routes.ts",
     "../src/audio/live-sound.ts",
+    "../src/audio/piano-balance.ts", "../src/audio/phrase-difference.ts",
     "../src/ui/sound-history.ts",
     "../src/core/harmony.ts",
     "../src/ui/theory.ts",

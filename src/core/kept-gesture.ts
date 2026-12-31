@@ -15,6 +15,11 @@ export interface KeptGesture {
   // A deliberate Play as slap override can differ from the automatic
   // suggestion. Preserve the previous gate only as context for neighbours.
   slapGate?: number;
+  // A deliberately muted quick reply also preserves its original input
+  // for neighbouring gestures. Previous saves never set this flag.
+  quickMute?: true;
+  // A confirmed change to the sounding length of a connected destination.
+  heldLink?: true;
   string?: number;
   articulation: Articulation;
   actions?: NoteActions;
@@ -43,7 +48,18 @@ export function sameActions(a?: NoteActions, b?: NoteActions) {
 }
 
 export function unchangedGesture(n: Note, k = n.autoKept) {
-  return !!k && !!n.articulation && k.key === n.key && k.start === n.start &&
+  if (!k || !n.articulation) return false;
+  // Later locks or authored edits invalidate this evidence immediately.
+  // Import and the live musician clock must agree on the same note.
+  if(k.heldLink!==undefined){
+    const g=k.slapGate;
+    if(k.heldLink!==true||k.quickMute!==undefined||g===undefined||!Number.isSafeInteger(g)||
+        Math.abs(g-120)>1||n.duration<=g||n.duration>242||k.pinned||
+        n.actions||n.notation||!n.fingering||n.autoHold||n.protected||
+        n.entryDuration==='authored'||n.entryVelocity==='authored'||
+        (n.articulation!=='hammer'&&n.articulation!=='pull'))return false;
+  }
+  return k.key === n.key && k.start === n.start &&
     k.duration === n.duration && k.velocity === n.velocity &&
     k.voice === n.notation?.voice && k.mark === n.notation?.articulation &&
     k.articulation === n.articulation && k.string === n.fingering?.string &&
@@ -58,12 +74,20 @@ export function readKeptGesture(value: unknown, n: Note) {
   if (k.pinned !== undefined && (k.pinned !== true || !n.fingering)) return;
   if (!unchangedGesture(n, k)) return;
   const kept = keptGesture({ ...n, articulation: n.articulation }, !!k.pinned);
+  if (k.quickMute !== undefined) {
+    // At 960 PPQ an eligible click is 120 ticks and the longer mute is
+    // one sixteenth. Allow the same rounding tolerance as the planner.
+    if (k.quickMute!==true || n.articulation!=='dead' || k.slapGate===undefined ||
+        Math.abs(k.slapGate-120)>1 ||
+        (n.duration!==k.slapGate && Math.abs(n.duration-240)>2)) return;
+    kept.quickMute=true;
+  }
+  if (k.heldLink) kept.heldLink=true;
   if (k.slapGate !== undefined) {
-    // Only the launch of a link can have grown. Never accept a fabricated
-    // longer source span, a pinned grip, or an expressive gesture here.
-    const launch = n.articulation === 'slap' || n.articulation === 'pop';
+    // Accept only approved gate changes, never an expressive or pinned note.
+    const launch = n.articulation === 'slap' || n.articulation === 'pop' || kept.quickMute;
     if (!Number.isSafeInteger(k.slapGate) || k.slapGate <= 0 || k.slapGate > n.duration ||
-        (!launch && (k.slapGate !== n.duration || !['hammer','pull'].includes(n.articulation))) ||
+        (!launch && !kept.heldLink && (k.slapGate !== n.duration || !['hammer','pull'].includes(n.articulation))) ||
         k.pinned || n.actions || n.notation) return;
     kept.slapGate = k.slapGate;
   }

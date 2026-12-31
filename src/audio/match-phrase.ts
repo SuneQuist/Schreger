@@ -7,7 +7,7 @@ import { example, single } from './layer-session';
 import { auditionProject, type Clip, type Excerpt } from './reference';
 
 export function sharedAdjustment(patch:MatchPatch,gesture:boolean) {
-  return !!(gesture||patch.preset||patch.instrument||patch.prints?.shared);
+  return !!(gesture||patch.preset||patch.stringChoice||patch.instrument||patch.prints?.shared);
 }
 
 export function matchPhrase(score:Project,source:Track,updated:Track,excerpt:Excerpt) {
@@ -53,11 +53,11 @@ export function phraseLevels(keys:readonly number[],a:Clip,b:Clip) {
     const at=i*.5;
     const window=(start:number,end:number)=>[a,b].map((clip,j)=>db(gains[j]*rms(clip,
       Math.round((at+start)*a.rate),Math.round((at+end)*a.rate))));
-    return {key,attack:window(0,.04),sustain:window(.08,.18)};
+    return {key,attack:window(0,.04),early:window(.04,.08),sustain:window(.08,.18)};
   });
   const reversals=rows.slice(1).flatMap((row,i)=>{
     const previous=rows[i];
-    return (['attack','sustain'] as const).flatMap(stage=>{
+    return (['attack','early','sustain'] as const).flatMap(stage=>{
       const levels=row[stage],last=previous[stage];
       const before=levels[0]-last[0],after=levels[1]-last[1];
       // Report direction separately from size. Do not flag noise below the

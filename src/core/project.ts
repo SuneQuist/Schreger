@@ -1,3 +1,4 @@
+import { readPianoTrim, type PianoTrim } from './piano-trim';
 import { readEnhancement, type Enhancement } from './enhancement';
 import { readGestureTones, type GestureTones } from './gesture-tone';
 import { readKeptGesture, type KeptGesture } from './kept-gesture';
@@ -42,6 +43,7 @@ export interface Fingering {
 }
 
 export interface Note {
+  pianoBalance?: PianoTrim;
   // Temporary audition seed coordinate. Never restored from project data.
   performanceStart?: number;
   contour?: Contour;
@@ -724,6 +726,10 @@ export function parseProject(text: string): Project {
     if (noteData.actions !== undefined) note.actions = readActions(noteData.actions);
     if (noteData.excitation !== undefined) note.excitation=readExcitation(noteData.excitation,true);
     if (noteData.fingerprint !== undefined) note.fingerprint=readFingerprint(noteData.fingerprint);
+    if (noteData.pianoBalance !== undefined) {
+      const trim = readPianoTrim(noteData.pianoBalance, note);
+      if (trim) note.pianoBalance = trim;
+    }
     if (noteData.contour !== undefined) note.contour = readContour(noteData.contour,true);
     if (noteData.noteColour !== undefined) note.noteColour = readNoteColour(noteData.noteColour);
     if (noteData.fingering !== undefined)

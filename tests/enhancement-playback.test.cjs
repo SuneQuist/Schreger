@@ -174,3 +174,62 @@ test('a known inactive enhancement renders one original phrase only, including z
     assert.deepEqual(result.gains,[1,1]);
   }
 });
+
+const {phraseDifference}=load('audio/phrase-difference');
+const {physicalTrack}=load('audio/phrase-comparison');
+function testClip(values,rate=1000){
+  const left=Float32Array.from(values),right=Float32Array.from(left,x=>-x);
+  return {left,right,rate,rms:Math.sqrt(left.reduce((n,x)=>n+x*x,0)/left.length)};
+}
+test('Enhance draws the matched stereo residual and catches changes in the final partial window',()=>{
+  const a=testClip(new Array(270).fill(.25)),b=testClip(a.left);
+  b.right[269]+=.001;
+  const snapshot=structuredClone([a,b]);
+  const m=phraseDifference({takes:[a,b],gains:[1,1],identical:false});
+  assert.equal(m.size,256);
+  assert.equal(m.duration,.27);
+  assert.equal(m.change.from,.2);
+  assert.equal(m.change.to,.27);
+  assert.equal(m.zoom,128);
+  assert(Math.abs(m.change.db-20*Math.log10(.001/(.25*Math.sqrt(540))))<.001);
+  assert(m.rows[2].endsWith('V27.216'));
+  assert.deepEqual([a,b],snapshot);
+});
+test('Enhance reports identical takes, level-only changes, phase changes and invalid clocks separately',()=>{
+  const a=testClip([.5,-.5]),b=testClip([1,-1]),c=testClip([-.5,.5]);
+  for(const [second,gain] of [[a,1],[b,.5]]){
+    const same=phraseDifference({takes:[a,second],gains:[1,gain],identical:a===second});
+    assert.equal(same.change,undefined);
+    assert.equal(same.zoom,1);
+    assert.equal(same.identical,a===second);
+    assert.equal(same.rows[0],same.rows[1]);
+  }
+  const opposite=phraseDifference({takes:[a,c],gains:[1,1],identical:false});
+  assert.equal(opposite.rows[0],opposite.rows[1]);
+  assert(Math.abs(opposite.change.db-20*Math.log10(2))<.00001);
+  assert.equal(opposite.zoom,1);
+  assert.throws(()=>phraseDifference({takes:[a,{...a,rate:1024}],gains:[1,1]}),/clock/);
+  assert.throws(()=>phraseDifference({takes:[a,{...a,right:new Float32Array(1)}],gains:[1,1]}),/clock/);
+  assert.throws(()=>phraseDifference({takes:[a,a],gains:[1,NaN]}),/levels/);
+});
+test('String demo renders both physical states with Enhance off, one unprotected exercise and no project writes',async()=>{
+  for(const on of [true,false]){
+    const t=physicalTrack(recoveryTrack(),on);
+    t.articulation.physical.contact.hardness=77;
+    const before=structuredClone(t),jobs=[];
+    const pair=await renderComparison(t,async p=>{
+      jobs.push(p.tracks[0]);
+      return pcmWav([Int16Array.of(42,-30,70,-12).buffer],48000,2);
+    },new AbortController().signal,'strings');
+    assert.equal(pair.ending,undefined);
+    assert.equal(jobs.length,3);
+    assert.deepEqual(jobs.map(x=>x.articulation.physical.enabled),[false,true,true]);
+    assert.deepEqual(jobs.map(x=>x.articulation.physical.presetFirst),[undefined,undefined,true]);
+    assert(jobs.every(x=>!x.autoPerformance && x.notes.every(n=>n.articulation===undefined)));
+    assert.deepEqual(physicalTrack(jobs[0],true),jobs[1]);
+    assert.equal(jobs[1].articulation.physical.contact.hardness,77);
+    assert(jobs.every(x=>!x.enhancement&&x.notes.every(n=>!n.protected)));
+    assert.equal(jobs[0].notes.length,5);
+    assert.deepEqual(t,before);
+  }
+});

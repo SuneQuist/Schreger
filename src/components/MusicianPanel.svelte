@@ -227,6 +227,10 @@
   <details>
     <summary>Ensemble clock</summary>
     <div class="advanced">
+      <label><input type="checkbox" disabled={locked} checked={!!ensemble.stableGates}
+        onchange={e=>changeEnsemble({stableGates:e.currentTarget.checked})}/>Keep timing when notes ring</label>
+      <small>Use the original note lengths to time the ensemble after Open or Connect.
+        {#if !ensemble.stableGates}The earlier timing is active. Enabling this can change previously approved phrases.{/if}</small>
       <div class="row">
         <label>Follow
           <select aria-label="Rhythmic reference" disabled={locked} value={leader?.id ?? ''}

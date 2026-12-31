@@ -1,3 +1,4 @@
+import { unchangedGesture } from '../core/kept-gesture';
 import { isFretted } from '../core/families';
 import { beginStrings, familyOf } from '../core/modelling';
 import { footStrike, isKick, isWind, musicianPreset, type Ensemble, type Musician } from '../core/musicians';
@@ -71,6 +72,29 @@ function anchor(pulse:Pulse, tick:number, player:Musician) {
 interface Limb { at:number; key:number; fret:number; string:number; count:number }
 const emptyLimb=():Limb=>({at:-Infinity,key:0,fret:0,string:-1,count:0});
 
+// Only use a trusted, still-current approval. A source may be placed
+// several times with a different start. A trimmed placement keeps its
+// local duration instead of borrowing the length of an uncut source.
+function approvedGate(n:Note) {
+  const gate=n.autoKept?.slapGate;
+  return gate!==undefined && gate>0 && gate<n.duration && unchangedGesture(n) ? gate : undefined;
+}
+
+export function timingGates(ensemble:Ensemble|undefined, source:Track) {
+  if (!ensemble?.enabled || !ensemble.amount || !ensemble.stableGates) return;
+  if (!source.sections) return approvedGate;
+  const original = new Map<string,{ duration:number; gate:number }>();
+  for (const n of source.notes) {
+    const gate=approvedGate(n);
+    if (gate!==undefined) original.set(n.id,{duration:n.duration,gate});
+  }
+  if (!original.size) return;
+  return (n:Note) => {
+    const saved=original.get(n.id);
+    return saved?.duration===n.duration ? saved.gate : undefined;
+  };
+}
+
 // One pass over attacks in chronological order across all sound sections.
 // A chord is one pulse and a group of distinct physical movements.
 function gestures(tempo:TempoMap, bars:number[], beats:number[], e:Ensemble,
@@ -78,6 +102,7 @@ function gestures(tempo:TempoMap, bars:number[], beats:number[], e:Ensemble,
   const output:Part=new Map();
   const base=source.musician ?? musicianPreset();
   if (!base.amount && !source.sections?.some(s=>s.musician?.amount)) return output;
+  const timingGate=timingGates(e,source);
   const family=familyOf(source), fretted=isFretted(family), drums=family==='drums';
   const keys=family==='piano' || family==='keys', air=isWind(family), bow=family==='bowed';
   const notes=runs.flatMap(r=>r.track.notes).filter(n=>n.velocity>0)
@@ -150,8 +175,14 @@ function gestures(tempo:TempoMap, bars:number[], beats:number[], e:Ensemble,
       const n=notes[j], rank=j-i, size=end-i;
       const duration=tempo.secondsAt(tick+n.duration)-onset;
       const velocity=n.velocity/127;
-      lastOff=Math.max(lastOff,onset+duration);
-      maxLength=Math.max(maxLength,duration);
+      // An approved Open or Connect gate extends the sound. Keep the
+      // original click as the musician's context so later attacks do
+      // not drift with the changed phrase boundary or accumulated load.
+      const gate=timingGate?.(n);
+      const played=gate!==undefined
+        ? tempo.secondsAt(tick+gate)-onset : duration;
+      lastOff=Math.max(lastOff,onset+played);
+      maxLength=Math.max(maxLength,played);
       work+=velocity;
       const hash=Math.floor(random01(seed,n.id,tick)*4294967296);
       const draw=(s:number)=>random01(hash,'',s)+random01(hash,'',s+32)-1;
@@ -203,14 +234,16 @@ function gestures(tempo:TempoMap, bars:number[], beats:number[], e:Ensemble,
       const extra=clamp(tail*duration,-.120,.085)*amount;
       const fin=sections[after(edges,tick+n.duration-1)-1];
       const until=fin ? tempo.secondsAt(fin.start+fin.duration) : tempo.duration;
-      const maxShift=Math.min(.09,duration*.45);
+      const maxShift=Math.min(.09,played*.45);
+      // A held link changes the release only. Keep the approved player's touch.
+      const touchLength=gate!==undefined && n.autoKept?.heldLink ? played : duration;
       const vibrato=(.8+.35*draw(6))*m.vibrato*.12*
-        (bow || air ? 1 : fretted ? .62 : keys ? .12 : .25)*clamp((duration-.095)*4,0,1);
+        (bow || air ? 1 : fretted ? .62 : keys ? .12 : .25)*clamp((touchLength-.095)*4,0,1);
       const pitch=(1-m.pitch/100)*(draw(3)*7+rubato*3+arc*4+(air || bow?-4*load:0));
       output.set(n,{
         rhythm:rhythm*m.amount/100,
         first:Math.max(firstWindow,onset-Math.min(maxShift,.43*elapsed)),
-        last:Math.min(until-duration*.3,onset+Math.min(maxShift,.43*(next-onset))),
+        last:Math.min(until-played*.3,onset+Math.min(maxShift,.43*(next-onset))),
         until,
         stretch:extra,
         touch:{

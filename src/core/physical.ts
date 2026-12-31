@@ -120,6 +120,9 @@ export function pickupPreset(coil: Coil): PickupSettings {
   return { coil, active:false, blend, height, angle:0, width, magnet, resonance, cable, tone, volume:100 };
 }
 export interface PhysicalSettings {
+  // Opt into preserving the preset attack on unmarked electric strings.
+  // Older projects retain their original linear blend when this is absent.
+  presetFirst?: boolean;
   vibration?: VibrationSettings;
   electronics?: PickupSettings;
   frets?: FretSettings;
@@ -236,6 +239,7 @@ export function readPhysical(raw: unknown): PhysicalSettings {
       bankMSB: number(a.bankMSB, 0, 127), bankLSB: number(a.bankLSB, 0, 127) };
   }
   return {
+    ...(p.presetFirst !== undefined && { presetFirst:enabled(p.presetFirst) }),
     ...(p.vibration !== undefined && { vibration:readVibration(p.vibration) }),
     ...(p.electronics !== undefined && { electronics:readPickup(p.electronics) }),
     ...(p.frets !== undefined && { frets:readFrets(p.frets) }),

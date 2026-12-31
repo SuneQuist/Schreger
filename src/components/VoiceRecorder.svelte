@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ActionIcon from './ActionIcon.svelte';
   import { onMount } from 'svelte';
   import { MAX_VOICE_SECONDS, voiceTime, voiceWav, type VoiceTake } from '../audio/voice';
   import type { AudioEngine } from '../audio/engine';
@@ -236,7 +237,7 @@
       {#if !engine}
         <button class="primary" disabled={loading} onclick={() => void enable()}>{loading ? 'Enabling…' : 'Enable audio'}</button>
       {:else if phase === 'recording' || phase === 'stopping'}
-        <button class="record" disabled={phase === 'stopping'} onclick={stop}>■ Stop recording</button>
+        <button class="record" disabled={phase === 'stopping'} aria-label="■ Stop recording" onclick={stop}><ActionIcon name="stop" /> Stop recording</button>
         <span role="status">{phase === 'stopping' ? 'Finishing…' : 'Recording'}</span>
       {:else if phase === 'adding'}
         <span role="status">Saving audio track…</span>
@@ -244,7 +245,7 @@
         <span role="status">{phase === 'arming' ? 'Waiting for microphone…' : 'Opening WAV…'}</span>
         <button onclick={cleanup}>Cancel</button>
       {:else}
-        <button class="record" onclick={record}>● Record voice</button>
+        <button class="record" aria-label="● Record voice" onclick={record}><ActionIcon name="record" /> Record voice</button>
         <button onclick={() => fileInput?.click()}>Open WAV</button>
         <input hidden type="file" accept=".wav,audio/wav" bind:this={fileInput} onchange={e => void readTake(e.currentTarget)} />
       {/if}

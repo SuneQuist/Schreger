@@ -626,7 +626,8 @@
     phraseReview.engine===engine && phraseReview.score===score ? phraseReview : undefined);
   const reviewRequired=$derived(!!matched && sharedAdjustment(matched.patch,gestureOnly));
   const pendingPhrase=$derived(reviewRequired && !reviewed?.complete);
-  const canKeep=$derived(canApply && !blocked && !pendingPhrase && (!gestureOnly || (!!checked && !!gestureTrack)));
+  const riskyPhrase=$derived(reviewed?.summary.reversals.some(r=>r.large));
+  const canKeep=$derived(canApply && !blocked && !pendingPhrase && !riskyPhrase && (!gestureOnly || (!!checked && !!gestureTrack)));
   function clearSongChecks(){
     phraseReview=undefined;
     baseline=undefined;
@@ -739,6 +740,13 @@
     winner=undefined;
     clearSongChecks();
     message='Preview discarded. Your settings are unchanged.';
+  }
+  function tryLocal(){
+    if(blocked || mode!=='notes')return;
+    discardMatch();
+    requestedScope='notes';
+    resetPresets();
+    message='Shared changes discarded. Match again to adjust just the selected notes.';
   }
   function clearAdjustments(){
     if(blocked||!adjustedNotes||proposed)return;
@@ -1319,14 +1327,22 @@
             <small>Velocity {reviewed.summary.velocity} · Gain {fmt(reviewed.summary.gains[0])}× → {fmt(reviewed.summary.gains[1])}×</small>
             {#each reviewed.summary.reversals.filter(item=>item.large) as reversal}
               <small role="status">Level order reversed between {noteName(reversal.from)} and {noteName(reversal.to)}
-                during {reversal.stage} ({fmt(reversal.before)} → {fmt(reversal.after)} dB).</small>
+                during {reversal.stage==='early'?'early ringing':reversal.stage} ({fmt(reversal.before)} → {fmt(reversal.after)} dB).</small>
             {/each}
+            {#if riskyPhrase}
+              <small role="alert">This shared change reverses neighbouring levels. The original dynamics are protected.</small>
+              {#if mode==='notes'}
+                <button disabled={blocked} onclick={tryLocal}>Use selected notes only</button>
+              {:else}
+                <small>Discard this preview and select written notes to tune them individually.</small>
+              {/if}
+            {/if}
             <details>
               <summary>Phrase levels · adjusted minus original</summary>
               {#each reviewed.summary.rows as row}
-                <small>{noteName(row.key)} · Attack {fmt(row.attack[1]-row.attack[0])} dB · Sustain {fmt(row.sustain[1]-row.sustain[0])} dB</small>
+                <small>{noteName(row.key)} · Attack {fmt(row.attack[1]-row.attack[0])} dB · Early ring {fmt(row.early[1]-row.early[0])} dB · Sustain {fmt(row.sustain[1]-row.sustain[0])} dB</small>
               {/each}
-              <small>Attack uses 0–40 ms and sustain uses 80–180 ms. Reversals with at least 3 dB of contrast change are flagged.</small>
+              <small>Attack uses 0–40 ms, early ringing uses 40–80 ms and sustain uses 80–180 ms. Reversals with at least 3 dB of contrast change are flagged.</small>
             </details>
           {/if}
         </div>
@@ -1360,7 +1376,7 @@
             Adjustments follow the instrument knobs. Protected notes stay unchanged.</small>
         {:else}
           {#if gestureOnly}<small>Keeping {reach} saves a separate correction. To reuse or clear it, open Harmonic shaping → Reuse tone.</small>
-          {:else if matched.patch.preset || matched.patch.instrument || matched.patch.prints?.shared}<small>Shared settings affect the whole instrument, including unselected notes.</small>
+          {:else if matched.patch.preset || matched.patch.stringChoice || matched.patch.instrument || matched.patch.prints?.shared}<small>Shared settings affect the whole instrument, including unselected notes.</small>
           {:else}<small>Only selected notes would change.</small>{/if}
         {/if}
         {#if ref.confidence>.65 && before.confidence>.65 && Math.abs(ref.hz/before.hz-1)>.055}
@@ -1375,6 +1391,16 @@
             {#each [...(matched.patch.prints.local??[])] as [id,fp]}
               {@render fitted(noteName(source.notes.find(n=>n.id===id)?.key??fp.keys[0]),fp)}
             {/each}
+          </details>
+        {/if}
+        {#if matched.diagnostics?.stringTests?.length}
+          <details>
+            <summary>String comparison · first attack before level matching</summary>
+            {#each matched.diagnostics.stringTests as test}
+              <small>{test.name} · {test.windows.attack===undefined?'No measurable attack':fmt(test.windows.attack)+' dBFS'}
+                {#if test.windows.upper!==undefined} · {fmt(test.windows.upper)}% above 1 kHz{/if}</small>
+            {/each}
+            <small>Deep compares each sound with the recording. The shared setting still needs a phrase check.</small>
           </details>
         {/if}
         <div class="changes">

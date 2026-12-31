@@ -1,4 +1,4 @@
-import { activeStroke, type Stroke } from './articulation';
+import { activeStroke, presetFirst, presetModelGain, type Stroke } from './articulation';
 import { courseOffset } from '../core/physical';
 import type { SamplePartner } from './companion';
 import type { Touch } from './feel';
@@ -82,6 +82,12 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 
       // beater completely. Ease only the added taper, never the bank attack.
       const taper=shape.stroke.struck?.family==='drums' ? (1-clarity)**2 : 1;
       if (g[34] !== -32768 && taper) g[34] = Math.max(g[34],Math.round(1200*Math.log2((.001 + .006*wet)*taper)));
+    } else if (activeStroke(shape.stroke) && presetFirst(shape.stroke) && !shape.companion) {
+      // Preserve the preset envelope and filter. Keep touch and any
+      // independent crossfade attenuation on this private copy.
+      const wet = presetModelGain(shape.stroke);
+      const cb = Math.round(-100 * Math.log10(Math.max(1e-6, 1 - wet * wet)));
+      if (cb) g[48] = Math.min(1440, g[48] + cb);
     } else if (activeStroke(shape.stroke)) {
       const { settings } = shape.stroke;
       const kind = shape.stroke.kind === 'normal' ? 'finger' : shape.stroke.kind;

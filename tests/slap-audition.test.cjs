@@ -165,3 +165,73 @@ test('Hear changes seeks to the first raw stereo difference and loops a private 
  pair.takes[1].right[224288]=pair.takes[0].right[224288];
  pair.takes[1].right[frames-1]=1;assert.equal(changeWindow(pair).to,frames);
 });
+test('separated changes share a pair and an unmodified gain while navigation covers the later edit',async()=>{
+ const {changeWindows}=load('audio/slap-audition');
+ for(const rate of [44100,48000,96000]){
+  const n=8*rate;
+  const create=()=>({left:new Float32Array(n),right:new Float32Array(n),rate,rms:0.1});
+  const a=create(),b=create(),pair={takes:[a,b],gains:[.6,1]};
+  a.left.fill(.1);b.left.fill(.1);
+  assert.deepEqual(changeWindows(pair),[]);
+  b.left[rate+123]=0;
+  b.right[4*rate]=1/32768;
+  assert.deepEqual(changeWindows(pair),[changeWindow(pair)]);
+  b.right.fill(.03,6*rate,6*rate+rate/50);
+  const seen=changeWindows(pair);
+  assert.equal(seen.length,2);
+  assert.deepEqual(seen[0],changeWindow(pair));
+  assert.equal(seen[1].from,6*rate-Math.round(.2*rate));
+  assert.equal(seen[1].to,seen[1].from+Math.round(1.9*rate));
+  assert.deepEqual(changeWindows({...pair,gains:[1,.8]}),seen);
+  assert.equal(b.right[4*rate],1/32768);
+  assert.deepEqual(pair.gains,[.6,1]);
+  b.left.fill(0);
+  const dense=changeWindows(pair);
+  assert.equal(dense.at(-1).to,n);
+  assert(dense.every((w,i)=>w.to<=n&&w.from>=0&&w.to>w.from&&
+   (!i||w.from<dense[i-1].to&&w.to>dense[i-1].to)));
+ }
+});
+
+const {reviewEndings,chooseEnding,endingContrasts}=load('audio/link-endings');
+function testEndings(first=-12,second=-3){
+ const left=new Float32Array(15000).fill(.25);
+ // Two attacks at 100 and 200 ms, measured against the next attacks
+ // at 200 and 300 ms. The two tails are independent in this fixture.
+ for(const [end,db] of [[2000,first],[3000,second]])
+   left.fill(.25*10**(db/20),end-200,end+60);
+ return {left,right:left.slice(),rate:10000};
+}
+test('Finish review starts with the strongest checked ending and keeps earlier loops and approvals',()=>{
+ const take=testEndings(),choices=[{id:'one',cue:{at:2.1,next:2.2}},{id:'two',cue:{at:2.2,next:2.3}}];
+ const windows=[{from:0,to:2600},{from:1800,to:7000}];
+ const checked=new Set(['one','two']);
+ const focus=reviewEndings(take,2,choices,checked,windows);
+ assert.equal(focus.id,'two');assert.deepEqual(focus.windows,[windows[1],windows[0]]);
+ assert.deepEqual([...checked],['one','two']);
+ assert.equal(reviewEndings(take,2,choices,new Set(['one']),windows).id,'one');
+ assert.equal(reviewEndings(take,2,choices,new Set(),windows).id,undefined);
+ const extra=reviewEndings(take,2,choices,checked,[windows[0]]);
+ assert.equal(extra.windows.length,2);
+ assert(extra.windows[0].from<2000&&extra.windows[0].to>3400);
+ assert.equal(reviewEndings(take,3,choices,checked,windows).id,undefined);
+ assert.equal(reviewEndings(take,2,choices,checked,[]).id,undefined);
+ assert.equal(reviewEndings(take,2,[{id:'one'}],checked,windows).id,undefined);
+ const short={left:take.left.slice(0,3200),right:take.right.slice(0,3200),rate:10000};
+ assert.equal(reviewEndings(short,2,choices,checked,windows).id,'one');
+ const muted=testEndings();muted.left.fill(0);muted.right.fill(0);
+ assert.equal(reviewEndings(muted,2,choices,checked,windows).id,undefined);
+});
+test('Aligned link comparison respects the following transition, one-dB margin and missing readings',()=>{
+ const v=(a,b)=>({clip:testEndings(a,b),at:.1,next:.2,following:.3});
+ const target=v(-10,-5);
+ const best=chooseEnding(target,[v(-17,-5),v(-10,-14),v(-11,-5),v(-13,-5)]);
+ assert.equal(best.index,2);assert(Math.abs(best.gain-6)<.01);
+ const small=chooseEnding(target,[v(-10.8,-5),target]);assert.equal(small.index,0);
+ assert.equal(chooseEnding(target,[v(-15,-95),target]),undefined);
+ assert.equal(chooseEnding(target,[]),undefined);
+ assert.equal(chooseEnding({...target,following:.21},[target]),undefined);
+ assert.equal(endingContrasts(target.clip,{at:.005,next:.05}),undefined);
+ assert.equal(endingContrasts(target.clip,{at:0,next:Infinity}),undefined);
+ assert.equal(endingContrasts({...target.clip,right:new Float32Array(0)},target),undefined);
+});

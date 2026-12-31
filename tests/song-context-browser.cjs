@@ -73,7 +73,7 @@ const key='music-studio-v1-project';
     await button('Lock all knobs').click();
     await checkbox('Lock Shaping Ring air').uncheck();
     // Ring air alone may already be optimal on a different bank edition.
-    if(gesture){
+    if(gesture && !process.env.RING_AIR_ONLY){
       await checkbox('Lock Shaping Ring treble').uncheck();
       await checkbox('Lock Shaping Attack treble').uncheck();
     }
@@ -136,8 +136,30 @@ const key='music-studio-v1-project';
       await button('Cancel').click();
       assert(await button('Keep Pop only').isDisabled());
       await button('Compare phrase').click();
+      const review=ref.locator('[data-phrase-review]');
+      await review.getByText(/Phrase reviewed/).first().waitFor({timeout:240000});
+      if(await review.getByRole('alert').isVisible()){
+        // Some fits invert two neighbouring levels. Check the actual measured
+        // change and the escape to note-only matching before dismissing it.
+        assert(await button('Keep Pop only').isDisabled());
+        assert.match(await review.innerText(),/Level order reversed/);
+        const [file]=await Promise.all([page.waitForEvent('download'),button('Save report').click()]);
+        const summary=JSON.parse(fs.readFileSync(await file.path(),'utf8')).render.sharedPhrase;
+        const large=summary.reversals.filter(item=>item.large);
+        assert(large.length && large.every(r=>r.before*r.after<0 && Math.abs(r.after-r.before)>=3));
+        console.log('Protected pairs',JSON.stringify(large));
+        await play('In song');
+        await play('C · Selected notes');
+        await button('Use selected notes only').click();
+        assert.equal(await select('Apply changes to').inputValue(),'notes');
+        assert(!await button('Keep Pop only').isVisible());
+        await button('Match reference').click({trial:true});
+        assert.deepEqual(await track(),original);
+        assert.deepEqual(errors,[]);
+        console.log('PASS  Cancel stays locked. Completed phrase flags measured reversal, prevents shared Keep and offers a local re-match. No write.');
+        return;
+      }
       await button('Keep Pop only').click({trial:true,timeout:240000});
-      assert.match(await ref.locator('[data-phrase-review]').innerText(),/Phrase reviewed/);
       console.log('PASS  Note-local default, explicit Pop, cancelled phrase still locked and full phrase completed.');
       assert.deepEqual(await track(),original);
       await play('In song');

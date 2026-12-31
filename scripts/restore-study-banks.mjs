@@ -1,4 +1,4 @@
-// Run with the extracted RC58 study directory as the sole argument.
+// Run with the extracted RC61 study directory as the sole argument.
 // Never overwrite a local bank, including one created during preflight.
 import {constants} from 'node:fs';
 import {copyFile,lstat,mkdir,readFile} from 'node:fs/promises';
@@ -9,7 +9,7 @@ const banks=[
  ['generaluser.sf2','9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe'],
  ['musescore-general.sf3','5b85b6c2c61d10b2b91cddd41efcce7b25cd31c8271d511c73afafbef20b6fa3']
 ];
-if(process.argv.length!==3)throw Error('Supply the path to the extracted RC58 study.');
+if(process.argv.length!==3)throw Error('Supply the path to the extracted RC61 study.');
 const folder=fileURLToPath(new URL('../public/soundfonts/',import.meta.url));
 const pending=[];
 async function verify(file,digest){

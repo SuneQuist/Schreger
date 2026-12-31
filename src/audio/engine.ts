@@ -5,6 +5,7 @@ import { AmbienceLayer } from './ambience';
 import { spacePreset, spaceTail, usesSpace, type RecordingSpace } from '../core/space';
 import { companionVelocity } from '../core/physical';
 import { expressionTail } from './plan';
+import { normalSoundFont, normalMix, normalTrack, normalSettings, bareSettings, bareTrack, bareProject } from './soundfont-comparison';
 import { activeStroke, strokeTone, auditionStroke, type Stroke } from './articulation';
 import { DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from '../core/articulation';
 import { DEFAULT_DRUM_CLARITY, MEDIA } from '../core/project';
@@ -68,6 +69,7 @@ const LOOKAHEAD_SECONDS = .22;
 const SCHEDULER_INTERVAL_MS = 30;
 
 interface Session {
+  normal?: boolean;
   audio: VoicePlayer[];
   audioIds: string[];
   channels: ChannelLease[];
@@ -121,6 +123,13 @@ export class AudioEngine {
   private recorderLoaded = false;
   private recorderLoading?: Promise<void>;
   private recording = false;
+  // Set only on a temporary comparison engine. Never affects playback or export.
+  private normalProbe = false;
+  private normalPreview = false;
+  private barePreview = false;
+  private requestedEffects?: MixEffects;
+
+  private get dryListening(){return this.session?.normal || this.normalPreview;}
   private recordingError: ((error: Error) => void) | undefined;
   private clickOscillators = new Set<OscillatorNode>();
 
@@ -424,7 +433,7 @@ export class AudioEngine {
           bank.pool.release(channels, fence);
         },
         configure: (channel, selected, voice, preview) => {
-          routes?.assign(channel, track.id, target.mixEffects);
+          routes?.assign(channel, track.id, this.dryListening ? undefined : target.mixEffects);
           this.configure(bank, channel, selected, voice, preview);
         },
         applySound: (channel, selected, voice, preview) => this.applySound(bank, channel, selected, voice, preview),
@@ -517,6 +526,7 @@ export class AudioEngine {
   }
 
   setSpace(project:Project, value?:RecordingSpace) {
+    if(this.dryListening)return;
     if (this.recording || this.closed) return;
     const settings=value ?? project.space;
     if (this.previewRoom && settings) {
@@ -566,22 +576,24 @@ export class AudioEngine {
   }
 
   setDrumClarity(id:string,value:number) {
+    if(this.dryListening)return;
     if (this.recording || this.closed) return;
     for (const bank of this.banks.values()) bank.routes?.setDrumClarity(id,value);
     this.updateMonitor(target=>target.routes?.setDrumClarity(id,value));
   }
 
   setInstrumentEffects(id: string, settings?: MixEffects) {
-    for (const bank of this.banks.values()) bank.routes?.set(id, settings);
+    if (!this.dryListening) for (const bank of this.banks.values()) bank.routes?.set(id, settings);
     this.updateMonitor(target => {
       if (target.trackId !== id) return;
       target.mixEffects = settings;
-      target.routes?.set(id, settings);
+      if (!this.dryListening) target.routes?.set(id, settings);
     });
   }
 
   setEffects(settings?: MixEffects) {
-    this.effects?.set(settings);
+    this.requestedEffects = settings;
+    if (!this.dryListening) this.effects?.set(settings);
   }
 
   setMaster(volume: number) {
@@ -714,7 +726,7 @@ export class AudioEngine {
     });
 
     if (this.previewBank && this.previewTrack?.id === trackId) {
-      this.previewTrack = { ...this.previewTrack, sound };
+      this.previewTrack = { ...this.previewTrack, sound:this.barePreview ? bareSettings(sound) : this.normalPreview ? normalSettings(sound) : sound };
       this.applySound(this.previewBank, 0, this.previewTrack, 0, true);
     }
 
@@ -737,7 +749,7 @@ export class AudioEngine {
     if (this.previewBank && this.previewTrack?.id === track.id) {
       const sectionId = this.monitorTarget?.sectionId;
       const sound = track.sections?.find(section => section.id === sectionId)?.sound ?? track.sound;
-      this.previewTrack = { ...this.previewTrack, sound };
+      this.previewTrack = { ...this.previewTrack, sound:this.barePreview ? bareSettings(sound) : this.normalPreview ? normalSettings(sound) : sound };
       this.applySound(this.previewBank, 0, this.previewTrack, 0, true);
     }
     if (session)
@@ -885,13 +897,17 @@ export class AudioEngine {
     return voice;
   }
 
-  preview(track: Track, key: number, velocity = 100, kind?: Articulation, stringIndex?: number, demonstrate = false, actions?: import('../core/articulation').NoteActions, scene?:Project, note?:Note) {
+  preview(track: Track, key: number, velocity = 100, kind?: Articulation, stringIndex?: number, demonstrate = false, actions?: import('../core/articulation').NoteActions, scene?:Project, note?:Note, normal=false, bare=false) {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       return;
 
     if (velocity <= 0) {
       this.stopPreview();
       return;
+    }
+    if (bare) {
+      normal=true;
+      track=bareTrack(track,true);
     }
     // Alternating the sample program must not change the physical model.
     const sourceTrack = track;
@@ -902,10 +918,16 @@ export class AudioEngine {
     }
     const bank = this.bankFor(track.instrument);
     // Frequent velocity auditions can reuse the same filters and waveshapers.
-    const room=scene?.space;
+    const room=normal ? undefined : scene?.space;
     const reuse = this.previewBank === bank && this.previewTrack?.id === track.id &&
       Boolean(this.previewRoom)===usesSpace(room);
     this.stopPreview(false, reuse);
+    if (normal) {
+      this.normalPreview=true;
+      this.barePreview=bare;
+      this.effects?.set(undefined);
+      track=normalTrack(track);
+    }
     if (reuse) {
       bank.routes?.set(track.id, track.mixEffects);
       if (room) this.previewRoom?.update(room,scene?.tracks);
@@ -921,9 +943,13 @@ export class AudioEngine {
     const monitor = this.monitorTarget?.player;
 
     const performanceTouch = track.feel && performanceFor(track.feel, ++this.auditionIndex, track.id, key);
-    const stroke = auditionStroke(sourceTrack, key, velocity, kind, stringIndex, actions);
+    const stroke = normal ? undefined : auditionStroke(sourceTrack, key, velocity, kind, stringIndex, actions, note);
     velocity = clamp(velocity + (performanceTouch?.velocity ?? 0), 1, 127);
     const press = (pitch: number, attack?: Stroke) => {
+      if (normal) {
+        bank.synth.noteOn(0, pitch, velocity);
+        return;
+      }
       const gesture=strokeTone(track,attack,note);
       const effort=note&&scene?random01(scene.seed,note.id,0)*2-1:Math.sin(++this.previewEffort*2.4);
       const auto=enhancementFor(track,note,gesture?.contour,effort,this.bundledDigest,attack,key,velocity);
@@ -967,6 +993,11 @@ export class AudioEngine {
   }
 
   stopPreview(keepPerformance = false, reuseRoute = false) {
+    if (this.normalPreview) {
+      this.normalPreview=false;
+      this.barePreview=false;
+      this.effects?.set(this.requestedEffects);
+    }
     if (!keepPerformance) {
       this.performanceVoice?.close();
       this.performanceVoice = undefined;
@@ -1012,6 +1043,11 @@ export class AudioEngine {
       if (generation !== this.generation || this.closed)
         return false;
 
+      const mode = this.recording || options.keepPerformance ? 'tuned' :
+        options.playbackSound ?? (options.normalSoundFont ? 'normal' : 'tuned');
+      const normal = mode !== 'tuned';
+      const originalEffects = project.mixEffects;
+      if (mode === 'bare') project=bareProject(project);
       let plan: PlaybackPlan;
       try {
         plan = buildPlan(project, Boolean(options.editVelocities),this.bundledDigest);
@@ -1021,7 +1057,13 @@ export class AudioEngine {
         if (!options.editVelocities) throw error;
         plan = buildPlan(project,false,this.bundledDigest);
       }
-      const liveSound = new LiveSoundState(project, plan);
+      // Normal keeps the performed timing, split gates and same-string cuts.
+      if (normal) {
+        if (mode === 'normal') plan = normalSoundFont(plan);
+        this.requestedEffects = originalEffects;
+        project = normalMix(project);
+      }
+      const liveSound = new LiveSoundState(project, plan, normal, mode === 'bare');
       const ringSeconds=expressionTail(plan);
       const region = playbackWindow(project, options, plan.end);
       const clicks = options.metronome ? buildClicks(project) : [];
@@ -1051,7 +1093,8 @@ export class AudioEngine {
       options.signal?.throwIfAborted();
 
       this.setMaster(project.masterVolume);
-      this.setEffects(project.mixEffects);
+      if(normal) this.effects?.set(undefined);
+      else this.setEffects(project.mixEffects);
 
       const room=usesSpace(project.space)?this.openRoom(project,project.space):undefined;
       const appliedSound: SoundSettings[] = [];
@@ -1070,7 +1113,7 @@ export class AudioEngine {
 
       this.effects?.start(start, project.seed, project.masterVolume);
       const session: Session = {
-        audio: [],
+        normal, audio: [],
         audioIds:[],
         channels,
         plan,
@@ -1121,6 +1164,7 @@ export class AudioEngine {
         this.stop(Boolean(options.keepPerformance));
       else {
         this.closeRoom();
+        if(options.normalSoundFont || options.playbackSound && options.playbackSound!=='tuned')this.effects?.set(this.requestedEffects);
         for (const { bank, channel } of channels) bank.routes?.release(channel);
         releaseBankChannels(channels, this.context.currentTime);
       }
@@ -1249,11 +1293,12 @@ export class AudioEngine {
   // Use a private export coordinator. Its recording flag, preview channel
   // and cancellation controller must never belong to the live transport.
   // renderOffline reads the selected bank's immutable Blob into a fresh graph.
-  renderProbe(project:Project, signal:AbortSignal, seconds:number, seek=0) {
+  renderProbe(project:Project, signal:AbortSignal, seconds:number, seek=0, normal=false) {
     if(this.closed||!Number.isFinite(seconds)||seconds<=0||seconds>12)
       throw Error('Cannot render this instrument preview.');
     const probe=new AudioEngine(this.context,this.limiter);
     probe.bundledDigest=this.bundledDigest;
+    probe.normalProbe=normal;
     probe.banks=new Map(this.banks);
     return probe.renderWav(project,signal,()=>{},undefined,undefined,seconds,seek);
   }
@@ -1284,7 +1329,9 @@ export class AudioEngine {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before exporting audio.');
     signal.throwIfAborted();
-    const plan = buildPlan(project,false,this.bundledDigest);
+    const performancePlan = buildPlan(project,false,this.bundledDigest);
+    const plan = this.normalProbe ? normalSoundFont(performancePlan) : performancePlan;
+    if(this.normalProbe)project=normalMix(project);
     const audio = audibleAudio(project);
     if (!plan.events.length && !audio.length && !(take?.enabled && take.volume &&
         voiceSlice(voiceTime(project, take), take.buffer.duration, 0, plan.end)))
@@ -1571,6 +1618,7 @@ export class AudioEngine {
     const session = this.session;
 
     this.session = undefined;
+    if (session?.normal) this.effects?.set(this.requestedEffects);
 
     if (!session)
       return;
