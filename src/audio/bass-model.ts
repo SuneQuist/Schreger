@@ -1,4 +1,4 @@
-import { ContourVoice } from './contour-voice';
+import { ContourBlock, ContourVoice } from './contour-voice';
 import { companionVelocity } from '../core/physical';
 import { excitationLoad } from './excitation';
 import { ReleaseContact, exciteString, stringStrain, tuneModes } from './string-excitation';
@@ -535,8 +535,16 @@ class Resonator {
       this.sympathetic=!!audible && freq*this.ratios[this.modes]<limit;
     }
   }
+  private output(value:number,age:number){
+    if(age>this.fade)value*=Math.max(0,(this.end-age)/(this.end-this.fade));
+    if(!this.delay)return value;
+    const delayed=this.delay[this.cursor];
+    this.delay[this.cursor]=value;
+    if(++this.cursor===this.delay.length)this.cursor=0;
+    return delayed;
+  }
   render(ch: StringChannel, master: number, [left, right]: Float32Array[], start: number, count: number,
-    probe?: BassProbe, offset = 0) {
+    scratch:ContourBlock, probe?: BassProbe, offset = 0) {
     const cc = ch.midiControllers, param = ch.midiParameters, system = ch.systemParameters;
     const bend = (param.pitchWheel - 8192) * param.pitchWheelRange / 8192;
     const target = this.fundamental * 2 ** ((bend + system.fineTune / 100) / 12);
@@ -547,6 +555,8 @@ class Resonator {
     const l = gain * Math.cos(pan), r = gain * Math.sin(pan);
     const mod = cc[1] / 16256 * .012 + param.pressure / 127 * .003;
     const { x, y, re, im, pickup, neckPickup } = this;
+    const batch=this.contour && count>=16 ? this.contour : undefined;
+    let pending=0;
     for (let i = start; i < start + count; i++, this.age++) {
       // Retire at the same sample even when a neighbouring event splits a block.
       if (this.age >= this.retire) return false;
@@ -658,16 +668,27 @@ class Resonator {
         const excess = Math.abs(value) - .14;
         value = Math.sign(value) * (.14 + .09 * excess / (.09 + excess));
       }
-      if (this.contour) value=this.contour.process(value);
-      if (this.age > this.fade) value *= Math.max(0, (this.end - this.age) / (this.end - this.fade));
-      if (this.delay) {
-        const delayed = this.delay[this.cursor];
-        this.delay[this.cursor] = value;
-        if (++this.cursor === this.delay.length) this.cursor = 0;
-        value = delayed;
+      if(batch){
+        // The contour is downstream of all physical feedback and probes.
+        // Finish it before a string can retire, exchange energy, or return
+        // to the host. Short spans (including bridge steps) stay scalar.
+        const data=scratch.data;
+        data[pending++]=value;
+        if(pending===data.length || i+1===start+count || this.age+1>=this.retire){
+          batch.processBlock(scratch,pending);
+          for(let j=0;j<pending;j++){
+            const earlier=pending-1-j;
+            const sample=this.output(data[j],this.age-earlier);
+            left[i-earlier]+=l*sample;
+            right[i-earlier]+=r*sample;
+          }
+          pending=0;
+        }
+      } else {
+        value=this.output(this.contour ? this.contour.process(value) : value,this.age);
+        left[i] += l * value;
+        right[i] += r * value;
       }
-      left[i] += l * value;
-      right[i] += r * value;
     }
     // A companion delay may still contain the end of a short release.
     return this.enhanced ? this.age < this.retire : this.release > .00008 && this.age < this.t60 * this.rate;
@@ -682,6 +703,7 @@ const bridgeInterval = (rate:number) => Math.max(1,Math.floor(rate/4000));
 // The same engine is used for audition, transport, analyzer and WAV capture.
 export class BassModel {
   private voices: Resonator[] = [];
+  private readonly scratch=new ContourBlock();
   private clock=0;
   constructor(private rate: number) {}
   get size() { return this.voices.length; }
@@ -734,7 +756,7 @@ export class BassModel {
       const length=coupled ? Math.min(frames,period-this.clock%period) : frames;
       for (let i=this.voices.length-1; i>=0; i--) {
         const voice=this.voices[i], channel=channels[voice.channel];
-        if (!channel || !voice.render(channel,master,outputs[slots.get(voice.channel) ?? 0],start,length,probe,offset))
+        if (!channel || !voice.render(channel,master,outputs[slots.get(voice.channel) ?? 0],start,length,this.scratch,probe,offset))
           this.voices.splice(i,1);
         else if (voice.bridge && (this.clock+length)%period===0) voice.couple(this.clock+length);
       }

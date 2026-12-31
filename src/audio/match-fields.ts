@@ -73,7 +73,9 @@ export function matchFields(track:Track, depth:MatchDepth, scope:MatchScope, mod
         !a.physical.vibration?.enabled||!(modelOnly||blend>0||legacy))return false;
       return !k.key.startsWith('partner')||!!(a.physical.companion?.enabled&&!a.physical.companion.alternate);
     }
-    if(k.group==='Contact'||k.group==='Development')return depth==='deep';
+    if(k.group==='Recovery'||k.group==='Contact edge')return depth==='deep';
+    if(k.group.endsWith(' reflections')||k.group==='Bridge'||k.group.endsWith(' path'))return depth==='deep'&&!track.instrument.isDrum;
+    if(k.group==='Contact'||k.group==='Development'||k.group==='Mid pulse'||k.group==='Treble pulse'||k.group==='Treble evolution')return depth==='deep';
     if(k.group==='Ring texture'||k.group==='Body'||k.group==='Peaks'||k.group==='Phase timing')return depth==='deep'&&!track.instrument.isDrum;
     if(k.group==='Layers') return depth==='deep' && (k.key.startsWith('sample')
       ? !modelOnly && blend<100 : modelOnly || blend>0 || !!legacy);

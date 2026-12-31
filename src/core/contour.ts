@@ -4,7 +4,14 @@ export type Contour = Record<string,number>;
 function knob(key:string,label:string,min:number,max:number,initial:number,unit:string,help:string,group='Brightness',step=1) {
   return {key,label,min,max,initial,unit,help,group,step};
 }
+export const contactRatios=[0,1/128,1/64,1/32,1/16,1/8,1/4,3/8,1/2];
 export const partials = [1,2,3,4,5,6,7,8];
+export const trebleBands=[
+  {id:'presence',hz:4000,q:5,label:'4 kHz'},
+  {id:'brilliance',hz:6300,q:3.5,label:'6.3 kHz'},
+  {id:'sheen',hz:8000,q:3.4,label:'8 kHz'},
+  {id:'airBand',hz:12500,q:1.9,label:'12.5 kHz'}
+] as const;
 export const contourKnobs = [
   knob('strike','Attack treble',-15,15,0,'dB','Treble on the first instant of each note. Fades at the attack decay rate.'),
   knob('ring','Ring treble',-18,18,0,'dB','Brightness above about 2 kHz after the initial strike.'),
@@ -14,6 +21,15 @@ export const contourKnobs = [
   knob('slow','Ring decay',25,2400,480,'ms','How long the second stage of brightness lingers.'),
   knob('sampleAttack','SoundFont attack trim',-9,9,0,'dB','Level of the sampled attack during the first 40 ms.','Layers',.1),
   knob('sampleSustain','SoundFont sustain trim',-9,9,0,'dB','Level of the ringing sample after 80 ms.','Layers',.1),
+  knob('sampleRise','Sample contact rise',0,18,0,'ms','Gradually couple the sample before its main attack. Zero bypasses the entire rise.','Layers',.05),
+  knob('samplePress','Sample pressure time',0,10,0,'ms','Time spent in very light contact before the rise. The note stays on its tick.','Layers',.05),
+  knob('sampleShoulder','Sample contact level',3,90,20,'%','Level reached at the end of the contact rise, before full release.','Layers',.5),
+  knob('sampleOpen','Sample release rise',.5,8,2,'ms','Time from light contact to full strength. The sustain and note-off stay in place.','Layers',.1),
+  knob('sampleLeak','Contact treble bleed',0,3.2,0,'%','Let a small amount of high-frequency string vibration through before the damped contact opens.','Layers',.1),
+  knob('sampleGrip','Damped contact level',0,100,0,'%','Hold the muted string at a fraction of its contact level. Zero keeps the original unfiltered rise.','Layers',1),
+  knob('sampleKnee','Contact release position',15,85,55,'%','Where the muted contact starts to clear, as a fraction of the contact rise.','Layers',1),
+  knob('sampleSettle','Release damping',-12,0,0,'dB','Briefly damp the sampled string as contact opens. Requires a damped contact.','Layers',.1),
+  knob('sampleSettleWidth','Damping duration',1,10,5,'ms','Length of the brief dip and return to full level after contact.','Layers',.1),
   knob('modelAttack','Model attack trim',-9,9,0,'dB','Level of the physical attack during the first 40 ms.','Layers',.1),
   knob('modelSustain','Model sustain trim',-9,9,0,'dB','Level of the ringing physical model after 80 ms.','Layers',.1),
   knob('h2Body','H2 body',-6,6,0,'dB','Level near twice the played pitch as the attack settles.','Body',.1),
@@ -29,7 +45,52 @@ export const contourKnobs = [
   knob('lowBody','Low body lead',-.6,.6,0,'ms','Rotate the low partials after 40 ms, with a gentler opposite swing before settling. Positive leads. Phase range narrows at higher pitches.','Phase timing',.01),
   knob('midPulse','Early mids',-9,9,0,'dB','Emphasize the first part of the midrange strike and reduce the later part.','Development',.1),
   knob('airPulse','Early treble',-9,9,0,'dB','Adjust the initial treble pulse independently of the mids.','Development',.1),
-  knob('lowPulseTime','Low pulse timing',-1,1,0,'ms','Offset the low release envelope when Contact blend and Low attack lead are active. Positive delays the pulse.','Phase timing',.01),
+  knob('lowPulseTime','Low pulse timing',-1,1,0,'ms','Delay or advance low punch and transient phase. Also shifts the release when Contact blend and Low attack lead are active.','Phase timing',.01),
+  ...['mid','air'].flatMap(id=>{
+    const label=id==='mid'?'Mid':'Treble';
+    const panel=label+' pulse';
+    return [
+      knob(id+'Onset',label+' onset',0,10,1.5,'ms','Time from the strike to the start of the pulse.',panel,.05),
+      knob(id+'Rise',label+' rise',.25,8,1.2,'ms','Time from onset to the peak of the accent.',panel,.05),
+      knob(id+'Hold',label+' hold',0,12,2.8,'ms','How long the main accent stays at full strength.',panel,.05),
+      knob(id+'Fall',label+' fall',.25,10,1.5,'ms','Time to move from the accent to its compensating cut.',panel,.05),
+      knob(id+'Comp',label+' compensation',0,50,10,'%','Fraction of the pulse gain reversed after the accent.',panel),
+      knob(id+'Angle',label+' transient phase',-120,120,0,'°','Rotate this part of the strike without moving the note.',panel)
+    ];
+  }),
+  knob('lowPunch','Low punch',-6,6,0,'dB','Briefly change the level of the low attack.','Phase timing',.1),
+  knob('lowAngle','Low transient phase',-60,60,0,'°','Rotate the low attack independently of its level.','Phase timing'),
+  knob('strikeLift','Second accent',-6,6,0,'dB','Shape a second burst of energy after contact.','Recovery',.1),
+  knob('strikeTime','Accent centre',6,25,13.5,'ms','Centre time shared by the second accent and both band controls.','Recovery',.1),
+  knob('strikeWidth','Accent width',2,16,6,'ms','Total length of the second accent including its ramps.','Recovery',.1),
+  knob('recovery','Recovery level',-6,6,0,'dB','Adjust the level after the second accent. Fades back by 40 ms.','Recovery',.1),
+  knob('recoveryTime','Recovery start',14,39,24,'ms','When the independent recovery begins.','Recovery',.1),
+  ...['mid','air'].flatMap((b,i)=>[
+    knob(b+'Second',(i?'Treble':'Mid')+' second accent',-6,6,0,'dB','Emphasize or soften this band at the second accent.','Recovery',.1),
+    knob(b+'Return',(i?'Treble':'Mid')+' return',11,34,18,'ms','Release the pulse compensation after this time and after its fall.','Recovery',.1)
+  ]),
+  ...['touchReturn','freeReturn'].flatMap((key,zone)=>contactRatios.slice(0,zone?9:7).map((_,i)=>
+    knob(key+i,(zone?'Release ':'Contact ')+(i?['','1/128','1/64','1/32','1/16','1/8','1/4','3/8','1/2'][i]+' cycle':'direct')+' trim',
+      -38,38,0,'%','Mix a brief reflection of this voice at a fraction of its period. Negative values reverse polarity.',
+      zone?'Release reflections':'Contact reflections'))),
+  knob('tip','Contact weight',-6,6,0,'dB','Change the very first touch and release it before the second accent.','Contact edge',.1),
+  ...['wood','wire','pick'].flatMap((b,i)=>[
+    knob(b+'Tip',['Low partials','String body','Pick edge'][i],-6,6,0,'dB','Change one part of the initial string contact.','Contact edge',.1),
+    knob(b+'Turn',['Low partial','Body','Pick'][i]+' rotation',-110,110,0,'°','Rotate this band during contact without moving the note.','Contact edge')
+  ]),
+  knob('bridgeMotion','Coupled motion',0,100,0,'%','Move energy among neighbouring vibration frequencies as the string rings.','Bridge'),
+  knob('bridgeRatio','Coupling centre',2,80,15,'×','Centre of the driven band in multiples of the note frequency.','Bridge',.05),
+  knob('gapDepth','Valley depth',-18,0,0,'dB','Reduce energy between two resolved peaks after the attack.','Bridge',.1),
+  knob('gapRatio','Valley centre',1,128,32,'×','Centre of the valley in multiples of the played pitch.','Bridge',.01),
+  knob('gapWidth','Valley width',.1,3,.55,'×','Bandwidth relative to the played pitch.','Bridge',.01),
+  ...[1,2,3,4,5,6].flatMap(h=>['Start','Body','End'].flatMap((part,i)=>[
+    knob('arc'+part+h,'H'+h+' '+part.toLowerCase()+' trim',-9,9,0,'dB','Adjust this partial near '+[35,100,180][i]+' ms.','H'+h+' path',.1),
+    knob('turn'+part+h,'H'+h+' '+part.toLowerCase()+' angle',-150,150,0,'°','Rotate this partial near '+[35,100,180][i]+' ms.','H'+h+' path')
+  ])),
+  knob('trebleQuick','Short treble curve',0,1,0,'','Use 1 for the attack, early ringing and sustain of a short note. Zero restores the longer curves.','Treble evolution'),
+  ...trebleBands.flatMap(({id,label})=>['Early','Body','Late'].map((part,i)=>
+    knob(id+part,label+' '+part.toLowerCase(),-8,8,0,'dB',
+      'Adjust this region near '+[55,120,185][i]+' ms or near '+[25,55,115][i]+' ms with the short curve.','Treble evolution',.1))),
   knob('modeRatio','Mode number',1,128,16,'×','Choose a harmonic of the played note. The companion uses its nearest corresponding mode.','String modes'),
   knob('mainTune','Main tuning',-60,60,0,'ct','Detune the selected main-string mode in cents.','String modes'),
   knob('partnerTune','Companion tuning',-60,60,0,'ct','Detune the selected companion mode in cents.','String modes'),
@@ -46,6 +107,8 @@ export const contourKnobs = [
   knob('ringSpread','Ring spread',0,100,0,'%','Add pitch-related beating and spread the upper partials as they ring. Starts after contact.','Ring texture'),
   knob('ringRatio','Ring ratio',1,160,16,'×','The centre of the resonant group as a multiple of the played pitch.','Ring texture',.01),
   knob('ringFocus','Ring focus',-6,6,0,'dB','Raise the centre and soften neighbouring peaks. Negative values reverse the balance.','Ring texture',.1),
+  knob('lateRingRatio','Late ring ratio',1,160,40,'×','The second measured resonance in multiples of the note frequency.','Ring texture',.01),
+  knob('lateRingGain','Late ring transfer',0,15,0,'dB','Transfer some focus to a weaker partial after the attack. Requires positive Ring focus.','Ring texture',.1),
   knob('ridgeRatio','Peak A ratio',1,160,16,'×','First peak frequency as a multiple of the played pitch.','Peaks',.01),
   knob('ridgeGain','Peak A gain',-10,8,0,'dB','Sustained narrow adjustment at the first ratio.','Peaks',.1),
   knob('peakRatio','Peak B ratio',1,160,20,'×','Second peak frequency as a multiple of the played pitch.','Peaks',.01),
@@ -87,7 +150,7 @@ export function resolvedContour(settings?:Contour,delta?:Contour):Contour|undefi
     const value=contourValue(k,settings,delta);
     if(value===k.initial) continue;
     values[k.key]=value;
-    if (k.key!=='ringMotion' && k.key!=='ringSidebands' && (k.group==='Phase timing' || (k.unit!=='ms' && k.unit!=='×'))) active=true;
+    if(k.key==='sampleRise'||(!k.key.endsWith('Comp') && k.key!=='ringMotion' && k.key!=='ringSidebands' && !['trebleQuick','sampleShoulder','sampleLeak','sampleGrip','sampleKnee','sampleSettle'].includes(k.key) && (k.group==='Phase timing' || (k.unit!=='ms' && k.unit!=='×')))) active=true;
   }
   return active?values:undefined;
 }

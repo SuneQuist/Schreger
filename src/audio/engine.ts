@@ -1,10 +1,11 @@
+import { enhancementFor } from '../core/enhancement';
 import { RenderInspection, type TraceRequest } from './inspect-render';
 import { SpaceBus } from './space';
 import { AmbienceLayer } from './ambience';
 import { spacePreset, spaceTail, usesSpace, type RecordingSpace } from '../core/space';
 import { companionVelocity } from '../core/physical';
 import { expressionTail } from './plan';
-import { activeStroke, auditionStroke, type Stroke } from './articulation';
+import { activeStroke, strokeTone, auditionStroke, type Stroke } from './articulation';
 import { DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } from '../core/articulation';
 import { DEFAULT_DRUM_CLARITY, MEDIA } from '../core/project';
 import { audibleAudio } from '../core/audio-clips';
@@ -28,9 +29,9 @@ import {
   buildClicks, countInClicks, playbackWindow, windowEvents, windowClicks, positionAtElapsed,
   catchUpMissedEvents, WindowCursor, type Click, type PlaybackWindow, type TransportOptions
 } from './transport';
-import { performanceFor, voiceTouch, blendAttenuation } from './feel';
+import { random01, performanceFor, voiceTouch, blendAttenuation } from './feel';
 import { attackAttenuation, attackVelocity, buildPlan, voiceSettings, channelPitch, type Event, type PlaybackPlan } from './plan';
-import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type SoundSettings } from '../core/project';
+import { clamp, copyPatch, patchId, type Patch, type Project, type Track, type Note, type SoundSettings } from '../core/project';
 import { pcmWav, stereoWav } from '../export/wav';
 import type { CatalogBank } from '../core/catalog';
 import { checkSoundFontCapacity, validateSoundFont, soundFontId, type SoundFontFile } from '../core/soundfont';
@@ -111,6 +112,7 @@ export class AudioEngine {
   private closed = false;
   private masterVolume = 70;
   private auditionIndex = 0;
+  private previewEffort = 0;
   private effects?: MasterEffects;
   private room?: SpaceBus;
   private background?: AmbienceLayer;
@@ -129,6 +131,15 @@ export class AudioEngine {
 
   get presets(): Preset[] {
     return [...this.banks.values()].flatMap(bank => bank.presets);
+  }
+
+  // Immutable local files for disposable profile workers. Do not expose
+  // a mutable synth, live routes or channel leases to the search.
+  private bundledDigest='';
+  get generalDigest(){return this.bundledDigest;}
+
+  get profileBanks() {
+    return this.library.map(bank=>({...bank,data:this.banks.get(bank.id)!.data}));
   }
 
   get library(): LoadedBank[] {
@@ -192,6 +203,10 @@ export class AudioEngine {
     // Read the immutable Blob before constructing a worklet, so there is no
     // unattached readiness promise while the file read is still pending.
     const buffer = validated ?? await data.arrayBuffer();
+    // Start the digest before the sampler transfers the buffer. A failed
+    // digest disables enhancement on this asset, never ordinary playback.
+    const fingerprint=id==='generaluser'&&globalThis.crypto?.subtle
+      ? soundFontId(buffer).catch(()=>'') : undefined;
     const { synth, routes } = this.createSynth(this.effects?.input ?? this.limiter, outputs);
     const size = data.size;
 
@@ -234,6 +249,7 @@ export class AudioEngine {
       synth.connect(this.effects?.input ?? this.limiter);
       synth.setSystemParameter('gain', masterGain(this.masterVolume));
 
+      if(fingerprint)this.bundledDigest=await fingerprint;
       this.banks.set(id, {
         id,
         name,
@@ -654,6 +670,7 @@ export class AudioEngine {
     else if (event.on) {
       const velocity = attackVelocity(event);
       if (velocity > 0 && event.companion) {
+        if(event.stem==='modelStem')return;
         const { parent } = event.companion;
         const c = parent.settings.physical?.companion;
         if (!activeStroke(parent) || !parent.settings.physical?.enabled || !c?.enabled || !c.alternate || !c.volume) return;
@@ -662,14 +679,16 @@ export class AudioEngine {
         return;
       }
       if (velocity > 0) {
-        if (event.touch || event.fade || event.stroke) {
+        // Reserve a neutral shape only for an audible plain repeat. Muted
+        // attacks and the inactive side of a split must not enqueue a slot.
+        if (event.touch || event.fade || event.stroke || event.reserveShape || event.stem) {
           let stroke = event.stroke;
           if (stroke && event.fade) {
             // Equal-power SF layers share one vibrating string.
             const high = (event.attack?.value ?? event.velocity) >= event.fade.threshold;
             if (event.fade.alternate !== high) stroke = { ...stroke, sampleOnly: true };
           }
-          bank.routes?.shape(channel, event.key, { touch: event.touch, attenuation: attackAttenuation(event), stroke },
+          bank.routes?.shape(channel, event.key, { touch: event.touch, attenuation: attackAttenuation(event), stroke, ...(event.stem&&{stem:event.stem}) },
             activeStroke(stroke) ? time : undefined);
         }
         bank.synth.noteOn(channel, event.key, velocity, { time });
@@ -817,7 +836,6 @@ export class AudioEngine {
         const v = track.variation;
         index++;
         const performanceTouch = track.feel && performanceFor(track.feel, index, track.id, key);
-        const touch = track.contour || track.excitation || track.fingerprint ? voiceTouch(performanceTouch,track) : performanceTouch;
         const stroke = auditionStroke(track, key, velocity);
         if (stroke) {
           // A live key has no planned duration or fingering. Give each held
@@ -833,6 +851,10 @@ export class AudioEngine {
             ? blendAttenuation(velocity, v.threshold, v.fade, channel !== 0)
             : channel === chosen ? 0 : Infinity;
           if (!Number.isFinite(attenuation)) continue;
+          const sounding=channel?alternate:track;
+          const auto=enhancementFor(sounding,undefined,undefined,Math.sin(index*2.4),this.bundledDigest,stroke,key,velocity);
+          const touch = auto || track.contour || track.excitation || track.fingerprint
+            ? voiceTouch(performanceTouch,track,undefined,undefined,auto) : performanceTouch;
           if (touch || attenuation || stroke) bank.routes?.shape(channel, key, {
             touch, attenuation, stroke:stroke && pressed.length ? { ...stroke, sampleOnly:true } : stroke
           });
@@ -863,7 +885,7 @@ export class AudioEngine {
     return voice;
   }
 
-  preview(track: Track, key: number, velocity = 100, kind?: Articulation, stringIndex?: number, demonstrate = false, actions?: import('../core/articulation').NoteActions, scene?:Project) {
+  preview(track: Track, key: number, velocity = 100, kind?: Articulation, stringIndex?: number, demonstrate = false, actions?: import('../core/articulation').NoteActions, scene?:Project, note?:Note) {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       return;
 
@@ -899,10 +921,15 @@ export class AudioEngine {
     const monitor = this.monitorTarget?.player;
 
     const performanceTouch = track.feel && performanceFor(track.feel, ++this.auditionIndex, track.id, key);
-    const touch = track.contour || track.excitation || track.fingerprint ? voiceTouch(performanceTouch,track) : performanceTouch;
     const stroke = auditionStroke(sourceTrack, key, velocity, kind, stringIndex, actions);
-    velocity = clamp(velocity + (touch?.velocity ?? 0), 1, 127);
+    velocity = clamp(velocity + (performanceTouch?.velocity ?? 0), 1, 127);
     const press = (pitch: number, attack?: Stroke) => {
+      const gesture=strokeTone(track,attack,note);
+      const effort=note&&scene?random01(scene.seed,note.id,0)*2-1:Math.sin(++this.previewEffort*2.4);
+      const auto=enhancementFor(track,note,gesture?.contour,effort,this.bundledDigest,attack,key,velocity);
+      const touch=auto || gesture || track.contour || track.excitation || track.fingerprint ||
+        note?.contour || note?.excitation || note?.fingerprint
+        ? voiceTouch(performanceTouch,track,note,gesture,auto) : performanceTouch;
       if (touch || attack) bank.routes?.shape(0, pitch, { touch, stroke: attack, attenuation: 0 });
       bank.synth.noteOn(0, pitch, velocity);
       this.updateMonitor(target => {
@@ -987,12 +1014,12 @@ export class AudioEngine {
 
       let plan: PlaybackPlan;
       try {
-        plan = buildPlan(project, Boolean(options.editVelocities));
+        plan = buildPlan(project, Boolean(options.editVelocities),this.bundledDigest);
       } catch (error) {
         // Never block a previously playable dense project just because live
         // split layers would exceed the channel or event budget.
         if (!options.editVelocities) throw error;
-        plan = buildPlan(project);
+        plan = buildPlan(project,false,this.bundledDigest);
       }
       const liveSound = new LiveSoundState(project, plan);
       const ringSeconds=expressionTail(plan);
@@ -1219,13 +1246,25 @@ export class AudioEngine {
   // A separate offline graph uses the identical worklet, instrument inserts,
   // master bus, decoded clips and controller path. Feed bounded batches while
   // its clock is suspended so dense scores cannot outrun the scheduler.
+  // Use a private export coordinator. Its recording flag, preview channel
+  // and cancellation controller must never belong to the live transport.
+  // renderOffline reads the selected bank's immutable Blob into a fresh graph.
+  renderProbe(project:Project, signal:AbortSignal, seconds:number, seek=0) {
+    if(this.closed||!Number.isFinite(seconds)||seconds<=0||seconds>12)
+      throw Error('Cannot render this instrument preview.');
+    const probe=new AudioEngine(this.context,this.limiter);
+    probe.bundledDigest=this.bundledDigest;
+    probe.banks=new Map(this.banks);
+    return probe.renderWav(project,signal,()=>{},undefined,undefined,seconds,seek);
+  }
+
   async renderWav(project: Project, signal: AbortSignal, progress: (fraction: number) => void,
-    take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number) {
+    take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number, seek=0) {
     // Offline contexts have no close(). Some browsers retain their worklet
     // and decoded bank long after disconnecting it. Give each matching trial
     // a disposable, same-origin owner. No URLs or project data enter the frame.
     if (!excerptSeconds || trace || take || typeof document==='undefined')
-      return this.renderOffline(OfflineAudioContext, project, signal, progress, take, trace, excerptSeconds);
+      return this.renderOffline(OfflineAudioContext, project, signal, progress, take, trace, excerptSeconds, seek);
     signal.throwIfAborted();
     const owner=document.createElement('iframe');
     owner.hidden=true;
@@ -1236,23 +1275,30 @@ export class AudioEngine {
     try {
       const realm=owner.contentWindow as (Window & typeof globalThis) | null;
       return await this.renderOffline(realm?.OfflineAudioContext ?? OfflineAudioContext,
-        project, signal, progress, take, trace, excerptSeconds);
+        project, signal, progress, take, trace, excerptSeconds, seek);
     } finally { owner.remove(); }
   }
 
   private async renderOffline(Context: typeof OfflineAudioContext, project: Project, signal: AbortSignal,
-    progress: (fraction: number) => void, take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number) {
+    progress: (fraction: number) => void, take?: VoiceTake, trace?:TraceRequest, excerptSeconds?:number, seek=0) {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before exporting audio.');
     signal.throwIfAborted();
-    const plan = buildPlan(project);
+    const plan = buildPlan(project,false,this.bundledDigest);
     const audio = audibleAudio(project);
     if (!plan.events.length && !audio.length && !(take?.enabled && take.volume &&
         voiceSlice(voiceTime(project, take), take.buffer.duration, 0, plan.end)))
       throw Error('Add notes, an audible audio track or a voice take first.');
     // Reference matching only reads the start of each WAV. Skip rendering
     // the unused release tail without changing the plan, effects or latency.
-    const full = plan.end + Math.max(2,spaceTail(project.space)+expressionTail(plan));
+    // A phrase check uses the live transport's controller and held-note
+    // chase. Keep the uncut performance plan until after interpretation.
+    if (seek) {
+      if (!(seek>0 && seek<plan.end && excerptSeconds && excerptSeconds>0) || trace || take)
+        throw Error('Choose a phrase within the playable song.');
+      plan.events = windowEvents(plan.events,seek,plan.end);
+    }
+    const full = plan.end - seek + Math.max(2,spaceTail(project.space)+expressionTail(plan));
     const duration = !trace && !take && excerptSeconds && excerptSeconds > 0
       ? Math.min(full, excerptSeconds + .02) : full;
     if (duration > 600) throw Error('WAV export currently supports up to ten minutes of audio.');
@@ -1291,7 +1337,7 @@ export class AudioEngine {
       renderer.setEffects(project.mixEffects);
       renderer.effects.start(start, project.seed, project.masterVolume);
       const room=usesSpace(project.space)?renderer.openRoom(project,project.space):undefined;
-      renderer.startBackground(project,project.space,start,0,plan.end);
+      renderer.startBackground(project,project.space,start,seek,plan.end-seek);
       // The planner groups only sections with identical sound/automation.
       plan.lanes.forEach((lane, i) => {
         const { bank, channel } = channels[i];
@@ -1299,7 +1345,7 @@ export class AudioEngine {
         bank.routes?.assign(channel,id,lane.track.mixEffects,room?.input(id));
         renderer.configure(bank, channel, lane.track, lane.voice,false,room?.directGain(id));
       });
-      const region = { start: 0, loop: false, loopStart: 0, end: plan.end };
+      const region = { start: seek, loop: false, loopStart: 0, end: plan.end };
       let collect:((result:AudioBuffer)=>Promise<void>)|undefined;
       if(inspection && trace){
         const routes=channels[0]?.bank.routes;
@@ -1367,7 +1413,7 @@ export class AudioEngine {
       throw Error('Stop playback before exporting audio.');
 
     signal.throwIfAborted();
-    const plan = buildPlan(project);
+    const plan = buildPlan(project,false,this.bundledDigest);
     const tailSeconds = Math.max(2,spaceTail(project.space)+expressionTail(plan));
     const duration = plan.end + tailSeconds;
 

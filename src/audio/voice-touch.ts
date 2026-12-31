@@ -4,6 +4,7 @@ import type { SamplePartner } from './companion';
 import type { Touch } from './feel';
 
 export interface AttackShape {
+  stem?:import('./stem').Stem;
   touch?: Touch;
   companion?: SamplePartner;
   stroke?: Stroke;

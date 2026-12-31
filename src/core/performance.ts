@@ -125,6 +125,8 @@ export class PerformanceCapture {
     const end = clamp(this.tickAt(clock), held.start + 1, this.limit);
     const { pitch, start } = held;
     const note = makeNote(pitch.key, start, end - start, pitch.velocity);
+    note.entryVelocity = 'authored';
+    note.entryDuration = 'authored';
 
     if (pitch.fingering)
       note.fingering = { ...pitch.fingering };

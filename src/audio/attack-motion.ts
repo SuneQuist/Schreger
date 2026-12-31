@@ -1,3 +1,4 @@
+import { contactTrace, type ContactTrace } from './contact-guard';
 import type { RingComparison } from './ring-analysis';
 import type { PhaseClip, PhaseWindow } from './rc37-phase';
 
@@ -7,17 +8,28 @@ type Reading = number | null;
 export type EnergyCurve = {
   t10:number; t25:number; t50:number; t75:number; // ms into the 40 ms attack
   // Cumulative percentages, measured from each crossing separately.
-  first5:number; first10:number; firstHalf:number; first40:number;
+  first5:number; first10:number; first15:number; firstHalf:number;
+  first25:number; first30:number; first35:number; first40:number;
   level40Db:number; // unnormalized stereo RMS over the complete 40 ms
 };
 type Gate = {
   percent:number; onsetMs:number; leadMs:Reading; // mid t50 minus high t50
   low:EnergyCurve|null; mid:EnergyCurve|null; high:EnergyCurve|null; full:EnergyCurve|null;
 };
+type Crossing = {percent:number;rawFrame:number;frame:number;fallback:boolean};
+type Strike = Crossing & {
+  sweep:Crossing[]; confidence:number; rangeMs:number; rawRangeMs:number;
+};
 type Timing = {
   firstFrame:Reading; // exact digital zeros only, never inferred device latency
   quietMs:Reading; mainMs:Reading; // 1% and 10% of stereo peak
   gates:Gate[];
+  approach?:ContactTrace;
+  strike?:Strike;
+  contact?:{impact:Reading;air:Reading;developing:Reading;presence:Reading;treble:Reading}[];
+  // Four one-millisecond energy shares ending 1 ms before the strike.
+  // Null means the recording does not cover that interval.
+  lead?:{durationMs:number;levelDb:Reading;shape:number[];occupancy:Reading};
 };
 type PartialPhase = {
   h:number; startMs:number; endMs:number; // relative to the aligned attack
@@ -25,12 +37,22 @@ type PartialPhase = {
 };
 type FrameWindow={aFrame:number;bFrame:number;count:number};
 export type MotionReport = {
+  partialScore?:import('./partials-score').PartialScore;
   rate:number; lagFrames:number; polarity:number; a:Timing; b:Timing;
   legacy:Reading; audible:Reading; low:Reading; high:Reading;
   windows:{legacy:FrameWindow|null;audible:FrameWindow|null};
   stableOrder:boolean;
   ringing?:RingComparison;
-  onsets:{percent:number;correlation:Reading}[];
+  // Jitter is a sensitivity test at candidate offsets −2 … +2 frames.
+  // Never pick the best of these offsets or change the measured crossing.
+  onsets:{percent:number;correlation:Reading;jitter:Reading[]}[];
+  fixed?:NonNullable<ReturnType<typeof attackWindow>>;
+  sameEvent?:NonNullable<ReturnType<typeof attackWindow>>;
+  sweep?:{percent:number;aFrame:number;bFrame:number;rawAFrame:number;rawBFrame:number;
+    correlation:Reading;rawCorrelation:Reading}[];
+  leadError?:number;
+  strikeTolerance?:number;
+  attackProfile?:{slices:number;totals:number;early?:number};
   partials:PartialPhase[];
   errors:{lowPhase:Reading;energyTiming:Reading;contactWave:Reading;phaseEvolution:Reading;ringTexture?:Reading};
 };
@@ -116,26 +138,103 @@ function curve(x:Stereo|null,start:number,rate:number,floor:number):EnergyCurve|
   if(!x||start+count>x.left.length)return null;
   const total=sumPower(x,start,count);
   if(total<=floor)return null;
-  const five=Math.round(rate*.005),ten=Math.round(rate*.01),half=Math.round(rate*.02);
-  let sum=0,first5=0,first10=0,firstHalf=0;
+  // Round each absolute edge. Repeatedly adding a rounded 5 ms window
+  // accumulates several frames of drift at e.g. 44.1 kHz.
+  const shares:number[]=[];
+  let sum=0,next=Math.round(rate*.005);
   const times:number[]=[],fractions=[.1,.25,.5,.75];
   for(let i=0;i<count;i++) {
     sum+=x.left[start+i]**2+x.right[start+i]**2;
-    if(i+1===five)first5=100*sum/total;
-    if(i+1===ten)first10=100*sum/total;
-    if(i+1===half)firstHalf=100*sum/total;
+    if(i+1===next) {
+      shares.push(100*sum/total);
+      next=Math.round(rate*(shares.length+1)/200);
+    }
     while(times.length<4&&sum>=total*fractions[times.length])times.push(1000*i/rate);
   }
-  return {t10:times[0],t25:times[1],t50:times[2],t75:times[3],first5,first10,firstHalf,
-    first40:100,level40Db:10*Math.log10(total/(count*2))};
+  const [first5,first10,first15,firstHalf,first25,first30,first35]=shares;
+  return {t10:times[0],t25:times[1],t50:times[2],t75:times[3],first5,first10,first15,firstHalf,
+    first25,first30,first35,first40:100,level40Db:10*Math.log10(total/(count*2))};
 }
 
 export type MotionDescription = {
-  clip:PhaseClip; timing:Timing; low:Stereo|null; high:Stereo|null;
+  clip:PhaseClip; timing:Timing; low:Stereo|null; mid:Stereo|null; high:Stereo|null;
   pitch:number; start:number; end:number;
 };
 
-export function describeMotion(source:PhaseClip,window:PhaseWindow):MotionDescription {
+// Sliding half-millisecond occupancy test, inclusive of the crossing.
+// One quiet excursion can be close to the loud strike's level. Keep both
+// clocks, including which threshold(s) needed the short-event fallback.
+function strikeMarker(c:PhaseClip,peak:number):Strike {
+  const {left,right,rate}=c, span=Math.round(.0005*rate);
+  const sweep=[9,9.5,9.8,10,10.2,10.5,11].map(percent=>{
+    const level=peak*(percent/100);
+    const above=(i:number)=>Math.max(Math.abs(left[i]),Math.abs(right[i]))>=level;
+    let rawFrame=0;
+    while(!above(rawFrame))rawFrame++;
+    let count=0;
+    for(let i=rawFrame;i<left.length;i++){
+      if(above(i))count++;
+      const frame=i-span+1;
+      if(frame<rawFrame)continue;
+      if(!above(frame))continue;
+      if(count*2>=span)return {percent,frame,rawFrame,fallback:false};
+      count--;
+    }
+    return {percent,frame:rawFrame,rawFrame,fallback:true};
+  });
+  const range=(key:'frame'|'rawFrame')=>{
+    const frames=sweep.map(g=>g[key]);
+    return 1000*(Math.max(...frames)-Math.min(...frames))/rate;
+  };
+  const centre=sweep[3],rangeMs=range('frame');
+  // A slow ramp, a jump to another event or a sparse click should not
+  // carry as much timing authority as a stable, well-supported edge.
+  const support=centre.fallback ? 0 : sweep.filter(g=>!g.fallback).length/sweep.length;
+  const confidence=.15+.85*support/(1+(rangeMs/.5)**2);
+  return {...centre,sweep,confidence,rangeMs,rawRangeMs:range('rawFrame')};
+}
+
+function leadIn(c:PhaseClip,peak:number,quiet:number,strike:number) {
+  const durationMs=(strike-quiet)*1000/c.rate;
+  const edge=(ms:number)=>strike-Math.round(ms*c.rate/1000);
+  const first=edge(5),end=edge(1);
+  if(first<0)return {durationMs,levelDb:null,shape:[],occupancy:null};
+  const bins=[5,4,3,2].map(ms=>sumPower(c,edge(ms),edge(ms-1)-edge(ms)));
+  const energy=bins.reduce((n,x)=>n+x,0);
+  const relative=(energy/(end-first))/(sumPower(c,0,c.left.length)/c.left.length);
+  let occupied=0;
+  for(let i=first;i<end;i++)if(Math.max(Math.abs(c.left[i]),Math.abs(c.right[i]))>peak*.01)occupied++;
+  return {durationMs,levelDb:-20+10*Math.log10(Math.max(1e-16,relative)),
+    shape:bins.map(x=>energy?x/energy:0),occupancy:occupied/(end-first)};
+}
+
+// Weights depend on the target alone. Moving a rendered precursor must
+// never let a candidate switch off its most inconvenient observations.
+export function gateWeight(a:Timing,percent:number){
+  if(!a.strike)return 1;
+  if(percent===10)return a.strike.confidence;
+  const gate=a.gates.find(g=>g.percent===percent);
+  if(!gate||a.mainMs===null)return 0;
+  return 1/(1+((a.mainMs-gate.onsetMs)/.5)**2);
+}
+
+function gateAt(c:PhaseClip,bands:Pick<MotionDescription,'low'|'mid'|'high'>,i:number,percent:number):Gate {
+  const {rate}=c,full=curve(c,i,rate,0);
+  const floor=full?sumPower(c,i,Math.round(.04*rate))*1e-5:Infinity;
+  const m=curve(bands.mid,i,rate,floor),h=curve(bands.high,i,rate,floor);
+  return {percent,onsetMs:i*1000/rate,full,low:curve(bands.low,i,rate,floor),
+    mid:m,high:h,leadMs:m&&h?m.t50-h.t50:null};
+}
+// A probe uses the very same filter extent and start as its anchor.
+// Ranking still calls describeMotion on the new render independently.
+export function anchoredGate(c:PhaseClip,i:number) {
+  const limit=i+Math.ceil(c.rate*.065);
+  const left=c.left.subarray(0,limit);
+  const front={rate:c.rate,left,right:c.left===c.right?left:c.right.subarray(0,limit)};
+  return gateAt(c,{low:band(front,0,550),mid:band(front,2000,5000),high:band(front,5000,20000)},i,10);
+}
+
+export function describeMotion(source:PhaseClip,window:PhaseWindow,eventAware=true):MotionDescription {
   const {rate}=source;
   if(!Number.isFinite(rate)||rate<8000||rate>192000||source.left.length!==source.right.length||
       !Number.isFinite(window.start)||!Number.isFinite(window.end)||window.start<0||window.end<window.start||
@@ -146,7 +245,7 @@ export function describeMotion(source:PhaseClip,window:PhaseWindow):MotionDescri
   const right=source.left===source.right?left:source.right.subarray(first,Math.max(first,stop));
   const clip={left,right,rate};
   const timing:Timing={firstFrame:null,quietMs:null,mainMs:null,gates:[]};
-  const result:MotionDescription={clip,timing,low:null,high:null,pitch:0,start:-1,end:0};
+  const result:MotionDescription={clip,timing,low:null,mid:null,high:null,pitch:0,start:-1,end:0};
   if(window.notes&&window.notes.length!==1)return result;
   let peak=0;
   for(let i=0;i<left.length;i++) {
@@ -162,6 +261,12 @@ export function describeMotion(source:PhaseClip,window:PhaseWindow):MotionDescri
     while(Math.max(Math.abs(left[i]),Math.abs(right[i]))<peak*(percent/100))i++;
     crossings.push(i);
   }
+  timing.approach=contactTrace(clip,peak,first);
+  if(eventAware){
+    timing.strike=strikeMarker(clip,peak);
+    crossings[2]=timing.strike.frame;
+    timing.lead=leadIn(clip,peak,crossings[0],crossings[2]);
+  }
   result.start=crossings[0];
   let end=left.length;
   while(end>0&&Math.max(Math.abs(left[end-1]),Math.abs(right[end-1]))<peak*.01)end--;
@@ -176,16 +281,23 @@ export function describeMotion(source:PhaseClip,window:PhaseWindow):MotionDescri
   const front=left.subarray(0,limit);
   const attack={rate,left:front,right:left===right?front:right.subarray(0,limit)};
   result.low=band(attack,0,550);
-  const mid=band(attack,2000,5000);
+  result.mid=band(attack,2000,5000);
   result.high=band(attack,5000,20000);
-  timing.gates=crossings.map((i,k)=>{
-    const full=curve(clip,i,rate,0);
-    // Reject bands below −50 dB relative to the local full-band energy.
-    const floor=full?sumPower(clip,i,Math.round(.04*rate))*1e-5:Infinity;
-    const m=curve(mid,i,rate,floor),h=curve(result.high,i,rate,floor);
-    return {percent:[1,5,10][k],onsetMs:i*1000/rate,full,
-      low:curve(result.low,i,rate,floor),mid:m,high:h,leadMs:m&&h?m.t50-h.t50:null};
-  });
+  timing.gates=crossings.map((i,k)=>gateAt(clip,result,i,[1,5,10][k]));
+  if(eventAware){
+    // Use the same event for short-band level and timing observations.
+    // Normalize once across the clip, never independently for each band.
+    const reference=sumPower(clip,0,left.length)/left.length;
+    timing.contact=crossings.map(i=>{
+      function level(x:Stereo|null,start:number,stop:number) {
+        const first=i+Math.round(rate*start/1000),end=i+Math.round(rate*stop/1000);
+        if(!x||end>x.left.length)return null;
+        return -20+10*Math.log10(Math.max(1e-8,sumPower(x,first,end-first)/((end-first)*reference)));
+      }
+      return {impact:level(clip,0,10),air:level(result.high,0,10),developing:level(clip,10,25),
+        presence:level(result.mid,10,25),treble:level(result.high,10,25)};
+    });
+  }
   return result;
 }
 
@@ -216,6 +328,7 @@ export function attackWindow(ref:MotionDescription,take:MotionDescription,lagFra
     ? correlation(band(ref.clip,550,rate/2),band(take.clip,550,rate/2),i,j,n,floorA,floorB) : null;
   return {frames,full,above550,
     low:correlation(ref.low,take.low,i,j,n,floorA,floorB),
+    mid:correlation(ref.mid,take.mid,i,j,n,floorA,floorB),
     high:correlation(ref.high,take.high,i,j,n,floorA,floorB)};
 }
 
@@ -272,8 +385,43 @@ function mean(values:Reading[]):Reading {
   for(const x of values)if(x!==null){count++;total+=x;}
   return count?Math.min(1,total/count):null;
 }
+// Percentages in disjoint 5 ms intervals from one onset measurement.
+export function attackSlices(c:EnergyCurve):number[] {
+  let prev=0;
+  return [c.first5,c.first10,c.first15,c.firstHalf,c.first25,c.first30,c.first35,c.first40]
+    .map(edge=>{const share=edge-prev;prev=edge;return share;});
+}
+// Total variation over the entire 40 ms. Keep relative band balance
+// separate from timing so the full-band vote cannot dilute the level test.
+function attackProfile(a:Timing,b:Timing) {
+  let total=0,slices=0,weight=0,bandWeight=0,early=0,earlyWeight=0;
+  for(const [i,x] of a.gates.entries()) {
+    const y=b.gates[i];
+    if(!x.full||!y?.full)continue;
+    const w=(x.percent===10?2:1)*gateWeight(a,x.percent);
+    for(const band of ['low','mid','high','full'] as const){
+      const u=x[band],v=y[band];
+      if(!u)continue;
+      weight+=w;
+      if(band!=='full')bandWeight+=w;
+      if(a.strike&&x.percent===10){
+        // A wide 40 ms vote can hide a missing first accent if the next
+        // one is too strong. Inspect these two intervals separately.
+        const k=band==='mid'||band==='full'?2:1;
+        earlyWeight+=k;
+        early+=k*(v?Math.min(1,(Math.abs(u.first10-v.first10)+
+          Math.abs((u.first15-u.first10)-(v.first15-v.first10)))/40):1);
+      }
+      if(!v){slices+=w;total+=w;continue;}
+      const observed=attackSlices(v);
+      slices+=w*attackSlices(u).reduce((sum,z,k)=>sum+Math.abs(z-observed[k]),0)/200;
+      if(band!=='full')total+=w*Math.min(1,Math.abs((u.level40Db-x.full.level40Db)-(v.level40Db-y.full.level40Db))/12);
+    }
+  }
+  return weight?{slices:slices/weight,totals:bandWeight?total/bandWeight:0,...(earlyWeight?{early:early/earlyWeight}:{})}:undefined;
+}
 function energyError(a:Timing,b:Timing,stableOrder:boolean) {
-  const errors:Reading[]=[];
+  let sum=0,weight=0;
   for(const [i,x] of a.gates.entries()) {
     const y=b.gates[i];
     if(!y)continue;
@@ -289,9 +437,13 @@ function energyError(a:Timing,b:Timing,stableOrder:boolean) {
     }
     const lead=!stableOrder||x.leadMs===null||y.leadMs===null?null:Math.min(1,Math.abs(x.leadMs-y.leadMs)/20);
     const gap=mean(gaps);
-    errors.push(gap===null||lead===null?gap:.65*gap+.35*lead);
+    if(gap!==null){
+      const w=gateWeight(a,x.percent);
+      sum+=w*(lead===null?gap:.65*gap+.35*lead);
+      weight+=w;
+    }
   }
-  return mean(errors);
+  return weight?Math.min(1,sum/weight):null;
 }
 const angular=(degrees:number)=>Math.abs(degrees-360*Math.round(degrees/360))/180;
 
@@ -310,9 +462,33 @@ export function compareMotion(ref:MotionDescription,take:MotionDescription,lagFr
   const result:MotionReport={rate,lagFrames,polarity,a,b,legacy:null,audible:null,low:null,high:null,
     windows:{legacy:null,audible:null},stableOrder,
     onsets:[],partials:[],errors:{energyTiming:energyError(a,b,stableOrder),contactWave:null,lowPhase:null,phaseEvolution:null}};
+  const profile=attackProfile(a,b);
+  if(profile && result.errors.energyTiming!==null) {
+    result.attackProfile=profile;
+    result.errors.energyTiming=.65*result.errors.energyTiming+.25*profile.slices+.10*profile.totals;
+  }
   if(rate!==take.clip.rate||ref.start<0||take.start<0)return result;
   const n=Math.round(rate*.01);
   const dot=(i:number,j:number)=>correlation(ref.clip,take.clip,i,j,n);
+  if(a.strike&&b.strike){
+    const target=a.strike.frame,trial=b.strike.frame,other=b.strike.sweep;
+    result.sameEvent=attackWindow(ref,take,trial-target,trial)??undefined;
+    result.sweep=a.strike.sweep.map(({percent,frame,rawFrame},k)=>{
+      const y=other[k];
+      return {percent,aFrame:frame,bFrame:y.frame,rawAFrame:rawFrame,rawBFrame:y.rawFrame,
+        correlation:dot(frame,y.frame),rawCorrelation:dot(rawFrame,y.rawFrame)};
+    });
+    const x=a.lead,y=b.lead;
+    if(x&&y){
+      const duration=Math.min(1,Math.abs(x.durationMs-y.durationMs)/10);
+      result.leadError=duration;
+      if(x.levelDb!==null&&y.levelDb!==null&&x.occupancy!==null&&y.occupancy!==null){
+        const level=Math.min(1,Math.abs(x.levelDb-y.levelDb)/24);
+        const shape=x.shape.reduce((s,z,i)=>s+Math.abs(z-y.shape[i]),0)/2;
+        result.leadError=(duration+level+shape+Math.abs(x.occupancy-y.occupancy))/4;
+      }
+    }
+  }
   const aFrame=Math.max(0,-lagFrames),bFrame=Math.max(0,lagFrames);
   if(aFrame+n<=ref.clip.left.length && bFrame+n<=take.clip.left.length) {
     result.windows.legacy={aFrame,bFrame,count:n};
@@ -325,9 +501,19 @@ export function compareMotion(ref:MotionDescription,take:MotionDescription,lagFr
     result.low=audible.low;
     result.high=audible.high;
   }
-  result.onsets=a.gates.map(({percent,onsetMs},k)=>({
-    percent,correlation:dot(Math.round(onsetMs*rate/1000),Math.round(b.gates[k].onsetMs*rate/1000))
-  }));
+  result.onsets=a.gates.map(({percent,onsetMs},k)=>{
+    const i=Math.round(onsetMs*rate/1000), j=Math.round(b.gates[k].onsetMs*rate/1000);
+    const jitter=[-2,-1,0,1,2].map(offset=>dot(i,j+offset));
+    return {percent,correlation:jitter[2],jitter};
+  });
+  const strike=result.onsets.find(x=>x.percent===10);
+  if(strike && strike.correlation!==null){
+    const value=strike.correlation;
+    const shifts=strike.jitter.flatMap((x,k)=>k===2||x===null?[]:[Math.abs(x-value)]);
+    // Mean absolute sensitivity, bounded to prevent an unstable onset
+    // granting a free pass. The matcher combines two independent markers.
+    if(shifts.length>=2)result.strikeTolerance=shifts.reduce((a,b)=>a+b,0)/shifts.length;
+  }
   result.partials=phases(ref,take,lagFrames,polarity);
   const drift:number[]=[];
   const last=new Map<number,number>();
@@ -340,10 +526,17 @@ export function compareMotion(ref:MotionDescription,take:MotionDescription,lagFr
   result.errors.phaseEvolution=mean(drift);
   // The legacy excerpt remains visible, but its leading zeros do not get
   // a vote. Include the 1% to 10% interval rather than absolute file delay.
-  const contacts=mean(result.onsets.map(x=>distance(x.correlation)));
+  let sum=0,weight=0;
+  for(const onset of result.onsets){
+    const d=distance(onset.correlation);
+    if(d===null)continue;
+    const w=gateWeight(a,onset.percent);
+    sum+=w*d;weight+=w;
+  }
+  const contacts=weight?sum/weight:null;
   if(contacts!==null) {
     const pre=Math.abs((a.mainMs!-a.quietMs!)-(b.mainMs!-b.quietMs!));
-    result.errors.contactWave=mean([contacts,distance(result.audible),distance(result.high),Math.min(1,pre/10)]);
+    result.errors.contactWave=mean([contacts,distance(result.audible),distance(result.high),result.leadError??Math.min(1,pre/10)]);
   }
   return result;
 }

@@ -192,3 +192,30 @@ test('release pulse and later timing are optional, local to the attack, and caus
     }
   }
 });
+
+test('late mode preserves the early focus, ignores silent and out-of-band carriers and retires',()=>{
+  for(const fs of [44100,48000,96000]){
+    const first={ringRatio:27,ringFocus:4};
+    const both={...first,lateRingRatio:40.25,lateRingGain:15};
+    assert.deepEqual(readContour(both),both);
+    assert.throws(()=>readContour({...both,lateRingGain:15.01}));
+    assert.throws(()=>readContour({...both,lateRingRatio:0}));
+    assert.equal(RingVoice.create(fs,110,{...both,ringFocus:0}),undefined);
+    const voice=s=>RingVoice.create(fs,110,s);
+    const a=voice(first),b=voice(both),dry=voice({...both,lateRingGain:0}),silent=voice(both);
+    const high=RingVoice.create(fs,700,both),highControl=RingVoice.create(fs,700,first);
+    let loss=0;
+    for(let i=0;i<fs*.39;i++){
+      const x=.2*tone(2970,i/fs)+.02*tone(4427.5,i/fs);
+      const old=a.process(x,i),next=b.process(x,i);
+      assert.equal(silent.process(0,i),0);
+      assert.equal(old,dry.process(x,i));
+      if(fs<50000)assert.equal(high.process(x,i),highControl.process(x,i));
+      assert.ok(Number.isFinite(next)&&Math.abs(next)<1);
+      if(i<fs*.11)assert.equal(old,next);
+      if(i>fs*.35)assert.ok(Math.abs(old-next)<1e-10);
+      loss+=(old-next)**2;
+    }
+    assert.ok(loss>1);
+  }
+});

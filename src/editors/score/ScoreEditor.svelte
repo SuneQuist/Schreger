@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fingeringPatch } from '../../core/modelling';
   import { untrack } from 'svelte';
-  import { PPQ, clamp, makeNote, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../../core/project';
+  import { PPQ, clamp, editorNote, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../../core/project';
   import { noteName, retainedBassFingering, rowsFor } from '../../core/instruments';
   import { buildScore, DURATIONS } from '../../core/notation/measure';
   import {
@@ -53,7 +53,7 @@
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
     onNoteProperties: (changes: Note[]) => void;
-    onPreview: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number) => void;
+    onPreview: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number, actions?: Note['actions'], note?: Note) => void;
     onContext: (context?: TimelineContext) => void;
   } = $props();
 
@@ -134,7 +134,7 @@
     const note = track.notes.find(existing => existing.id === id);
 
     if (note)
-      onPreview(note.key, note.velocity, note.articulation, note.fingering?.string);
+      onPreview(note.key, note.velocity, note.articulation, note.fingering?.string, note.actions, note);
   }
 
   function noteContext(id?: string, tick?: number, context?: TimelineContext) {
@@ -161,7 +161,8 @@
       return;
 
     const duration = Math.min(length, totalTicks - start);
-    const note = makeNote(key, start, duration);
+    const note = editorNote(key, start, duration);
+    if (duration < length) note.entryDuration = 'authored';
 
     if (!track.instrument.isDrum)
       note.notation = { spelling };
@@ -170,7 +171,7 @@
     onSelection([note.id]);
 
     onChange([...track.notes, note]);
-    onPreview(note.key, note.velocity, note.articulation, note.fingering?.string);
+    onPreview(note.key, note.velocity, note.articulation, note.fingering?.string, note.actions, note);
   }
 
   function changePitch(note: Note, spelling: string) {
@@ -187,7 +188,7 @@
       notation: { ...note.notation, spelling }
     });
 
-    onPreview(key, note.velocity, note.articulation, fingering?.string);
+    onPreview(key, note.velocity, note.articulation, fingering?.string, note.actions, {...note,key,fingering});
   }
 
   function moveNote(id: string, steps: number) {

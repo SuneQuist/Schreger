@@ -59,7 +59,7 @@ const assert = require('node:assert/strict');
     const initial = await snapshot();
     const sample = await inspect();
     assert.ok(sample.some(name => name.includes('SoundFont')), sample.join(', '));
-    await select('Audition source').selectOption({ label: 'Model only' });
+    await select('Audition source').selectOption({ value: 'model' });
     const model = await inspect();
     const physical = model.find(name => name.includes('Physical model'));
     assert.ok(physical && !model.some(name => name.includes('SoundFont')), model.join(', '));

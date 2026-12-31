@@ -1,3 +1,4 @@
+import { performanceSnapshot } from '../core/interpretation';
 import { spectrumFrames } from './spectrum';
 import { defaultVibration } from '../core/physical';
 import { ARTICULATIONS, DEFAULT_ARTICULATION } from '../core/articulation';
@@ -8,11 +9,13 @@ import { hasStudioFX, type MixEffects } from '../core/mix';
 import { sliceAutomation,hasAutomation } from '../core/automation';
 import { notesForWindow } from '../core/arrangement-render';
 import type { TestSource } from './velocity-test';
+import { isolate, type Stem } from './stem';
+export type AuditionPath=TestSource|Stem;
 import { defaultSustained, isSustained, withSustained } from '../core/sustained';
 import { isStruck, familyOf, newStringModel, activeImpact, withImpact } from '../core/modelling';
 import { defaultStruck, impactControls } from '../core/struck';
 import { TempoMap } from '../core/tempo';
-import { clamp, PPQ, type Project, type Track } from '../core/project';
+import { clamp, patchId, PPQ, type Project, type Track } from '../core/project';
 import { isFretted } from '../core/families';
 
 // Reference audio stays in memory. All processing is confined to the selected window.
@@ -26,7 +29,11 @@ export interface ReferenceRecording {
   length: number;
 }
 
-export type Clip = {left:Float32Array;right:Float32Array;rate:number};
+export type Clip = {
+  left:Float32Array;right:Float32Array;rate:number;
+  /** Highest supported frequency (Hz) when analysis uses an upsampled recording. */
+  bandLimit?:number;
+};
 export function cut(buffer:AudioBuffer, start:number, seconds:number):Clip {
   const rate=buffer.sampleRate;
   const first=clamp(Math.round(start*rate),0,buffer.length);
@@ -80,12 +87,12 @@ function period(samples:Float32Array,rate:number) {
   return {f:0,clarity:0};
 }
 
-function bands(power:Float64Array,step:number,hz:number) {
+function bands(power:Float64Array,step:number,hz:number,limit:number) {
   const spectrum=new Float64Array(columns), harmonics=new Float64Array(partials);
   let total=0, centroid=0,high=0,stray=0,upper=0,between=0;
   for(let i=1;i<power.length;i++){
     const f=i*step;
-    const span=(lo:number)=>Math.max(0,Math.min(i+.5,20000/step)-Math.max(i-.5,lo/step));
+    const span=(lo:number)=>Math.max(0,Math.min(i+.5,limit/step)-Math.max(i-.5,lo/step));
     const p=power[i]*span(20);
     if(!p) continue;
     const bin=clamp(Math.floor(columns*Math.log10(f/20)/3),0,columns-1);
@@ -105,7 +112,7 @@ function bands(power:Float64Array,step:number,hz:number) {
   const normalized=(v:Float64Array)=>Array.from(v,p=>Math.max(-60,10*Math.log10(Math.max(1e-6,p/(total||1)))));
   // Keep the original resolution. Log columns merge several high partials.
   return {present:total>0,spectrum:normalized(spectrum), harmonics:normalized(harmonics),centroid:centroid/(total||1),
-    step,limit:Math.min(20000,step*power.length),bins:Float32Array.from(power,p=>p/(total||1)),
+    step,limit,bins:Float32Array.from(power,p=>p/(total||1)),
     upperBetween:upper>total*1e-6?between/upper:null,
     high:10*Math.log10(Math.max(1e-8,high/(total||1))),offGrid:stray/(total||1)};
 }
@@ -161,7 +168,8 @@ export function analyse(clip:Clip){
   let weight=valid.reduce((sum,p)=>sum+p.energy,0)/2;
   const hz=valid.find(p=>(weight-=p.energy)<=0)?.f||0;
   const periodic=valid.reduce((sum,p)=>sum+(Math.abs(p.f/hz-1)<.037?p.clarity*p.energy:0),0)/(sum||1);
-  const frames=phases.map((_,i)=>bands(i===0?power:parts[i]??new Float64Array(power.length),step,hz));
+  const limit=Math.min(20000,clip.bandLimit??Infinity,step*power.length);
+  const frames=phases.map((_,i)=>bands(i===0?power:parts[i]??new Float64Array(power.length),step,hz,limit));
   // Two unrelated notes often imply a shared period with no actual fundamental.
   const evidence=clamp((frames[0].harmonics[0]+34)/18,0,1);
   const confidence=clamp(periodic*evidence*(1-.8*frames[0].offGrid)*Math.min(1,hz*length/rate/4),0,1);
@@ -205,15 +213,16 @@ export function matchTarget(rows:Reading[]){
   return Math.min(.09,...rows.map(r=>.88*r.rms/r.peak));
 }
 
-export type Excerpt = {projectTiming?:boolean;path?:TestSource; master?:boolean;mode:'pitch'|'notes'|'passage'; key:number;velocity:number;selection:readonly string[]; start:number;seconds:number; room:boolean};
+export type Excerpt = {projectTiming?:boolean;path?:AuditionPath; master?:boolean;mode:'pitch'|'notes'|'passage'; key:number;velocity:number;selection:readonly string[]; start:number;seconds:number; room:boolean};
 
 // Keep written gestures, controllers, expression and the track's fixed-seed
 // variation. The test-source projection only changes which voices may sound.
-export function auditionSource(track:Track,path:TestSource='current'):Track {
+export function auditionSource(track:Track,path:AuditionPath='current'):Track {
   if(path==='current')return track;
+  if(path==='modelStem'||path==='sampleStem')return isolate(track,path);
   const family=familyOf(track);
-  if(!isFretted(family)&&!isStruck(family)&&!isSustained(family))throw Error('Choose an instrument model first.');
   if(path==='sample')return {...track,articulation:undefined,modelling:{override:family}};
+  if(!isFretted(family)&&!isStruck(family)&&!isSustained(family))throw Error('Choose an instrument model first.');
   if(isFretted(family)){
     const a=track.articulation??DEFAULT_ARTICULATION;
     const p=a.physical??newStringModel(family);
@@ -244,9 +253,18 @@ function processingNames(fx?:MixEffects) {
 
 // Read the actual scheduled first strike, including assignments inferred by
 // the planner and gestures that replace a sample even in a blended part.
-export function auditionInfo(session:Project){
-  const events=buildPlan(session).events;
-  const event=events.find(e=>e.on && !e.companion && attackVelocity(e)>0);
+export function auditionInfo(session:Project,target?:{trackId:string;noteId:string;at:number}){
+  // Editable plans expose identity cells. They distinguish simultaneous
+  // notes with the same pitch, and velocity splits, across instruments.
+  const plan=buildPlan(session,!!target);
+  const cell=target && plan.attacks?.get(target.trackId)?.get(target.noteId);
+  let event:typeof plan.events[number]|undefined;
+  for(const e of plan.events) {
+    if(!e.on || e.companion || !attackVelocity(e))continue;
+    if(target && (!cell || e.attack!==cell))continue;
+    if(!event || target && Math.abs(e.time-target.at)<Math.abs(event.time-target.at))event=e;
+    if(!target)break;
+  }
   if(!event)throw Error('No audible notes in this source window.');
   const s=event.stroke;
   const model=activeStroke(s);
@@ -254,13 +272,17 @@ export function auditionInfo(session:Project){
   const string=model&&!s.struck&&!s.sustained?s:undefined;
   const physical=string?.settings.physical;
   const gesture=s?.expression?.attack || ARTICULATIONS.find(a=>a.id===(s?.strike??s?.kind))?.label;
-  const stages=processingNames(session.tracks[0].mixEffects);
+  const track=plan.lanes[event.lane].track;
+  const {lane,key,time}=event;
+  const off=plan.events.find(e=>!e.on&&!e.control&&e.lane===lane&&e.key===key&&e.time>time);
+  const stages=processingNames(track.mixEffects);
   if(event.touch?.fingerprint) stages.unshift('fingerprint');
   if(event.touch?.contour) stages.unshift('harmonic shaping');
   if(event.touch?.excitation) stages.unshift('excitation');
-  if(usesSpace(session.space) && !directKit(session.tracks[0])) stages.push('Recording Space');
+  if(usesSpace(session.space) && !directKit(track)) stages.push('Recording Space');
   stages.push(...processingNames(session.mixEffects).map(name=>'master '+name),'output safety');
-  return {key:event.key,writtenVelocity:event.velocity,velocity:attackVelocity(event),performanceSeed:event.touch?.seed??s?.seed,blend,
+  return {key:event.key,scheduledSeconds:event.time,durationMs:off?1000*(off.time-event.time):undefined,
+    preset:track.instrument.name,presetId:patchId(track.instrument),writtenVelocity:event.velocity,velocity:attackVelocity(event),performanceSeed:event.touch?.seed??s?.seed,blend,
     technique:!model?'SoundFont':[gesture??'Normal',s.mute,s.transition].filter(Boolean).join(' · '),
     open:string?.open,fret:string?.fret,sampledPartner:!!s?.companionSample,
     vibration:physical?.enabled?(physical.vibration?.enabled?'Evolving harmonics':'Classic harmonics'):undefined,
@@ -272,6 +294,10 @@ export function auditionInfo(session:Project){
 export function auditionProject(score:Project,track:Track,q:Excerpt):Project {
   const tempo=new TempoMap(score);
   const solo=q.mode==='pitch';
+  // A selected octave must keep its partner's context when the excerpt is
+  // cropped. A synthetic test key or sample-only probe has no such context.
+  if (track.autoPerformance?.enabled)
+    track = solo || q.path==='sample' ? {...track,autoPerformance:undefined} : performanceSnapshot(track,score);
   const ids=new Set(q.selection);
   const notes=q.mode==='notes'?track.notes.filter(n=>ids.has(n.id)):track.notes;
   const first=solo ? 0 : q.mode==='notes' ? notes.reduce((a,n)=>Math.min(a,n.start),Infinity) : Math.round(tempo.tickAt(q.start));

@@ -40,11 +40,18 @@ test('modes expose the active signal path, preserve user automation and bound lo
   const deep=ids('deep','notes');
   const motion=/^contour\.(phase|settle|tail)\d+$/;
   assert.equal(deep.filter(k=>motion.test(k)).length,24);
-  const layers=['contour.sampleAttack','contour.sampleSustain','contour.modelAttack','contour.modelSustain'];
+  const layers=['contour.sampleAttack','contour.sampleSustain','contour.sampleRise','contour.samplePress','contour.sampleShoulder','contour.sampleOpen','contour.sampleLeak','contour.sampleGrip','contour.sampleKnee','contour.sampleSettle','contour.sampleSettleWidth','contour.modelAttack','contour.modelSustain'];
   assert.deepEqual(deep.filter(k=>layers.includes(k)),layers);
   const detail=['h2Body','h2Late','h2Time','impactTrim','impactAir','attackPresence','ridgeRatio','ridgeGain','peakRatio','peakGain'].map(key=>'contour.'+key);
   assert.deepEqual(deep.filter(k=>detail.includes(k)),detail);
-  const attack=['midPulse','airPulse','lowPulseTime','modeRatio','mainTune','mainLevel','mainDecay','lateRatio','lateTune','mainLate','contactShape','ringRatio','ringFocus','ringSpread','lowStart','lowBody','midFront','airFront'].map(k=>'contour.'+k);
+  const attack=[...Array.from({length:7},(_,i)=>'touchReturn'+i),...Array.from({length:9},(_,i)=>'freeReturn'+i),
+    'strikeLift','strikeTime','strikeWidth','recovery','recoveryTime','midSecond','airSecond','midReturn','airReturn',
+    'trebleQuick','bridgeMotion','bridgeRatio','gapDepth','gapWidth','gapRatio','tip','woodTip','woodTurn','wireTip','wireTurn','pickTip','pickTurn',
+    ...[1,2,3,4,5,6].flatMap(h=>['Start','Body','End'].flatMap(q=>['arc'+q+h,'turn'+q+h])),
+    'lowPunch','lowAngle',
+    ...['mid','air'].flatMap(b=>['Onset','Rise','Hold','Fall','Comp','Angle'].map(q=>b+q)),
+    ...['presence','brilliance','sheen','airBand'].flatMap(b=>['Early','Body','Late'].map(q=>b+q)),
+    'midPulse','airPulse','lowPulseTime','modeRatio','mainTune','mainLevel','mainDecay','lateRatio','lateTune','mainLate','contactShape','ringRatio','ringFocus','ringSpread','lateRingRatio','lateRingGain','lowStart','lowBody','midFront','airFront'].map(k=>'contour.'+k);
   assert.deepEqual(deep.filter(k=>attack.includes(k)).sort(),attack.sort());
   assert.deepEqual(deep.filter(k=>!attack.includes(k)&&!detail.includes(k)&&!/^(excitation|fingerprint)\./.test(k)&&!motion.test(k)&&!layers.includes(k)),detailed);
   assert.ok(deep.includes('excitation.blend') && deep.includes('fingerprint.blend'));
@@ -126,7 +133,7 @@ test('Deep only offers trims for active sample and model layers',()=>{
   t.articulation.blend=100;
   assert.deepEqual(layerIds(),model);
   t.articulation.blend=0;
-  assert.deepEqual(layerIds(),['contour.sampleAttack','contour.sampleSustain']);
+  assert.deepEqual(layerIds(),['contour.sampleAttack','contour.sampleSustain','contour.sampleRise','contour.samplePress','contour.sampleShoulder','contour.sampleOpen','contour.sampleLeak','contour.sampleGrip','contour.sampleKnee','contour.sampleSettle','contour.sampleSettleWidth']);
 });
 test('a cropped note can preserve its arrangement performance seed without moving its onset',()=>{
   const { buildPlan }=load('audio/plan');

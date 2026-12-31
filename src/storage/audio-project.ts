@@ -68,6 +68,56 @@ async function sourceKey(bytes: ArrayBuffer) {
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,'0')).join('');
 }
 
+// WAV and MP3 references are transient, unlike archived project lanes.
+// Decode at the native clock whenever the header identifies it, so Play A
+// keeps the original and a trim incurs at most one analysis conversion.
+function recordingRate(bytes:ArrayBuffer):number|undefined {
+  const view=new DataView(bytes),n=bytes.byteLength;
+  if(n>=12 && view.getUint32(0)===0x52494646 && view.getUint32(8)===0x57415645){
+    for(let i=12;i+8<=n;){
+      const size=view.getUint32(i+4,true);
+      if(i+8+size>n)break;
+      if(view.getUint32(i)===0x666d7420 && size>=16)return view.getUint32(i+12,true);
+      i+=8+size+(size&1);
+    }
+    return;
+  }
+  // Skip ID3v2 (synchsafe size), then read a Layer III frame header.
+  let start=0;
+  if(n>=10 && view.getUint32(0)>>>8===0x494433){
+    for(let i=6;i<10;i++)start=start*128+(view.getUint8(i)&127);
+    start+=10;
+  }
+  for(let i=start;i+4<=Math.min(n,start+4096);i++){
+    const header=view.getUint32(i);
+    if(header>>>21!==0x7ff || ((header>>>17)&3)!==1 || ((header>>>12)&15)===15)continue;
+    const version=(header>>>19)&3,index=(header>>>10)&3;
+    if(version!==1 && index<3)return [44100,48000,32000][index]/(version===3?1:version===2?2:4);
+  }
+}
+
+let referenceDecoder: OfflineAudioContext | undefined;
+export async function importReferenceFile(file:File,analysisRate:number):Promise<AudioBuffer> {
+  if(!/\.(wav|mp3)$/i.test(file.name))throw Error('Choose WAV or MP3 files.');
+  if(!file.size || file.size>MAX_FILE)throw Error('Choose a WAV or MP3 up to 128 MiB.');
+  try {
+    const bytes=await file.arrayBuffer();
+    const native=recordingRate(bytes);
+    const rate=native && native>=8000 && native<=192000 ? native : analysisRate;
+    if(referenceDecoder?.sampleRate!==rate){
+      try { referenceDecoder=new OfflineAudioContext(2,1,rate); }
+      catch { referenceDecoder=new OfflineAudioContext(2,1,analysisRate); }
+    }
+    const buffer=await referenceDecoder.decodeAudioData(bytes);
+    if(buffer.duration<.01 || buffer.duration>MAX_AUDIO_SECONDS || buffer.numberOfChannels>2)
+      throw Error('Use mono or stereo audio from 10 milliseconds to 30 minutes.');
+    if(buffer.length*buffer.numberOfChannels*4>MAX_DECODED)throw Error('Choose a shorter recording.');
+    return buffer;
+  } catch(cause) {
+    throw Error(file.name+' · '+(cause instanceof Error?cause.message:'Cannot decode audio.'));
+  }
+}
+
 let decoder: OfflineAudioContext | undefined;
 async function decode(blob: Blob): Promise<AudioMedia & { id:string }> {
   if (!blob.size || blob.size > MAX_FILE) throw Error('Choose a WAV or MP3 up to 128 MiB.');

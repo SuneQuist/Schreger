@@ -1,5 +1,6 @@
 import { resolveExcitation, type Excitation, type Fingerprint } from '../core/fingerprint';
 import type { Note, Track } from '../core/project';
+import { gestureContour, type GestureTone } from '../core/gesture-tone';
 import { resolvedContour, type Contour } from '../core/contour';
 import { straight } from '../core/mix';
 import type { Feel } from '../core/mix';
@@ -53,8 +54,15 @@ export function withContour(touch:Touch|undefined, settings?:Contour, delta?:Con
   return {...(touch??{...straight,seed:0}),contour:resolvedContour(settings,delta)};
 }
 
-export function voiceTouch(touch:Touch|undefined,track:Track,note?:Note):Touch {
-  const shaped=withContour(touch,track.contour,note?.contour);
+export function voiceTouch(touch:Touch|undefined,track:Track,note?:Note,gesture?:GestureTone,auto?:Contour):Touch {
+  const shaped=withContour(touch,gestureContour(auto?{...auto,...track.contour}:track.contour,gesture?.contour),note?.contour);
+  // Auto-only coefficients are validated as preset evidence, never read
+  // from the editable contour or exposed as project knobs.
+  if(auto?.autoMotion){
+    const c=shaped.contour??={};
+    for(const k of Object.keys(auto))if(k.startsWith("auto"))c[k]=auto[k];
+  }else if(auto?.autoBody||auto?.autoTail)shaped.contour={...shaped.contour,autoBody:auto.autoBody,autoTail:auto.autoTail};
+  if(gesture?.tone)shaped.noteTone=(shaped.noteTone??0)+gesture.tone;
   const excitation=resolveExcitation(track.excitation,note?.excitation);
   if (excitation) shaped.excitation=excitation;
   const fp=note?.fingerprint??track.fingerprint;

@@ -124,9 +124,10 @@ function main() {
       for(const [band_hz,key] of [['0-550','low'],['2000-5000','mid'],['5000-20000','high'],['full','full']]) {
         const c=gate[key];
         curves.push({clip,onset_pct:m.onsetPercent,band_hz,t10_ms:c?.t10,t25_ms:c?.t25,t50_ms:c?.t50,
-          t75_ms:c?.t75,first5_pct:c?.first5,first10_pct:c?.first10,first20_pct:c?.firstHalf,first40_pct:c?.first40,level40_dBFS:c?.level40Db,second20_pct:c?100-c.firstHalf:null});
+          t75_ms:c?.t75,first5_pct:c?.first5,first10_pct:c?.first10,first20_pct:c?.firstHalf,ms5_10_pct:c?c.first10-c.first5:null,ms10_20_pct:c?c.firstHalf-c.first10:null,first40_pct:c?.first40,level40_dBFS:c?.level40Db,second20_pct:c?100-c.firstHalf:null});
       }
       return {clip,onset_pct:m.onsetPercent,onset_ms:m.onsetMs,independent_10ms_r:own.onsets[i].correlation,
+        minus2_r:own.onsets[i].jitter[0],minus1_r:own.onsets[i].jitter[1],plus1_r:own.onsets[i].jitter[3],plus2_r:own.onsets[i].jitter[4],
         full_first20_pct:gate.full?.firstHalf,mid_first20_pct:gate.mid?.firstHalf,mid_t50_ms:gate.mid?.t50,
         high_t50_ms:gate.high?.t50,mid_minus_high_ms:gate.leadMs,
         impact_delta_dB:m.impact,developing_delta_dB:m.developing,late_mid_delta_dB:delta(25,40,2000,5000),

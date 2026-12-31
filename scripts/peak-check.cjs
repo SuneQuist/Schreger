@@ -54,6 +54,7 @@ for(const [clip,profile] of files){
     rows.push({clip,band:r.band,start_ms:startMs,end_ms:endMs,
       reference_hz:a.peakHz,take_hz:b?.peakHz,reference_next_hz:a.peaks[1]?.hz,take_next_hz:b?.peaks[1]?.hz,
       reference_prominence_db:value(a,'prominenceDb'),take_prominence_db:value(b,'prominenceDb'),
+      reference_width_hz:value(a,'bandwidthHz'),take_width_hz:value(b,'bandwidthHz'),
       reference_confidence:value(a,'confidence'),take_confidence:value(b,'confidence'),
       reference_level_db:a.levelDb,take_level_db:b?.levelDb,window_error:error,
       band_peak_error:r.peakError,band_ring_error:r.error});

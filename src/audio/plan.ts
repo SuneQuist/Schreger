@@ -1,10 +1,12 @@
+import { enhancementFor } from '../core/enhancement';
+import { performanceSnapshot } from '../core/interpretation';
 import { DEFAULT_ARTICULATION, type ArticulationSettings } from '../core/articulation';
 import { appendCompanions, type SamplePartner } from './companion';
 import { activeImpact, activeSustained, familyOf } from '../core/modelling';
 import { isFretted } from '../core/families';
 import type { StruckSettings } from '../core/struck';
 import type { Sustained } from '../core/sustained';
-import { activeStroke, sustainedStroke, impactStroke, strokeFor, type Stroke } from './articulation';
+import { activeStroke, strokeTone, sustainedStroke, impactStroke, strokeFor, type Stroke } from './articulation';
 import { stringLayout } from './string-layout';
 import type { Note } from '../core/project';
 import { random01, voiceTouch, blendAttenuation, type Touch } from './feel';
@@ -49,9 +51,14 @@ export interface Lane {
 // monitor isolation. Only the transport owns these mutable velocity cells.
 interface Attack { value: number }
 
+import { isolatedPart, type Stem } from './stem';
+
 export interface Event {
+  stem?:Stem;
   attack?: Attack;
   touch?: Touch;
+  // Transport only. A plain attack shares a queue with a shaped repeat.
+  reserveShape?: true;
   stroke?: Stroke;
   companion?: SamplePartner;
   fade?: { threshold: number; width: number; alternate: boolean };
@@ -88,10 +95,19 @@ export interface PlaybackPlan {
   end: number;
 }
 
-export function buildPlan(project: Project, editable = false): PlaybackPlan {
+// Preview validation can follow a connected stroke back to the exact rendered
+// occurrence, even when two placements share a note ID. Keep that identity
+// out of serialized plans, transport events and the audio worklet.
+type AttackObserver = (event: Event, note: Note, from: Note | undefined, voice: number) => void;
+
+export function buildPlan(project: Project, editable = false, bundledDigest?:string,
+    observeAttack?: AttackObserver): PlaybackPlan {
   const attacks = editable ? new Map<string, Map<string, Attack>>() : undefined;
   const lanes: Lane[] = [];
   const events: Event[] = [];
+  const shapedKeys = new Set<number>();
+  let hasPlainAttack = false;
+  const partnerTouches = new Map<Stroke, Touch | undefined>();
   const tempo = new TempoMap(project);
   const voices=new Map<string,Sustained>();
   const impacts = new Map<string, StruckSettings>();
@@ -102,8 +118,11 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
   const perform=musicianPlan(project, tempo);
 
   const audioSolo = project.audioTracks?.some(track => track.solo && !track.muted);
-  for (const source of audibleTracks(project)) {
-    if (audioSolo && !source.solo) continue;
+  for (const written of audibleTracks(project)) {
+    if (audioSolo && !written.solo) continue;
+    // Interpret in source order. Later placements can reuse a written note ID.
+    // Once scheduled, a stroke belongs to this plan, never the live editor.
+    const source = performanceSnapshot(written, project);
     const runs = renderTrackSections(source);
     const family=familyOf(source);
     const profile=activeSustained(source);
@@ -205,10 +224,20 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
           const stroke = sustained?.enabled ? sustainedStroke(source,note,voice,sustained,project.seed,finish-start,links.get(note)) : struck ? impactStroke(source,note,voice,struck,project.seed,finish-start) : position && strokeFor(source, note, voice, position, settings, project.seed, finish - start, tempo);
           const offsets = note.noteColour?.profile === colourProfile ? note.noteColour.offsets : undefined;
           if (offsets && stroke && !colourProfile.endsWith(':sound')) stroke.noteOffsets = offsets;
-          let touch = toneKeys.has(note.key)
+          const baseTouch = toneKeys.has(note.key)
             ? { ...(performance ?? { ...straight, seed: 0 }), noteTone: offsets?.tone ?? 0 } : performance;
-          if (source.contour || source.excitation || source.fingerprint || contourKeys.has(note.key))
-            touch=voiceTouch(touch,source,note);
+          const touchFor = (sounding: Track) => {
+            const gesture = strokeTone(sounding,stroke,note);
+            const auto=sounding.enhancement && enhancementFor(sounding,note,gesture?.contour,
+              random01(project.seed,note.id,voice)*2-1,bundledDigest,stroke);
+            return auto || gesture || source.contour || source.excitation || source.fingerprint || contourKeys.has(note.key)
+              ? voiceTouch(baseTouch,source,note,gesture,auto) : baseTouch;
+          };
+          // A separately sampled course has its own preset too. Keep the
+          // note offsets even when the main string's gesture does not apply.
+          const partner = stroke?.settings.physical?.companion?.alternate;
+          if (stroke && partner && (source.gestureTones||source.enhancement))
+            partnerTouches.set(stroke, touchFor({ ...track, instrument: { ...track.instrument, ...partner } }));
           const offs: Event[] = [];
           if (position) {
             const voices = timings.get(note) ?? [];
@@ -219,6 +248,9 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
           // so switching presets never interrupts a different held pitch.
           for (let side = 0; side < (split ? 2 : 1); side++) {
             const useAlternate = split ? side === 1 : alternates.has(note);
+            // Each branch of a velocity crossfade can use a different preset.
+            const sounding = useAlternate ? alternate : track;
+            const touch = touchFor(sounding);
             let lane = available.find(candidate => candidate.alternate === useAlternate && (candidate.keyEnd.get(note.key) ?? -1) <= start + 1e-9);
 
             if (!lane) {
@@ -227,12 +259,14 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
 
               lane = { index: lanes.length, alternate: useAlternate, keyEnd: new Map() };
 
-              lanes.push({ track: useAlternate ? alternate : track, sourceTrackId: source.id, sectionIds: run.sectionIds,
+              lanes.push({ track: sounding, sourceTrackId: source.id, sectionIds: run.sectionIds,
                 soundOverride: run.soundOverride, voice, lane: available.length });
               available.push(lane);
             }
 
             lane.keyEnd.set(note.key, finish);
+            if (touch || stroke || fade) shapedKeys.add(lane.index * 128 + note.key);
+            else hasPlainAttack = true;
             if (events.length + 2 > MAX_AUTOMATION_EVENTS)
               throw Error('Playback event limit exceeded. Reduce repeated source placements or layering.');
             events.push({
@@ -253,6 +287,7 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
               on: false,
               ...(stroke && { stroke })
             });
+            observeAttack?.(events[events.length - 2], note, position?.from, voice);
             if (position) offs.push(events[events.length - 1]);
 
           }
@@ -280,7 +315,23 @@ export function buildPlan(project: Project, editable = false): PlaybackPlan {
     }
   }
 
-  if (articulations.size) appendCompanions(lanes, events);
+  // A shape is posted immediately but consumed only when the sampler starts
+  // the note. Reserve one slot per sounded repeat of a mixed lane and key,
+  // including the last plain note before a loop wraps to a shaped attack.
+  // Keep the protected note's touch absent. Companion lanes always send a
+  // shape and are appended separately below.
+  if (hasPlainAttack && shapedKeys.size) {
+    for (const event of events) {
+      if (event.on && !event.touch && !event.stroke && !event.fade &&
+          shapedKeys.has(event.lane * 128 + event.key)) event.reserveShape = true;
+    }
+  }
+  if (articulations.size) appendCompanions(lanes, events, partnerTouches);
+  // The actual blend is kept intact up to note dispatch, including seed,
+  // touch, gesture, partner and generator selection.
+  if(lanes.some(l=>isolatedPart(l.track))){
+    for(const event of events)if(event.on)event.stem=isolatedPart(lanes[event.lane].track);
+  }
   // Compile one automation timeline per instrument, then replicate it over
   // its leased overlap/repetition channels. No extra synth voices are needed.
   for (const [index, lane] of lanes.entries()) {

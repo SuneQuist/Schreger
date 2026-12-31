@@ -1,3 +1,6 @@
+import { readEnhancement, type Enhancement } from './enhancement';
+import { readGestureTones, type GestureTones } from './gesture-tone';
+import { readKeptGesture, type KeptGesture } from './kept-gesture';
 import { readExcitation, readFingerprint, type Fingerprint, type Excitation } from './fingerprint';
 import { readContour, type Contour } from './contour';
 import { readSpace, type RecordingSpace } from './space';
@@ -45,6 +48,12 @@ export interface Note {
   excitation?: Partial<Excitation>;
   fingerprint?: Fingerprint;
   protected?: boolean;
+  // Suppress interpretation without locking pitch or geometry.
+  autoHold?: boolean;
+  autoKept?: KeptGesture;
+  // Missing on legacy scores. Never derive new authorship from a MIDI value.
+  entryVelocity?: 'default' | 'authored';
+  entryDuration?: 'default' | 'authored';
   id: string;
   key: number;
   start: number;
@@ -111,6 +120,8 @@ export interface Variation {
 export const DEFAULT_DRUM_CLARITY = 65;
 
 export interface Track {
+  gestureTones?: GestureTones;
+  enhancement?: Enhancement;
   drumClarity?: number;
   /** Opt the whole kit into the saved Recording Space placement. */
   drumInRoom?: boolean;
@@ -119,6 +130,7 @@ export interface Track {
   fingerprint?: Fingerprint;
   musician?: Musician;
   modelling?: Modelling;
+  autoPerformance?: import('./auto-performance').AutoPerformance;
   articulation?: ArticulationSettings;
   variation?: Variation;
   feel?: Feel;
@@ -496,6 +508,33 @@ export function makeNote(key: number, start: number, duration: number, velocity 
   };
 }
 
+// The piano roll and score editor alone create notes with this provenance.
+// Returning an edited value to 100 does not erase the player's decision.
+export function editorNote(key: number, start: number, duration: number): Note {
+  return { ...makeNote(key, start, duration), entryVelocity: 'default', entryDuration: 'default' };
+}
+
+// Preserve manual intent even when a later edit restores the exact entry value.
+// A preview approval is tracked separately in autoKept and is reversible.
+export function rememberEntryEdits(previous: Track, next: Track, approval = false): Track {
+  if (previous.notes === next.notes) return next;
+  const old = new Map(previous.notes.map(n => [n.id, n]));
+  let changed = false;
+  const notes = next.notes.map(note => {
+    const before = old.get(note.id);
+    if (!before) return note;
+    const velocity = before.velocity !== note.velocity && note.entryVelocity !== 'authored';
+    const duration = !approval && before.duration !== note.duration && note.entryDuration !== 'authored';
+    if (!velocity && !duration) return note;
+    changed = true;
+    return { ...note, ...(velocity && {entryVelocity:'authored' as const}),
+      ...(duration && {entryDuration:'authored' as const}) };
+  });
+  return changed ? { ...next, notes } : next;
+}
+
+export const rememberVelocityEdits = rememberEntryEdits;
+
 export function updateTrack(project: Project, id: string, update: (track: Track) => Track): Project {
   return { ...project, tracks: project.tracks.map(track => track.id === id ? update(track) : track) };
 }
@@ -670,7 +709,12 @@ export function parseProject(text: string): Project {
       velocity: readNumber(noteData.velocity, 0, 127, true)
     };
 
+    if (noteData.entryVelocity === 'authored' || noteData.entryVelocity === 'default')
+      note.entryVelocity = note.velocity === DEFAULT_NOTE_VELOCITY ? noteData.entryVelocity : 'authored';
+    if (noteData.entryDuration !== undefined)
+      note.entryDuration = noteData.entryDuration === 'default' ? 'default' : 'authored';
     if (noteData.protected !== undefined) note.protected = readBoolean(noteData.protected);
+    if (noteData.autoHold !== undefined) note.autoHold = readBoolean(noteData.autoHold);
     if (noteData.articulation !== undefined) {
       const technique = ARTICULATIONS.find(item => item.id === noteData.articulation);
       if (!technique) throw Error('Invalid note articulation.');
@@ -700,6 +744,10 @@ export function parseProject(text: string): Project {
         note.notation.articulation = readString(notation.articulation);
     }
 
+    if (noteData.autoKept !== undefined) {
+      const accepted = readKeptGesture(noteData.autoKept, note);
+      if (accepted) note.autoKept = accepted;
+    }
     return note;
   }
 
@@ -769,10 +817,19 @@ export function parseProject(text: string): Project {
     if (trackData.drumInRoom !== undefined) track.drumInRoom = readBoolean(trackData.drumInRoom);
     if (trackData.drumClarity !== undefined) track.drumClarity = readNumber(trackData.drumClarity, 0, 100);
     if (trackData.musician !== undefined) track.musician = readMusician(trackData.musician);
+    if (trackData.autoPerformance !== undefined) {
+      const auto = readObject(trackData.autoPerformance);
+      if (auto.style !== 'finger' && auto.style !== 'funk') throw Error('Unknown Auto Performance style.');
+      track.autoPerformance = { enabled: readBoolean(auto.enabled), style: auto.style,
+        variation: readNumber(auto.variation, 0, 100, true),
+        ...(auto.rhythm !== undefined && {rhythm:readBoolean(auto.rhythm)}) };
+    }
     if (trackData.articulation !== undefined) track.articulation = readStringProfile(trackData.articulation);
     if (trackData.modelling !== undefined) track.modelling = readModelling(trackData.modelling, readStringProfile);
     if (trackData.excitation !== undefined) track.excitation=readExcitation(trackData.excitation);
     if (trackData.fingerprint !== undefined) track.fingerprint=readFingerprint(trackData.fingerprint);
+    if (trackData.enhancement !== undefined) track.enhancement=readEnhancement(trackData.enhancement);
+    if (trackData.gestureTones !== undefined) track.gestureTones=readGestureTones(trackData.gestureTones);
     if (trackData.contour !== undefined) track.contour = readContour(trackData.contour);
     if (trackData.feel !== undefined) {
       const rawFeel = readObject(trackData.feel);

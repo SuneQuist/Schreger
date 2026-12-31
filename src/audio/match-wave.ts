@@ -9,33 +9,77 @@ export interface WaveComparison {
   envelopeError: number;
 }
 
-function atRate(clip: Clip, rate: number) {
-  const ratio = clip.rate / rate;
-  const length = Math.round(clip.left.length / ratio);
-  const channel = (x: Float32Array) => {
-    if (ratio === 1) return x;
-    const out = new Float32Array(length);
-    for (let i = 0; i < length; i++) {
-      const t = i * ratio, j = Math.floor(t);
-      if (ratio < 1) {
-        out[i] = x[j] + (t - j) * ((x[j + 1] ?? x[j]) - x[j]);
-      } else {
-        // Average the contributing samples for high-rate recordings.
-        const end = Math.min(t + ratio, x.length);
-        let sum = 0;
-        for (let k = j; k < end; k++) sum += x[k] * (Math.min(k + 1, end) - Math.max(t, k));
-        out[i] = sum / (end - t);
-      }
+// Windowed sinc evaluated at the absolute source clock. This is analysis
+// only, so both sides of the kernel are available without adding latency.
+// Keep the full audible passband on 44.1/48 kHz conversions and widen the
+// kernel on downsampling to reject images above the lower Nyquist limit.
+function convert(clip:Clip,rate:number,limit:number):Clip {
+  if(!Number.isFinite(limit)||limit<4000||clip.left.length!==clip.right.length)
+    throw Error('Invalid comparison audio.');
+  const ratio=clip.rate/rate;
+  const length=Math.round(clip.left.length/ratio);
+  const cutoff=.956*limit*2/clip.rate;
+  const radius=Math.ceil(80/cutoff);
+  // Most common rate pairs use only 147 or 160 distinct phases. Cap
+  // storage on unusual ratios. The coefficients are shared by both ears.
+  const phases=Math.min(4096,Math.max(32,Math.floor(524288/(radius*2))));
+  const rows=new Map<number,Float64Array>();
+  const row=(phase:number)=>{
+    const weights=new Float64Array(2*radius);
+    let sum=0;
+    for(let k=0;k<weights.length;k++){
+      const delta=k+1-radius-phase;
+      const t=Math.PI*delta/radius;
+      const window=.42+.5*Math.cos(t)+.08*Math.cos(2*t);
+      const x=Math.PI*delta*cutoff;
+      sum+=weights[k]=window*(Math.abs(x)<1e-12?1:Math.sin(x)/x);
     }
-    return out;
+    for(let k=0;k<weights.length;k++)weights[k]/=sum;
+    return weights;
   };
-  const left = channel(clip.left), right = clip.left === clip.right ? left : channel(clip.right);
-  let power = 0;
-  for (let i = 0; i < length; i++) {
-    power += left[i] ** 2 + right[i] ** 2;
+  const left=new Float32Array(length),mono=clip.left===clip.right;
+  const right=mono?left:new Float32Array(length);
+  for(let i=0;i<length;i++){
+    const time=i*ratio,base=Math.floor(time);
+    const key=Math.round((time-base)*phases);
+    let w=rows.get(key);
+    if(!w){w=row(key/phases);rows.set(key,w);}
+    const offset=base+1-radius;
+    // The part outside a recording is silence, never a repeated waveform.
+    const lo=Math.max(0,-offset),hi=Math.min(w.length,clip.left.length-offset);
+    let a=0,b=0;
+    for(let j=lo;j<hi;j++){
+      a+=w[j]*clip.left[offset+j];
+      if(!mono)b+=w[j]*clip.right[offset+j];
+    }
+    left[i]=a;
+    if(!mono)right[i]=b;
+    if(!Number.isFinite(a+b))throw Error('The comparison contains invalid audio.');
   }
-  if (!Number.isFinite(power)) throw Error('The comparison contains invalid audio.');
-  return { left, right, length, power };
+  return {left,right,rate,bandLimit:limit};
+}
+
+export function onRenderGrid(clip:Clip,rate:number):Clip {
+  if(![clip.rate,rate].every(hz=>Number.isFinite(hz)&&hz>=8000&&hz<=192000))
+    throw Error('Invalid comparison rate.');
+  if(clip.rate===rate)return clip;
+  return convert(clip,rate,Math.min(clip.bandLimit??Infinity,clip.rate/2,rate/2));
+}
+
+// A 16 kHz file does not establish that the instrument lacks energy
+// above 8 kHz. Compare only the shared bandwidth. Leave playback intact.
+export function matchBandwidth(clip:Clip,reference:Clip):Clip{
+  const limit=reference.bandLimit??reference.rate/2;
+  return limit>=Math.min(20000,clip.bandLimit??Infinity,clip.rate/2)
+    ?clip:convert(clip,clip.rate,limit);
+}
+
+function atRate(clip:Clip,rate:number){
+  const {left,right}=onRenderGrid(clip,rate),length=left.length;
+  let power=0;
+  for(let i=0;i<length;i++)power+=left[i]**2+right[i]**2;
+  if(!Number.isFinite(power))throw Error('The comparison contains invalid audio.');
+  return {left,right,length,power};
 }
 
 type Wave = ReturnType<typeof atRate>;

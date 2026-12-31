@@ -1,5 +1,8 @@
 import { describeRing,compareRing } from './ring-analysis';
-import { describeMotion, compareMotion, type MotionReport } from './attack-motion';
+import { comparePartials } from './partials-score';
+import {scoreMotion} from './motion-score';
+import {bindHarmonics} from './harmonic-fit';
+import { attackWindow,describeMotion, compareMotion, type MotionReport } from './attack-motion';
 import { detailScores } from './detail-fit';
 import { compareSpectrum, describeSpectrum } from './match-spectrum';
 import { comparePhases, describePhases, type PhaseFeature } from './rc37-phase';
@@ -109,7 +112,7 @@ function observe(clip: Clip, window: Window, phase: PhaseFeature, measure: Retur
   return { rms, part, attack, body, pitches };
 }
 
-export function describeObjectives(clip: Clip, windows: readonly Window[]) {
+export function describeObjectives(clip: Clip, windows: readonly Window[], eventAware=false) {
   if (!Number.isFinite(clip.rate) || clip.rate<8000 || clip.rate>192000 ||
       clip.left.length!==clip.right.length) throw Error('Invalid comparison audio.');
   const measure = makeMeter(clip.rate);
@@ -118,8 +121,11 @@ export function describeObjectives(clip: Clip, windows: readonly Window[]) {
   // The onset of a chord or a following note over another voice's tail is
   // ambiguous. Keep the existing score grid there. Separate isolated takes
   // each receive a full analysis, even in a multi-reference search.
-  const motion=windows.length===1 && phases.features[0].aligned ? describeMotion(clip,windows[0]) : undefined;
-  const ringing=motion?describeRing(motion):undefined;
+  const motion=windows.length===1 && phases.features[0].aligned ? describeMotion(clip,windows[0],eventAware) : undefined;
+  // Ringing is measured from the occupied strike, independent of how long
+  // a soft preparatory sound precedes it. Keep the RC42 anchor in legacy mode.
+  const strike=motion?.timing.strike;
+  const ringing=motion?describeRing(strike?{...motion,start:strike.frame}:motion):undefined;
   return { clip,features,phases,motion,ringing,spectrum:describeSpectrum(clip,windows),loudest:features.reduce((max,f)=>Math.max(max,f.rms),0) };
 }
 type Analysis = ReturnType<typeof describeObjectives>;
@@ -171,7 +177,7 @@ function partialErrors(a: Frame, b: Frame, startA: Frame, startB: Frame, pitches
       const x0 = partial(startA,hz,radius), y0 = partial(startB,hz,radius);
       // A fourth-root weighting gives quieter but audible upper harmonics
       // some leverage. Keep the weights fixed to the target recording.
-      const weight = Math.max(x,x0) ** .25;
+      const weight = Math.max(x,x0) ** .25*(n<=6?2.5:1);
       harmonics += weight * gap(x,y);
       decay += weight * unit(Math.abs(logRatio(x,x0)-logRatio(y,y0))/30);
       weights += weight;
@@ -241,7 +247,7 @@ function addWave(scores: Priorities, wave: WaveComparison) {
 // the same measurements can be used to inspect any matching priority.
 export function compareObjectives(ref:Analysis, trial:Analysis, priorities:Partial<Priorities>={},
   wave?: WaveComparison, perWave?: readonly WaveComparison[], processorFrames=0,
-  required?:MotionReport['errors'],requiredRing?:MotionReport['ringing']) {
+  required?:MotionReport['errors'],requiredRing?:MotionReport['ringing'], fixed?:MotionReport['windows']['audible']) {
   if (ref.features.length!==trial.features.length) throw Error('Use the same note windows for both recordings.');
   const weights = levels(0);
   let sum=0;
@@ -260,14 +266,35 @@ export function compareObjectives(ref:Analysis, trial:Analysis, priorities:Parti
   const motion=ref.motion && trial.motion && alignment
     ? compareMotion(ref.motion,trial.motion,Math.round(alignment.lagMs*ref.clip.rate/1000),
       alignment.correlation<0?-1:1) : undefined;
+  if(motion&&ref.motion&&trial.motion&&fixed!==undefined){
+    const marker=fixed??motion.windows.audible;
+    if(marker){
+      const {aFrame,bFrame}=marker;
+      motion.fixed=attackWindow(ref.motion,trial.motion,bFrame-aFrame,bFrame)??undefined;
+      bindHarmonics(motion,ref.motion,trial.motion);
+    }
+    scoreMotion(motion);
+  }
   if(motion && ref.ringing && trial.ringing){
     const rows=motion.ringing=compareRing(ref.ringing,trial.ringing);
+    // Compare the local spectral floor at the same pitch-relative regions.
+    // Keep all target regions in the denominator when a trial loses one.
+    for(const row of rows)if(row.a.bridge?.length){
+      const texture=row.a.bridge.reduce((sum,x)=>{
+        const y=row.b.bridge?.find(b=>b.ratio===x.ratio);
+        return sum+(y?unit(Math.abs(x.flatnessDb-y.flatnessDb)/16):1);
+      },0)/row.a.bridge.length;
+      row.error=.7*row.error+.3*texture;
+    }
     // Keep the baseline regions fixed. A candidate cannot lower its
     // cost by dropping the weaker band below the evidence threshold.
     const expected=requiredRing??rows;
     motion.errors.ringTexture=expected.length
       ? expected.reduce((sum,r)=>sum+(rows.find(row=>row.band===r.band)?.error??1),0)/expected.length
       : null;
+  }
+  if(motion?.a.strike && ref.motion && trial.motion) {
+    motion.partialScore=comparePartials(ref.motion,trial.motion,motion);
   }
   // The renderer reports the nominal output delay separately. Only subtract
   // confirmed zero padding. Raw lag, onsets and the audio stay unchanged.
@@ -299,7 +326,15 @@ export function compareObjectives(ref:Analysis, trial:Analysis, priorities:Parti
         // Do not reward a trial for silencing a previously measurable band.
         values[key]=motion?.errors[key]??(required?.[key]!=null?1:0);
       }
-      Object.assign(values,detailScores(detail));
+      Object.assign(values,detailScores(detail,motion));
+      // Subscores remain inside the user's original objective weights. Do
+      // not dilute the broadband comparison for unresolved notes or drums.
+      const local=motion?.partialScore;
+      if(local){
+        if(local.level!=null)values.harmonics=.55*values.harmonics+.45*local.level;
+        if(local.phase!=null)values.phaseEvolution=.70*values.phaseEvolution+.30*local.phase;
+        if(local.valley!=null)values.ringTexture=.82*values.ringTexture+.18*local.valley;
+      }
     }
     const local=perWave?.[i] ?? (ref.features.length===1 ? wave : undefined);
     if (!silent && (local || weights.waveform || weights.envelope))
@@ -314,4 +349,19 @@ export function compareObjectives(ref:Analysis, trial:Analysis, priorities:Parti
   if (wave && ref.loudest>=silence && trial.loudest>=silence) addWave(components,wave);
   for (const k of objectiveKeys) if (components[k]<1e-10) components[k]=0;
   return {error:score(components),perWindow:perComponent.map(score),components,perComponent,phases,motion,latencyMs,correctedMs};
+}
+
+// Proposal previews share the objective's floor, normalization and
+// complete-band rule. Window centres are supplied by the measured attack.
+export function textureMeter(rate:number){
+  const count=edges.filter(hz=>hz<=rate/2).length;
+  const meter=makeMeter(rate);
+  return (clip:Clip,centre:number,duration:number)=>{
+    const x=sharedBand(meter(clip,centre,duration),count);
+    if(!(x.power>1e-12)||count<=2)return;
+    return {weight:Math.sqrt(x.power),gap:(other:Clip,at:number)=>{
+      const y=sharedBand(meter(other,at,duration),count);
+      return y.power>1e-12?meanGap(x.noise,y.noise,2):1;
+    }};
+  };
 }

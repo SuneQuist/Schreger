@@ -118,7 +118,8 @@ test('desktop right-click deletes unselected notes and opens Close gaps for sele
   assert.match(grid, /function deleteNote\(id: string\)[^]*?track.notes.filter\(note => note.id !== id\)/);
   assert.match(score, /if \(hit\) \{\s*onDelete\(hit.id\);\s*return;/);
   const menu = app.slice(app.indexOf('function noteContextActions('), app.indexOf('function splitNotes('));
-  assert.deepEqual([...menu.matchAll(/label: '([^']+)'/g)].map(match => match[1]), ['Close gaps (backward)', 'Set indicator here', 'Select all', 'Clear selection']);
+  assert.deepEqual([...menu.matchAll(/label: '([^']+)'/g)].map(match => match[1]), ['Play as slap', 'Close gaps (backward)', 'Set indicator here', 'Select all', 'Clear selection']);
+  assert.ok(menu.includes("selection.length > 1 && familyOf(selected)==='bass'"));
   assert.ok(app.includes('onClose={closeNoteActions}'));
 });
 

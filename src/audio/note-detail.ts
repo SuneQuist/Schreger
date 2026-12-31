@@ -38,6 +38,7 @@ export class NoteDetail {
   private readonly second?:Band;
   private readonly perMs:number;
   private readonly handover:number;
+  private readonly settle:number;
   private readonly s:Contour;
   private bodyGain=0;
   private presenceGain=0;
@@ -53,6 +54,9 @@ export class NoteDetail {
     this.s=s;
     this.perMs=1000/rate;
     this.handover=s.h2Time??160;
+    // After both smooth ramps have reached 1, keep filtering but reuse
+    // their gains. Include a full control interval beyond the last point.
+    this.settle=Math.ceil(Math.max(75,this.handover*1.25)/(16*this.perMs))*16+16;
     const band=(hz:number,q:number)=>hz>=20&&hz<rate*.46?new Band(rate,hz,q):undefined;
     if(s.h2Body||s.h2Late)this.body=band(root*2,3);
     if(s.attackPresence)this.presence=band(3200,1.35);
@@ -61,7 +65,7 @@ export class NoteDetail {
     if(s.peakGain)this.second=band(root*(s.peakRatio??20),18);
   }
   process(x:number,frame:number) {
-    if((frame&15)===0) {
+    if((frame&15)===0&&frame<=this.settle) {
       const ms=frame*this.perMs, s=this.s;
       if(this.body) {
         const late=smooth((ms/this.handover-.75)*2);

@@ -3,7 +3,7 @@
   import { readInteger } from '../ui/numbers';
   import { onMount, tick, untrack } from 'svelte';
   import { ARTICULATIONS, actionLabel } from '../core/articulation';
-  import { PPQ, clamp, makeNote, DEFAULT_NOTE_VELOCITY, patchId, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../core/project';
+  import { PPQ, clamp, editorNote, DEFAULT_NOTE_VELOCITY, patchId, boundaryIndex, meterForBar, type MeterChange, type Note, type Track } from '../core/project';
   import { layoutFor, retainedBassFingering, noteName, noteOnRow, rowForNote, rowsFor, visibleGhostNotes, type GhostReference } from '../core/instruments';
   import {
     moveSelectedNotes, notesInRectangle, resizeSelectedNotes, resolveNoteEdits,
@@ -56,6 +56,7 @@
     loop = false,
     loopRegions = [],
     onLoop = () => {},
+    autoDecisions,
     onPreview,
     onContext
   }: {
@@ -92,7 +93,8 @@
     loop?: boolean;
     loopRegions?: readonly { start: number; end: number }[];
     onLoop?: (start: number, end: number) => void;
-    onPreview: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number, actions?: Note['actions']) => void;
+    autoDecisions?: ReadonlyMap<string, import('../core/auto-performance').AutoDecision>;
+    onPreview: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number, actions?: Note['actions'], note?:Note) => void;
     onContext: (context?: TimelineContext) => void;
   } = $props();
 
@@ -731,7 +733,7 @@
         dragged: false
       };
 
-      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string, existing.actions);
+      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string, existing.actions, existing);
     } else {
       const mapped = noteOnRow(rows[rowIndex], fret);
 
@@ -745,7 +747,8 @@
       const duration = Math.min(length, totalTicks - start);
 
       const note = {
-        ...makeNote(mapped.key, start, duration),
+        ...editorNote(mapped.key, start, duration),
+        ...(duration < length && {entryDuration:'authored' as const}),
         ...mapped
       };
 
@@ -765,7 +768,7 @@
         dragged: false
       };
 
-      onPreview(note.key, note.velocity);
+      onPreview(note.key, note.velocity, undefined, note.fingering?.string, undefined, note);
     }
   }
 
@@ -829,7 +832,7 @@
         ? note.duration
         : clamp(target - note.start, Math.min(activeStep, remaining), remaining);
 
-      drafts = [{ ...note, duration }];
+      drafts = [{ ...note, duration, ...(duration !== note.duration && {entryDuration:'authored' as const}) }];
 
       return;
     }
@@ -1005,7 +1008,7 @@
 
     if (existing) {
       onSelection(additive ? toggleNote(selection, existing.id) : [existing.id]);
-      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string, existing.actions);
+      onPreview(existing.key, existing.velocity, existing.articulation, existing.fingering?.string, existing.actions, existing);
 
       return;
     }
@@ -1020,13 +1023,14 @@
       return;
 
     const note = {
-      ...makeNote(mapped.key, keyboardTick, duration),
+      ...editorNote(mapped.key, keyboardTick, duration),
+      ...(duration < length && {entryDuration:'authored' as const}),
       fingering: mapped.fingering
     };
 
     onSelection([note.id]);
     onChange([...track.notes, note]);
-    onPreview(note.key, note.velocity);
+    onPreview(note.key, note.velocity, undefined, note.fingering?.string, undefined, note);
   }
 
   function keydown(event: KeyboardEvent) {
@@ -1084,6 +1088,12 @@
 
     const pitch = row?.string === undefined ? '' : layout === 'tablature' ? String(note.key - row.key) : noteName(note.key);
     const technique = note.actions ? actionLabel(note.actions, true) : note.articulation && techniqueLabels.get(note.articulation)?.short;
+    const suggestion=autoDecisions?.get(note.id);
+    if (suggestion && !technique) {
+      const label=techniqueLabels.get(suggestion.articulation)?.short ?? '';
+      if(!pitch)return label;
+      return noteWidth(note) >= 12+(pitch.length+label.length)*8 ? pitch+' '+label : pitch;
+    }
     if (!technique) return pitch;
     if (!pitch) return technique;
     return noteWidth(note) >= 12 + (pitch.length + technique.length) * (compact ? 8 : 7)
@@ -1351,10 +1361,13 @@
             opacity={.5 + (velocityDraft.get(note.id) ?? note.velocity) / 254}
             stroke={selectedIds.has(note.id) ? 'var(--note-outline)' : 'none'}
           >
-            {#if note.articulation}<title>{noteName(note.key)} · {note.actions ? actionLabel(note.actions) : techniqueLabels.get(note.articulation)?.label}</title>{/if}
+            {#if autoDecisions?.has(note.id)}
+              {@const d=autoDecisions.get(note.id)!}
+              <title>{noteName(note.key)} · Auto · {techniqueLabels.get(d.articulation)?.label} · {d.reason}</title>
+            {:else if note.articulation}<title>{noteName(note.key)} · {note.actions ? actionLabel(note.actions) : techniqueLabels.get(note.articulation)?.label}</title>{/if}
           </rect>
 
-          {#if note.duration * pixelsPerTick > 19 || (note.articulation && !stringGrid && noteWidth(note) >= 10)}
+          {#if note.duration * pixelsPerTick > 19 || ((note.articulation || autoDecisions?.has(note.id)) && !stringGrid && noteWidth(note) >= 10)}
             <text
               x={noteLeft(note) + (noteWidth(note) < 20 ? 1 : 5)}
               y={HEADER_HEIGHT + rowIndex * rowHeight + rowHeight / 2 + 4}

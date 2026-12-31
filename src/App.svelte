@@ -9,11 +9,17 @@
   import { applyRealism, applySuggested, type PresetId } from './core/realism-presets';
   import { MAX_VOLUME, hasEffects, type MixEffects } from './core/mix';
   import { formatNumber, readDisplayedNumber, readInteger, gainLabel } from './ui/numbers';
-  import type { ReferenceRecording } from './audio/reference';
+  import { auditionProject, type ReferenceRecording } from './audio/reference';
   import { canApplySoundHistory } from './ui/sound-history';
   import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { MAX_AUTOMATION_POINTS, soundControlParameters, baseValue, sortedPoints, type AutomationPoint } from './core/automation';
   import GridDivisions from './components/GridDivisions.svelte';
+  import SlapPreview from './components/SlapPreview.svelte';
+  import { rememberEntryEdits } from './core/project';
+  import AutoPerformancePanel from './components/AutoPerformancePanel.svelte';
+  import EnhancementPanel from './components/EnhancementPanel.svelte';
+  import { changedRun, createBassInterpreter } from './core/auto-performance';
+  import { unchangedGesture } from './core/kept-gesture';
   import SelectionArticulation from './components/SelectionArticulation.svelte';
   import SelectionVelocity from './components/SelectionVelocity.svelte';
   import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
@@ -101,6 +107,11 @@
   } from './core/composition';
   import { ghostTracks, layoutFor, retainedBassFingering, rowsFor } from './core/instruments';
   import { readSoundFont, checkSoundFontCapacity, downloadMuseScoreGeneral, MUSESCORE_GENERAL, isSoundFontFilename, type SoundFontFile } from './core/soundfont';
+  import { analyzeBank } from './audio/preset-search';
+  import { calibration } from './audio/preset-profile';
+  import { clearProfiles } from './storage/preset-cache';
+  import { clearEnhancementCache } from './audio/layer-analysis';
+  import { noteName } from './core/instruments';
   import { loadSoundFonts, saveSoundFont, deleteSoundFont } from './storage/library';
   import { DEFAULT_PREFERENCES, normalizePreferences, type Preferences } from './core/preferences';
   import { loadPreferences, savePreferences } from './storage/preferences';
@@ -178,10 +189,17 @@
   let preferredSourceSectionId = $state<string | null>(null);
   let sourceSeekPending = $state(false);
   let playing = $state(false);
+  let replaying = $state(false);
+  let replayHint = $state.raw<{track: Track; run: NonNullable<ReturnType<typeof changedRun>>}>();
   let rewindVersion = $state(0);
 
+  let slapPanel = $state<SlapPreview>();
+  let slapPending = $state(false);
   let selectedId = $state(initialProject.tracks[0].id);
   let selected = $derived(project.tracks.find(track => track.id === selectedId) ?? project.tracks[0]);
+  const interpreter = createBassInterpreter();
+  const autoDecisions = $derived(selected.autoPerformance?.enabled && familyOf(selected)==='bass'
+    ? interpreter.interpret(selected,project) : undefined);
   // Temporary audition and reference settings never enter Project or history.
   let ghostIds = $state.raw<Set<string>>(new Set());
   let listeningMode = $state<ListeningMode>('all');
@@ -412,7 +430,7 @@
   let exportProgress = $state(0);
   let exportCancelling = $state(false);
   let exportAbort: AbortController | undefined;
-  let transportLocked = $derived(audioBusy || starting || libraryBusy || loading || exporting || applyingUpdate);
+  let transportLocked = $derived(replaying || audioBusy || starting || libraryBusy || loading || exporting || applyingUpdate);
   let busy = $derived(playing || transportLocked);
 
   let elapsed = $derived(tempo.secondsAt(positionTick));
@@ -449,7 +467,7 @@
   }
 
 
-  function commit(next: Project, allowLive = false) {
+  function commit(next: Project, allowLive = false, replacing = false, previewApproval = false) {
     if (transportLocked || (playing && !allowLive))
       return false;
 
@@ -469,6 +487,18 @@
     const tracks = next.tracks.map(track => {
       const previous = project.tracks.find(candidate => candidate.id === track.id);
 
+      if (previous && !replacing) track = rememberEntryEdits(previous, track, previewApproval);
+
+      // Editing an acceptance breaks its provenance. Undo restores the
+      // previous note intact. Holds can temporarily block it without edits.
+      if (track.notes !== previous?.notes && track.notes.some(n => n.autoKept && !unchangedGesture(n))) {
+        track = { ...track, notes: track.notes.map(note => {
+          if (!note.autoKept || unchangedGesture(note)) return note;
+          const edited = { ...note };
+          delete edited.autoKept;
+          return edited;
+        }) };
+      }
       return track.sections !== undefined && track.notes !== previous?.notes
         ? reconcileSections(track)
         : track;
@@ -578,9 +608,10 @@
       }
     }
 
-    if (project !== previous || !commit(next))
+    if (project !== previous || !commit(next,false,true))
       return false;
 
+    slapPanel?.clear();
     views = new WorkspaceViews();
     ghostIds = new Set();
     listeningMode = 'all';
@@ -868,6 +899,8 @@
   // Capture the clicked tick before closing the menu clears noteContext.
   function noteContextActions(at: number): ContextAction[] {
     return [
+      ...(selection.length > 1 && familyOf(selected)==='bass'
+        ? [{ label: 'Play as slap', disabled: busy, run: () => { closeNoteActions(); slapPanel?.open(); } }] : []),
       ...(selection.length > 1 ? [{ label: 'Close gaps (backward)', disabled: !canCloseNoteGaps(selectedNotes), run: () => { adjustSelection({ kind: 'close-gaps' }); } }] : []),
       { label: 'Set indicator here', disabled: transportLocked, run: () => seekSource(at) },
       { label: 'Select all', shortcut: 'Ctrl+A', disabled: !selected.notes.length, run: selectAll },
@@ -1099,6 +1132,66 @@
       storageError = `Some SoundFonts could not be loaded for playback: ${failures.join('; ')}`;
   }
 
+  let profileStatus=$state(''),profileImport=$state(false);
+  let profileController=$state.raw<AbortController>();
+  const profileNote=$derived(selectedNotes.find(n=>n.velocity>0)??selected.notes.find(n=>n.velocity>0));
+  const profilePitch=$derived(profileNote?.key??(familyOf(selected)==='bass'?36:60));
+  const profileVelocity=$derived(profileNote?.velocity??100);
+  function cancelProfiles(){
+    if(!profileController)return;
+    profileController.abort();
+    profileController=undefined;
+    profileStatus='Analysis stopped. Completed batches remain available.';
+  }
+  // Prefer playback and the interactive reference search over library jobs.
+  $effect(()=>{if(playing||starting||exporting||soundboardOpen)untrack(cancelProfiles);});
+  // The selected-preset worker and library scan use identical local bytes.
+  // Never substitute the built-in bank for a missing import.
+  async function analysisSource(bank:CatalogBank,signal:AbortSignal){
+    signal.throwIfAborted();
+    let data=engine?.profileBanks.find(b=>b.id===bank.id)?.data??libraryFiles.get(bank.id)?.data;
+    if(!data&&bank.id==='generaluser'){
+      const response=await fetch(import.meta.env.BASE_URL+'soundfonts/generaluser.sf2',{signal});
+      if(!response.ok)throw Error('Built-in library unavailable.');
+      data=await response.blob();
+    }
+    signal.throwIfAborted();
+    if(!data)throw Error('Library unavailable. Import the original SoundFont again.');
+    return {...bank,data};
+  }
+  async function prepareProfiles(id?:string,refresh=false){
+    cancelProfiles();
+    const job=profileController=new AbortController();
+    const probes=calibration(profilePitch,profileVelocity);
+    const group=banks.filter(b=>!id||id===b.id);
+    profileStatus='Preparing local analysis…';
+    let cached=0,rendered=0,failed=0,stored=true;
+    try{
+      for(const bank of group){
+        const source=await analysisSource(bank,job.signal);
+        const result=await analyzeBank(source,probes,job.signal,
+          progress=>{if(!job.signal.aborted)profileStatus=progress;},refresh);
+        job.signal.throwIfAborted();
+        cached+=result.cached;
+        rendered+=result.rendered;
+        failed+=result.failed;
+        stored=stored&&result.stored;
+      }
+      profileStatus=noteName(probes[0].key)+' · '+rendered+' new · '+cached+' reused'+
+        (failed?' · '+failed+' failed':'')+(stored?' · saved locally':' · cache unavailable');
+    }catch(cause){
+      if(!job.signal.aborted)profileStatus='Analysis failed. '+message(cause);
+    }finally{
+      if(profileController===job)profileController=undefined;
+    }
+  }
+  async function clearPresetCache(){
+    cancelProfiles();
+    clearEnhancementCache();
+    try{await clearProfiles();profileStatus='Preset measurements cleared. Your SoundFonts are unchanged.';}
+    catch{profileStatus='This browser cannot clear the preset cache.';}
+  }
+
   async function addBank(load: () => Promise<SoundFontFile>) {
     if (catalogLoading || busy)
       return;
@@ -1132,6 +1225,7 @@
       }
 
       libraryFiles.set(soundfont.id, soundfont);
+      if(profileImport&&!playing&&!soundboardOpen)void prepareProfiles(soundfont.id);
 
       try {
         await saveSoundFont(soundfont);
@@ -1170,7 +1264,10 @@
     libraryBusy = true;
 
     try {
+      cancelProfiles();
       await deleteSoundFont(id);
+      clearEnhancementCache();
+      await clearProfiles(id).catch(()=>{profileStatus='Old measurements could not be removed.';});
       engine?.unloadSoundFont(id);
       libraryFiles.delete(id);
       banks = banks.filter(bank => bank.id !== id);
@@ -1411,6 +1508,7 @@
 
   function finish() {
     lastFrameRefresh = -Infinity;
+    replaying = false;
     playing = false;
     starting = false;
 
@@ -1643,9 +1741,39 @@
     if (busy)
       return;
 
-    const notes = resolveNoteEdits(selected.notes, proposed, selected.instrument);
-
+    const before = selected;
+    const old = autoDecisions;
+    const notes = resolveNoteEdits(before.notes, proposed, before.instrument);
     commitNotes(notes);
+    if (before !== selected) {
+      const run = old && autoDecisions && changedRun(before, selected, old, autoDecisions, project);
+      replayHint = run ? { track: selected, run } : undefined;
+    }
+  }
+
+  async function hearRun() {
+    if (replaying) {
+      engine?.stop();
+      replaying = false;
+      return;
+    }
+    const hint = replayHint;
+    if (busy || !hint || hint.track !== selected) return;
+    if (!ready) await initialize();
+    if (!engine || !ready || busy || destroyed || selected !== hint.track) return;
+    try {
+      // The excerpt resolves the whole part before isolating the affected
+      // notes. Keep the arrangement playhead, loop and selection untouched.
+      const excerpt = auditionProject(project,selected,{ ...hint.run, mode:'notes', path:'current',
+        key:0, velocity:100, start:0, master:true, room:true, projectTiming:true });
+      replaying = true;
+      engine.stopPreview();
+      const started = await engine.play(excerpt, () => { replaying = false; });
+      if (!started) replaying = false;
+    } catch (cause) {
+      replaying = false;
+      error = message(cause);
+    }
   }
 
   function changeNoteProperties(edited: Note[]) {
@@ -1666,7 +1794,7 @@
     })
         && edited.length === 1 && selection.length === 1) {
       const note = edited[0];
-      preview(note.key, note.velocity, note.articulation, note.fingering?.string, note.actions);
+      preview(note.key, note.velocity, note.articulation, note.fingering?.string, note.actions, note);
     }
   }
 
@@ -1805,7 +1933,7 @@
     try {
       const fx = project.mixEffects;
       if (!includeProject && !(format==='midi' && bakePerformance) && (project.space || project.ensemble || hasEffects(fx) || project.masterVolume > 100 ||
-        project.tracks.some(track => track.feel || track.variation || track.articulation || track.modelling?.impacts || track.modelling?.sustained || track.modelling?.override || track.modelling?.strings || track.notes.some(n=>n.articulation || n.actions) || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
+        project.tracks.some(track => track.feel || track.variation || track.autoPerformance?.enabled || track.articulation || track.modelling?.impacts || track.modelling?.sustained || track.modelling?.override || track.modelling?.strings || track.notes.some(n=>n.articulation || n.actions) || hasEffects(track.mixEffects) || track.sound.volume > 100 || track.sections?.some(section => (section.sound?.volume ?? 0) > 100))) &&
         !window.confirm('Standard notation omits physical gestures and the mix. Export the score alone? To keep editable settings, cancel and choose Include Schreger project. Choose WAV for the recorded sound.'))
         return;
       if (format === 'midi') {
@@ -1868,13 +1996,28 @@
     exportAbort?.abort();
   }
 
-  function preview(key: number, velocity: number, articulation?: Articulation, stringIndex?: number, actions?: Note['actions']) {
+  function preview(key: number, velocity: number, articulation?: Articulation, stringIndex?: number, actions?: Note['actions'], note?:Note) {
     if (!engine || !ready || busy)
       return;
 
     try {
       engine.setMaster(project.masterVolume);
-      engine.preview(selected, key, velocity, articulation, stringIndex, false, actions, project);
+      // Pointer-down can precede the commit of a new note. Use a short-lived
+      // draft in that case. Existing selections reuse the editor's decisions.
+      let decision = note && autoDecisions?.get(note.id);
+      if (note && autoDecisions) {
+        const index=selected.notes.findIndex(n=>n.id===note.id);
+        const written=selected.notes[index];
+        if (!written || written.velocity!==velocity || written.key!==key || written.start!==note.start ||
+            written.duration!==note.duration || written.fingering?.string!==note.fingering?.string) {
+          const notes=selected.notes.slice();
+          if(index<0) notes.push(note);
+          else notes[index]=note;
+          decision=interpreter.interpret({...selected,notes},project).get(note.id);
+        }
+      }
+      engine.preview(selected, key, velocity, decision?.articulation ?? articulation,
+        decision?.fingering?.string ?? stringIndex, false, decision?.actions ?? actions, project, note);
     } catch (cause) {
       error = message(cause);
     }
@@ -1882,6 +2025,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    cancelProfiles();
     exportAbort?.abort();
 
     cancelAnimationFrame(frame);
@@ -2383,7 +2527,10 @@
     if (!engine || !ready || busy) return;
     try {
       engine.setMaster(project.masterVolume);
-      engine.preview(soundboardTrack, key, velocity, articulation ?? note?.articulation, note?.fingering?.string, articulation !== undefined, articulation ? undefined : note?.actions, project);
+      const decision = !articulation && note && key===note.key ? autoDecisions?.get(note.id) : undefined;
+      engine.preview(soundboardTrack, key, velocity, articulation ?? decision?.articulation ?? note?.articulation,
+        decision?.fingering?.string ?? note?.fingering?.string, articulation !== undefined,
+        articulation ? undefined : decision?.actions ?? note?.actions, project, articulation?undefined:note);
     } catch (cause) {
       error = message(cause);
     }
@@ -2473,7 +2620,7 @@
     const signature = project.keySignature ?? 'C';
     const edited = selectedNotes.map(note => {
       if (kind === 'length')
-        return { ...note, duration: Math.min(scoreLength, editorTicks - note.start) };
+        return { ...note, entryDuration: 'authored' as const, duration: Math.min(scoreLength, editorTicks - note.start) };
 
       const spelling = spellingAtStep(staffStep(spellPitch(note, signature)), scoreAccidental, signature);
       const key = pitchFromSpelling(spelling);
@@ -2839,6 +2986,49 @@
   <button class="mini" aria-label="Remove selected track" title="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={() => deleteTrack()}>−</button>
 {/snippet}
 
+{#snippet autoPanel()}
+  {#if !selected.instrument.isDrum}
+    {#key viewKey}
+      <EnhancementPanel {engine} track={selected} bank={banks.find(b=>b.id===(selected.instrument.bankId??'generaluser'))}
+        digest={selected.instrument.bankId??engine?.generalDigest??''} {ready}
+        disabled={busy || catalogLoading || !!profileController} {initialize} source={analysisSource}
+        onChange={(next,keepPreview)=>{if(!keepPreview)engine?.stopPreview();return changeTrack(selected.id,()=>next);}}
+        onHear={()=>preview(profilePitch,profileVelocity,profileNote?.articulation,profileNote?.fingering?.string,profileNote?.actions,profileNote)}
+        onAdvanced={openSoundboard}/>
+    {/key}
+  {/if}
+  {#if familyOf(selected)==='bass'}
+    {#if selection.length > 1 || slapPending}
+      <button class={slapPending ? 'engaged' : ''} aria-haspopup="dialog" disabled={busy || catalogLoading}
+        onclick={()=>slapPanel?.open()}>{slapPending ? 'Review slap' : 'Play as slap'}</button>
+    {/if}
+    <AutoPerformancePanel track={selected} decisions={autoDecisions} {selection} {ready} onInitialize={initialize} disabled={busy || catalogLoading}
+      onChange={next=>{engine?.stopPreview();changeTrack(selected.id,()=>next);}}
+      onHear={note=>preview(note.key,note.velocity,note.articulation,note.fingering?.string,note.actions,note)} />
+  {/if}
+{/snippet}
+
+<!-- Keep the temporary phrase alive while the musician edits the roll. -->
+{#if workspaceView === 'editor' && familyOf(selected)==='bass'}
+  {#key selected.id}
+    <SlapPreview bind:this={slapPanel} bind:pending={slapPending} {project} track={selected}
+      {selection} {engine} {ready} {initialize} disabled={busy || catalogLoading}
+      onApprove={(before,next)=>before===project && !busy && commit(next,false,false,true)} />
+  {/key}
+{/if}
+
+{#if replayHint && replayHint.track === selected && workspaceView === 'editor' && !soundboardOpen}
+  <div class="gesture-replay" role="status">
+    <button onclick={hearRun} disabled={!replaying && (busy || catalogLoading)}
+      title="Hear the revised gestures together with the new note">
+      {#if replaying}Stop replay{:else}
+        {replayHint.run.changed} {replayHint.run.changed===1?'gesture':'gestures'} changed · Replay {replayHint.run.selection.length} notes
+      {/if}
+    </button>
+    <button aria-label="Dismiss gesture replay" disabled={replaying} onclick={()=>replayHint=undefined}>×</button>
+  </div>
+{/if}
+
 <svelte:window onkeydown={keyboard} onclick={closeMenus}></svelte:window>
 
 <div class="studio" class:mobile-studio={compact} class:tablet-studio={tablet} class:tablet-sidebar={compact && showSidebar}>
@@ -2848,7 +3038,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.40">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.58">Schreger</div>
 
       <input
         class="project-name"
@@ -2956,7 +3146,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.40">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.58">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3193,7 +3383,9 @@
           </div>
         {/each}
 
-        <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading}
+        <InstrumentLibrary {banks} {referencedBanks} bind:profileImport {profileStatus} profiling={!!profileController}
+          probeLabel={noteName(profilePitch)+' · velocity '+profileVelocity} onProfiles={refresh=>void prepareProfiles(undefined,refresh)}
+          onCancel={cancelProfiles} onClearProfiles={clearPresetCache} disabled={busy || catalogLoading}
           onImport={importBank} onRemove={removeBank} onAddMuseScore={addMuseScoreGeneral} />
       </div>
     </aside>
@@ -3237,6 +3429,7 @@
         <div class="editor-heading">
           {@render trackFields()}
           <button class="instrument-soundboard" aria-haspopup="dialog" onclick={openSoundboard}>Soundboard</button>
+          {@render autoPanel()}
 
           <div class="segmented-controls editor-mode-switch" role="group" aria-label="Instrument editor mode">
             <button class:engaged={editorMode === 'simplified'} aria-pressed={editorMode === 'simplified'}
@@ -3269,7 +3462,7 @@
         {#if editorMode === 'simplified'}
           {#key gridView}
             <GridEditor
-              {compact} bind:step={gridStep} bind:length={gridLength} bind:fret={gridFret}
+              {autoDecisions} {compact} bind:step={gridStep} bind:length={gridLength} bind:fret={gridFret}
               tool={editorTool}
               zoom={gridZoom}
               onZoom={zoomEditor}
@@ -3478,6 +3671,7 @@
       <label>
         <SelectionVelocity notes={selected.notes} {selection} disabled={busy} onEditSelection={changeSelectedNotes} />
       </label>
+      {@render autoPanel()}
       <SelectionArticulation track={selected} {selection} disabled={busy} onNoteProperties={changeNoteProperties} />
       {#if editorMode === 'simplified'}
         <label>Snap
@@ -3537,7 +3731,9 @@
         {selected.instrument.isDrum ? 'Rhythm' : 'Chords / progressions'}
       </button>
       <button disabled={busy} onclick={() => { closeMobileSettings(); if (workspaceView !== 'editor') switchWorkspace('editor'); showNoteActions(); }}>Note actions</button>
-      <InstrumentLibrary {banks} {referencedBanks} disabled={busy || catalogLoading} onImport={importBank} onRemove={removeBank} onAddMuseScore={addMuseScoreGeneral} />
+      <InstrumentLibrary {banks} {referencedBanks} bind:profileImport {profileStatus} profiling={!!profileController}
+          probeLabel={noteName(profilePitch)+' · velocity '+profileVelocity} onProfiles={refresh=>void prepareProfiles(undefined,refresh)}
+          onCancel={cancelProfiles} onClearProfiles={clearPresetCache} disabled={busy || catalogLoading} onImport={importBank} onRemove={removeBank} onAddMuseScore={addMuseScoreGeneral} />
     {:else if mobileCategory === 'sound'}
       <button onclick={openSoundboard}>Open Soundboard</button>
       <button disabled={busy} onclick={() => audioInput.click()}>Import audio</button>
@@ -3575,3 +3771,13 @@
     {listeningMode} {ghostIds} notice={error || storageError} onEnable={initialize} onKeep={keepPerformance}
     onClose={() => performanceOpen = false} />
 {/if}
+
+<style>
+  .gesture-replay {
+    position:fixed; z-index:12; right:12px; bottom:calc(40px + env(safe-area-inset-bottom,0px));
+    display:flex; gap:3px; max-width:calc(100vw - 24px);
+    background:var(--panel); border-radius:7px; padding:3px; box-shadow:0 2px 12px #0004;
+  }
+  .gesture-replay button:first-child { border-color:var(--accent); background:var(--active-bg); }
+  .gesture-replay button { min-height:32px; min-width:32px; font-size:12px; }
+</style>

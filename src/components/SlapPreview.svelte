@@ -1,0 +1,256 @@
+<script lang="ts">
+  import { tick, untrack, onDestroy } from 'svelte';
+  import { noteName } from '../core/instruments';
+  import type { Project, Track } from '../core/project';
+  import { createPhraseDraft, retainPhraseDraft, applyPhraseDraft,
+    type PhraseMode, type PhraseDraft } from '../core/ring-preview';
+  import type { AudioEngine } from '../audio/engine';
+  import { phraseWindows, slapComparisons, changeWindow } from '../audio/slap-audition';
+  import { startComparison } from '../audio/phrase-comparison';
+
+  let { project, track, selection, engine, ready, disabled, initialize, onApprove, pending=$bindable(false) }:{
+    project:Project; track:Track; selection:readonly string[]; engine?:AudioEngine;
+    ready:boolean; disabled:boolean; initialize:()=>Promise<void>;
+    onApprove:(before:Project,after:Project)=>boolean; pending?:boolean;
+  }=$props();
+  const modes=[
+    {id:'follow',name:'Follow',hint:'Answer a pair of muted notes and a high pop with low thumb strokes. Stop at a break or after four beats.'},
+    {id:'thumb',name:'Thumb',hint:'Favor thumb strokes on selected low notes. Use this only where you want slap.'},
+    {id:'connect',name:'Connect',hint:'Try thumb strokes and short hammer-ons or pull-offs. Approving a link also extends the first note.'},
+    {id:'open',name:'Open',hint:'Let short slaps and pops ring to the next selected note. Keep the current technique. To use Connect first, keep those changes and reopen this selection.'}
+  ] as const;
+  const name=(kind:string)=>({hammer:'Hammer-on',pull:'Pull-off',slap:'Slap',pop:'Pop',finger:'Finger',dead:'Muted',normal:'Normal'}[kind]??kind);
+  let dialog:HTMLDialogElement;
+  let draft=$state.raw<PhraseDraft>();
+  let snapshot:Project|undefined;
+  let chosen=$state.raw(new Set<string>());
+  let approvedTake=$state(true);
+  let page=$state(0);
+  let status=$state(''),failure=$state(''),playing=$state(false);
+  let controller:AbortController|undefined;
+  let starting=false;
+  let player:ReturnType<typeof startComparison>|undefined;
+  const cache=slapComparisons();
+  let activeDevice:AudioEngine|undefined;
+  let focused=$state(false),identical=$state(false);
+  const suggestions=$derived(draft?.suggestions??[]);
+  const notes=$derived.by(()=>new Map([...track.notes].sort((a,b)=>a.start-b.start||a.key-b.key)
+    .map((n,i)=>[n.id,{...n,ordinal:i+1}])));
+  const rows=$derived(suggestions.flatMap(s=>{
+    const n=notes.get(s.id);
+    return n?[{s,n,launch:s.sourceId?notes.get(s.sourceId):undefined}]:[];
+  }));
+  const selectedIds=$derived(new Set(selection));
+  const otherSelection=$derived(!!draft && selection.length>1 && (draft.selection.length!==selection.length||
+    draft.selection.some(id=>!selectedIds.has(id))));
+  const windows=$derived(draft?phraseWindows(project,track.id,draft.selection):[]);
+  const links=$derived(suggestions.filter(s=>s.sourceId&&chosen.has(s.id)).length);
+  const proposed=$derived(draft&&chosen.size ? applyPhraseDraft(project,draft,chosen) : project);
+
+  function stop(){
+    controller?.abort();
+    controller=undefined;
+    player?.close();
+    player=undefined; playing=false; status='';
+  }
+  function invalidate(keepSource=false){
+    stop();failure='';focused=false;identical=false;
+    if(keepSource)cache.dropPreview();
+    else {cache.clear();activeDevice=undefined;}
+  }
+  function reset(){
+    invalidate();snapshot=undefined;draft=undefined;pending=false;
+    chosen=new Set();page=0;approvedTake=true;
+  }
+  onDestroy(reset);
+  function stage(mode:PhraseMode, ids:readonly string[]){
+    invalidate(true);
+    draft=createPhraseDraft(project,track.id,new Set(ids),mode);
+    snapshot=project; page=0;
+    chosen=new Set(draft.suggestions.map(s=>s.id));
+    approvedTake=true;
+  }
+  export function open(){
+    if(disabled)return;
+    if(!draft)stage('follow',selection);
+    if(!dialog.open)dialog.showModal();
+  }
+  // An edit can remove evidence. It must not silently add an approval.
+  $effect(()=>{
+    const next=project;
+    const locked=disabled;
+    const device=engine;
+    untrack(()=>{
+      if(locked && !starting || activeDevice && activeDevice!==device)invalidate();
+      if(!draft || snapshot===next)return;
+      invalidate();snapshot=next;
+      draft=retainPhraseDraft(draft,next);
+      chosen=new Set(draft.suggestions.filter(s=>chosen.has(s.id)).map(s=>s.id));
+      page=0;
+    });
+  });
+  function toggle(ids: Set<string>){
+    invalidate(true);chosen=ids;
+  }
+  function check(id:string,include:boolean){
+    const checked=new Set(chosen);
+    if(include)checked.add(id);else checked.delete(id);
+    toggle(checked);
+  }
+  function switchTake(b:boolean){approvedTake=b;player?.select(b);}
+  async function hear(changes=false){
+    if(controller)return;
+    if(playing)stop();
+    focused=changes;
+    const before=project,after=proposed,part=windows[page];
+    if(!draft || before===after || disabled || !part)return;
+    const job=controller=new AbortController();
+    try{
+      status='Starting audio…';failure='';
+      if(!ready){
+        starting=true;
+        try{await initialize();await tick();}finally{starting=false;}
+      }
+      job.signal.throwIfAborted();
+      const active=engine;
+      if(!active||!ready)throw Error('Enable audio and load this SoundFont first.');
+      activeDevice=active;
+      active.stopPreview();
+      await active.voiceContext.resume();
+      job.signal.throwIfAborted();
+      const pair=await cache.compare(active,before,after,track.id,part,job.signal,
+        i=>status=i===1?'Rendering original…':'Rendering preview…');
+      job.signal.throwIfAborted();
+      if(before!==project||after!==proposed||active!==engine||disabled||!dialog.open)return;
+      identical=pair.identical;
+      const focus=changes?changeWindow(pair):undefined;
+      if(changes&&!focus){focused=false;return;}
+      player=startComparison(active.voiceContext,pair,approvedTake,()=>{playing=false;player=undefined;},focus);
+      playing=true;
+    }catch(error){
+      if(!job.signal.aborted)failure=error instanceof Error?error.message:'Cannot play this selection.';
+    }finally{
+      if(controller===job){controller=undefined;status='';}
+    }
+  }
+  function keep(){
+    if(disabled||!draft||snapshot!==project||!chosen.size||proposed===project)return;
+    invalidate();
+    if(onApprove(project,proposed)){reset();dialog.close();}
+    else failure='The part changed. Review your selection again.';
+  }
+  function park(){
+    invalidate();pending=true;dialog.close();
+  }
+  export function clear(){discard();}
+  function discard(){reset();dialog.close();}
+</script>
+
+<dialog bind:this={dialog} aria-labelledby="slap-title" class="slap-preview"
+  oncancel={e=>{e.preventDefault();discard();}} onkeydowncapture={e=>{if(e.key==='Escape')e.stopPropagation();}}>
+  {#if draft}
+    <header>
+      <div><small>{track.instrument.name} · {draft.selection.length} selected</small><h2 id="slap-title">Play as slap</h2></div>
+      <button aria-label="Discard preview" onclick={discard}>×</button>
+    </header>
+    <div class="content">
+      <div class="modes" role="group" aria-label="Slap phrasing">
+        {#each modes as mode}
+          <button aria-pressed={draft.mode===mode.id} onclick={()=>stage(mode.id,draft!.selection)}>{mode.name}</button>
+        {/each}
+      </div>
+      <p>{modes.find(m=>m.id===draft?.mode)?.hint}</p>
+      {#if otherSelection}
+        <button onclick={()=>stage(draft!.mode,selection)}>Use current selection ({selection.length})</button>
+      {/if}
+      {#if suggestions.length}
+        <div class="audition">
+          <div class="row">
+            <div class="modes" role="group" aria-label="Level-matched comparison">
+              <button aria-pressed={!approvedTake} onclick={()=>switchTake(false)}>Original</button>
+              <button aria-pressed={approvedTake} onclick={()=>switchTake(true)}>Preview</button>
+            </div>
+            <button class="play" disabled={disabled||proposed===project||!windows[page]} onclick={()=>playing||status?stop():hear()}>
+              {status?'Cancel audio':playing?'Stop':'Play comparison'}
+            </button>
+          </div>
+          {#if windows.length>1}
+            <div class="row">
+              <button disabled={page===0} onclick={()=>{invalidate();page--;}}>Previous</button>
+              <span>Excerpt {page+1} of {windows.length}</span>
+              <button disabled={page>=windows.length-1} onclick={()=>{invalidate();page++;}}>Next</button>
+            </div>
+          {/if}
+          <div class="row">
+            <button disabled={disabled||!!status||identical||proposed===project||!windows[page]}
+              onclick={()=>hear(!(focused&&playing))}>{focused&&playing?'Whole phrase':'Hear changes'}</button>
+            <small role="status">{status||(identical?'These takes sound identical in this excerpt.':
+              focused&&playing?'Looping the first change · Matched levels':'Matched levels · Switch during playback')}</small>
+          </div>
+        </div>
+        {#if failure}<p role="alert">{failure}</p>{/if}
+        <div class="row">
+          <strong>{chosen.size} of {suggestions.length} changes{links?' · '+links+(links===1?' link':' links'):''}</strong>
+          <button onclick={()=>toggle(chosen.size===suggestions.length?new Set():new Set(suggestions.map(s=>s.id)))}>
+            {chosen.size===suggestions.length?'Clear all':'Select all'}
+          </button>
+        </div>
+        <div class="changes" role="group" aria-label="Changes to keep">
+          {#each rows as {s,n,launch} (s.id)}
+              <label title={s.reason}>
+                <input type="checkbox" checked={chosen.has(s.id)} onchange={e=>check(s.id,e.currentTarget.checked)}/>
+                <span><b>#{n.ordinal} · {noteName(n.key)}</b><small>Tick {n.start} · velocity {n.velocity}</small></span>
+                <span>
+                  {#if draft.mode==='open'}
+                    <b>{name(s.from)}</b> · Let ring
+                    <small class="gate">{s.oldDuration} → {s.newDuration} ticks</small>
+                  {:else}
+                    {name(s.from)} → <b>{name(s.to)}</b>
+                  {/if}
+                  {#if launch}
+                    <small class="gate">#{launch.ordinal} {noteName(launch.key)} · {name(s.sourceFrom??'')} → {name(s.sourceTo??'')} · {s.oldDuration} → {s.newDuration} ticks</small>
+                  {/if}
+                </span>
+              </label>
+          {/each}
+        </div>
+        <small>Only checked changes will be written. Undo restores the whole edit.</small>
+      {:else}
+        <p class="empty" role="status">{draft.reason||'No changes fit this selection.'}</p>
+      {/if}
+    </div>
+    <footer>
+      <button onclick={discard}>Discard</button>
+      <button onclick={park}>Back to editor</button>
+      <button class="play" disabled={disabled||!chosen.size||proposed===project} onclick={keep}>Keep checked</button>
+    </footer>
+  {/if}
+</dialog>
+
+<style>
+  .slap-preview {width:min(545px,95vw); max-width:none; max-height:92dvh; padding:0; border:1px solid var(--control-line);
+    color:var(--text); background:var(--panel); border-radius:12px; box-shadow:0 12px 64px #0007;}
+  .slap-preview[open]{display:flex;flex-direction:column;}
+  dialog::backdrop{background:#0009}
+  header,footer,.row{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}
+  header,footer{padding:14px 18px;flex:none}
+  header{border-bottom:1px solid var(--line);flex-wrap:nowrap}
+  header div{min-width:0;overflow-wrap:anywhere}
+  header button{font-size:20px;line-height:1}
+  h2{margin:4px 0 0;font-size:21px}
+  .content{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:16px 18px;overflow:auto;min-height:0}
+  .modes{display:flex;gap:4px;flex:1}
+  .modes button{min-width:0;flex:1}
+  .slap-preview button{min-height:33px;padding:5px 10px;border-radius:6px}
+  button[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--active-bg)}
+  p,small{margin:0;color:var(--muted);line-height:1.45}small{display:block;font-size:12px}
+  .empty,.audition{background:var(--background);padding:12px;border-radius:8px}
+  .audition{display:grid;gap:9px}
+  .changes{max-height:min(34dvh,310px);overflow:auto;border:1px solid var(--line);border-radius:8px}
+  label{display:grid;grid-template-columns:18px minmax(100px,.85fr) minmax(110px,1.15fr);align-items:center;gap:8px;padding:9px;cursor:pointer}
+  label+label{border-top:1px solid var(--line)}label:hover{background:var(--hover)}label input{margin:0;accent-color:var(--accent)}
+  .play{color:white;background:var(--primary)}.play:hover:not(:disabled){background:var(--primary-hover)}
+  .gate,[role=alert]{color:var(--marker)}footer{border-top:1px solid var(--line)}footer .play{margin-left:auto}
+  @media(max-width:380px){.modes[aria-label="Slap phrasing"]{display:grid;grid-template-columns:1fr 1fr}}
+  @media(max-width:440px){header,footer,.content{padding:10px}.slap-preview button{padding:4px 7px}.audition .row>.play{width:100%}footer{gap:4px}label{gap:5px;padding:7px}.modes{flex-basis:100%}}
+</style>

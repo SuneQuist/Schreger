@@ -121,7 +121,11 @@ function fixture(target) {
       const result = await report.innerText();
       assert.match(result, /Measured difference from A fell by [\d.]+%/);
       assert.match(result, /Upper harmonics/);
-      assert.ok(await button('Keep changes').isEnabled());
+      if(await scope.inputValue()==='notes')assert.ok(await button('Keep changes').isEnabled());
+      else {
+        assert.ok(await button('Keep changes').isDisabled());
+        assert.ok(await button('Compare phrase').isEnabled());
+      }
       assert.ok(await scope.isDisabled());
       assert.deepEqual(await snapshot(), original);
     };

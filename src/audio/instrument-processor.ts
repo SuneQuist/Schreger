@@ -84,7 +84,7 @@ class StudioCore extends BasicSynthesizerCore {
       const slot = this.slots.get(channel);
       try {
         const stroke = shape?.stroke;
-        if (stroke && !synth.midiChannels[channel].systemParameters.isMuted) {
+        if (stroke && shape?.stem!=='sampleStem' && !synth.midiChannels[channel].systemParameters.isMuted) {
           if (stroke.sustained) {
             if (activeStroke(stroke) && !stroke.sampleOnly)
               (this.continuous ??= new SustainedModel(sampleRate)).press(channel,key,velocity,stroke,shape?.touch);
@@ -93,6 +93,9 @@ class StudioCore extends BasicSynthesizerCore {
               (this.struck ??= new StruckModel(sampleRate)).press(channel,key,velocity,stroke,shape?.touch,drums?.amount);
           } else this.strings.press(channel, key, velocity, stroke, shape?.touch, this.trace?.data);
         }
+        // Suppress only the unwanted contribution. In particular keep
+        // the existing sampled envelope and attenuation on sample solos.
+        if(shape?.stem==='modelStem')return;
         if (activeStroke(stroke)) {
           // Modelled attacks supply their own contact, including hybrid notes.
           if (replacesSample(stroke)) return;

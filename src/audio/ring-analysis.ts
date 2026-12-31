@@ -1,9 +1,10 @@
 import { frameMeter } from './spectrum';
 import type { MotionDescription } from './attack-motion';
 
-type Reading={flatnessDb:number;overlap:number;peakHz:number};
+type BridgeBand={ratio:number;levelDb:number;flatnessDb:number};
+type Reading={flatnessDb:number;overlap:number;peakHz:number;bridge?:BridgeBand[]};
 type Region='mid'|'high';
-type Peak={hz:number;prominenceDb:number;confidence:number;share:number};
+type Peak={hz:number;bandwidthHz:number|null;prominenceDb:number;confidence:number;share:number};
 type Dip={hz:number;depthDb:number;confidence:number};
 export type PeakFrame={peakHz:number;levelDb:number;peaks:Peak[];dips:Dip[]};
 type Interval={startMs:number;endMs:number};
@@ -20,6 +21,42 @@ function sum(p:Float64Array,lo:number,hi:number){
   let x=0;
   for(let i=lo;i<hi;i++)x+=p[i];
   return x;
+}
+
+// Inspect octave bands below the upper ringing modes without another FFT.
+// Retain the level separately so a quieter band is not confused with a
+// smoother spectrum. These diagnostics do not change the legacy score.
+function bridgeBands(p:Float64Array,step:number,total:number,pitch:number){
+  const bands:BridgeBand[]=[];
+  for(const ratio of [4,5,7,10,14,20,28,40,56,80]){
+    const hz=ratio*pitch;
+    if(hz<300||hz>3000)continue;
+    const lo=Math.ceil(hz/Math.SQRT2/step),hi=Math.ceil(hz*Math.SQRT2/step);
+    if(hi>p.length||hi-lo<12)continue;
+    const energy=sum(p,lo,hi);
+    if(energy<=total*1e-5)continue;
+    const mean=energy/(hi-lo);
+    let log=0;
+    for(let i=lo;i<hi;i++)log+=Math.log(Math.max(1e-9,p[i]/mean));
+    bands.push({ratio,levelDb:db(energy/total),flatnessDb:10*log/((hi-lo)*Math.LN10)});
+  }
+  return bands;
+}
+
+// Interpolate the half-power crossings of this resolved lobe. A nearby
+// higher maximum or the edge of the analysis band can hide a crossing.
+// Do not mistake such a truncated lobe for a narrow line.
+function bandwidth(p:Float64Array,lo:number,hi:number,k:number,step:number){
+  const half=.5*p[k];
+  function edge(dir:number){
+    for(let i=k+dir;i>=lo&&i<hi;i+=dir){
+      if(p[i]>p[k])break;
+      if(p[i]<=half)return i-dir*(half-p[i])/(p[i-dir]-p[i]);
+    }
+    return null;
+  }
+  const left=edge(-1),right=edge(1);
+  return left===null||right===null?null:(right-left)*step;
 }
 
 // Keep a short list of resolved maxima. The unpadded window determines
@@ -49,10 +86,14 @@ function peaks(p:Float64Array,lo:number,hi:number,step:number,duration:number,pi
     const share=sum(p,Math.max(lo,k-radius),Math.min(hi,k+radius+1))/energy;
     // A broad peak and an isolated tonal peak can have equal heights.
     // Prefer concentrated, prominent maxima at useful relative levels.
-    const confidence=unit((levelDb+50)/25)*unit(prominenceDb/12)*unit(Math.sqrt(share/.1));
+    const bandwidthHz=bandwidth(p,lo,hi,k,step);
+    // A windowed sinusoid already covers about 1.44 resolution cells.
+    // Wide or censored peaks give weaker evidence for retuning a string.
+    const localized=bandwidthHz===null?.4:unit(2*resolution/bandwidthHz);
+    const confidence=unit((levelDb+50)/25)*unit(prominenceDb/12)*unit(Math.sqrt(share/.1))*localized;
     const a=db(p[k-1]/p[k]),b=db(p[k+1]/p[k]);
     const hz=step*(k+(a+b<0?.5*(a-b)/(a+b):0));
-    found.push({index:k,peak:{hz,prominenceDb,share,confidence}});
+    found.push({index:k,peak:{hz,bandwidthHz,prominenceDb,share,confidence}});
   }
   // Estimate the valley between neighbouring resolved peaks. Restrict its
   // width by their spacing and average across bins to resist isolated zeros.
@@ -115,6 +156,7 @@ export function describeRing(motion:MotionDescription):Profile {
       return frame?[{startMs,endMs,...frame}]:[];
     });
     result[band]={flatnessDb,overlap:overlap/pairs,peakHz:peak*step,frames:local};
+    if(band==='mid') result[band].bridge=bridgeBands(sustained,step,total,motion.pitch);
   }
   return result;
 }
@@ -135,7 +177,11 @@ function localError(a:PeakFrame,b:PeakFrame,resolution:number){
       if(used.has(y))continue;
       const d=distance(x.hz,y.hz);
       const magnitude=Math.abs(Math.sqrt(x.share)-Math.sqrt(y.share))/Math.sqrt(Math.max(x.share,y.share));
-      const shape=.7*magnitude+.3*unit(Math.abs(x.prominenceDb-y.prominenceDb)/18);
+      const shapeBase=.7*magnitude+.3*unit(Math.abs(x.prominenceDb-y.prominenceDb)/18);
+      const width=x.bandwidthHz&&y.bandwidthHz
+        ? unit(Math.abs(x.bandwidthHz-y.bandwidthHz)/Math.max(2*resolution,x.bandwidthHz))
+        : null;
+      const shape=width===null?shapeBase:.85*shapeBase+.15*width;
       const e=d+(1-d)*shape;
       if(e<best){best=e;match=y;}
     }

@@ -1,5 +1,17 @@
 #!/usr/bin/env node
 // Run node scripts/g2-match-lab.cjs <extracted RC36 or RC38 lab> <new results folder>.
+// RC44 paired study: supply the RC43 study after --rc44-baseline, --rc44-seed,
+// --rc44-ring, --rc44-returns or --rc44-review (ring plus finalist review). Set SCHREGER_LAB_PCM to an empty directory to
+// capture native trials. Reuse that directory only within one controlled suite
+// with unchanged renderer sources. Baselines and reopened projects bypass it.
+// RC43: node scripts/g2-match-lab.cjs <RC38 lab> <new output> --rc43 <RC42 study>
+// Same Ring seed, objective priorities, 124 unlocked controls and remaining
+// locks as the RC42 comparison. The opt-in run uses a 300-trial cap.
+// RC42: node scripts/g2-match-lab.cjs <RC38 lab> <new output> --rc42 <RC41 study>
+// Optional second pass: --rc42-contact <first pass results folder>
+// Same Ring seed. Only this lab opts into the expanded set. The app always uses user locks.
+// RC41: node scripts/g2-match-lab.cjs <RC38 lab> <new output> --rc41 <RC40 study>
+// Start with Ring. No offline correction, manual RC41 patch or test scores enter the search.
 // RC40: node scripts/g2-match-lab.cjs <RC38 lab> <new output> --rc40 <RC39 study>
 // Start with the revised RC39 note. Hold the spread, focus, global mix,
 // SoundFont, H2 and unrelated notes fixed throughout.
@@ -15,8 +27,14 @@ const {chromium}=require('playwright-core');
 const root=path.resolve(__dirname,'..');
 const [lab,out,third,fourth]=process.argv.slice(2);
 const controls=third==='--rc39-controls';
+const polish=third==='--rc42-contact';
+const design=({'--rc44-baseline':'original','--rc44-seed':'diverse','--rc44-ring':'reserved','--rc44-review':'reserved','--rc44-returns':'joint'})[third];
+const eventAware=third==='--rc43'||!!design;
+const from41=eventAware||polish||third==='--rc42';
+const from40=from41||third==='--rc41';
+if(from40&&!fourth)throw Error('Supply the extracted RC40 study directory after --rc41.');
 const from39=third==='--rc40';
-const from38=third==='--rc39'||controls,config=from39?undefined:from38?fourth:third;
+const from38=third==='--rc39'||controls,config=from40||from39?undefined:from38?fourth:third;
 if(from39&&!fourth)throw Error('Supply the extracted RC39 study directory after --rc40.');
 if(controls&&config)throw Error('The isolated controls use fixed settings. Omit the configuration file.');
 // Optional third argument is a JSON file of Deep preferences and open fields.
@@ -24,7 +42,7 @@ if(!lab||!out)throw Error('Provide the extracted RC36 or RC38 lab directory and 
 const read=name=>fs.readFileSync(path.join(lab,name));
 const recent=fs.existsSync(path.join(lab,'baseline/G2-RC37.music.json'));
 const method=JSON.parse(read(recent?'original/method.json':'method.json'));
-if((from39||from38)&&!recent)throw Error('Use the complete RC38 lab for --rc39.');
+if((from40||from39||from38)&&!recent)throw Error('Use the complete RC38 lab for --rc39.');
 const options39={
   scope:'notes',naturalness:8,guard:false,
   unlocked:['contour.contactShape','contour.midFront','contour.airFront','contour.lowStart','contour.lowBody',
@@ -41,8 +59,27 @@ const options40={...options39,
     'lateRatio','lateTune','mainLate','partnerLate','ringMotion','midPulse','airPulse','lowPulseTime','impactAir',
     'lowStart','impactTrim','attackPresence','midFront','airFront'].map(key=>'contour.'+key),
   priorities:{...options39.priorities,ringTexture:100,energyTiming:100,contactWave:80,peaks:75}};
+const options41={...options40,
+  unlocked:['presence','brilliance','sheen','airBand'].flatMap(band=>['Early','Body','Late'].map(t=>band+t))
+    .concat(['lowPulseTime','lowPunch','lowAngle','attackPresence','midFront','airFront',
+      ...['mid','air'].flatMap(band=>['Onset','Rise','Hold','Fall','Comp','Angle','Pulse'].map(t=>band+t)),
+      ...[1,2,3,4,5].flatMap(h=>['phase','settle','bloom','tail','tune'].map(k=>k+h))]).map(k=>'contour.'+k),
+  priorities:{...options40.priorities,brightness:100,temporal:80,harmonics:90,ringTexture:90,phaseEvolution:55}};
+const options42={...options41, unlocked:options41.unlocked.concat([
+  'impactAir','impactTrim','sampleAttack','modelAttack','h2Body','h2Late','lowBody','sampleSustain','modelSustain','slow',
+  'strikeLift','strikeTime','strikeWidth','recovery','recoveryTime','midSecond','airSecond','midReturn','airReturn',
+  'tip','woodTip','woodTurn','wireTip','wireTurn','pickTip','pickTurn','gapRatio','gapDepth','gapWidth','bridgeRatio','bridgeMotion',
+  ...[1,2,3,4,5,6].flatMap(h=>['Start','Body','End'].flatMap(t=>['arc'+t+h,'turn'+t+h]))
+].map(k=>'contour.'+k)),priorities:{...options41.priorities,noise:90,envelope:85,contactWave:100,phaseEvolution:35}};
 const study=file=>fs.readFileSync(path.join(fourth,file));
-const overrides=from39?options40:config?JSON.parse(fs.readFileSync(config)):from38?options39:null;
+const polishOptions={...options42,unlocked:[...Array.from({length:7},(_,i)=>'contour.touchReturn'+i),
+  ...Array.from({length:9},(_,i)=>'contour.freeReturn'+i)]};
+const overrides=eventAware?{...options42,eventAware:true,maxTrials:300}:polish?polishOptions:from41?options42:from40?options41:from39?options40:config?JSON.parse(fs.readFileSync(config)):from38?options39:null;
+if(design){
+  overrides.refinement=design;
+  if(third==='--rc44-review')overrides.reviewFinalists=true;
+  if(design==='joint')overrides.unlocked=[...new Set([...options42.unlocked,...polishOptions.unlocked])];
+}
 const open=[...method.unlocked,'contour.fast','contour.transition','contour.slow'];
 const priorities={...method.options.priorities,ring:100,timing:20};
 
@@ -54,6 +91,27 @@ async function run(){
   await server.listen();
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--disable-gpu','--autoplay-policy=no-user-gesture-required']});
   const page=await browser.newPage();
+  const pcmDir=design&&process.env.SCHREGER_LAB_PCM;
+  const trialFiles=[];
+  if(pcmDir){
+    fs.mkdirSync(pcmDir,{recursive:true});
+    const digest=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+    const renderer=[browser.version(),...['public/audio/spessasynth_processor.min.js','public/soundfonts/generaluser.sf2'].map(f=>digest(fs.readFileSync(path.join(root,f))))];
+    const controls=digest(JSON.stringify([renderer,method.q]));
+    await page.exposeFunction('lookupTrial',(index,project)=>{
+      const key=digest(controls+project),file=path.join(pcmDir,key+'.wav');
+      const hit=fs.existsSync(file);
+      trialFiles[index-1]={index,key,hit};
+      return hit?fs.readFileSync(file).toString('base64'):null;
+    });
+    await page.exposeFunction('storeTrial',(index,b64)=>{
+      const row=trialFiles[index-1],file=path.join(pcmDir,row.key+'.wav');
+      const wav=Buffer.from(b64,'base64');
+      if(fs.existsSync(file)){
+        if(!wav.equals(fs.readFileSync(file)))throw Error('Non-deterministic PCM');
+      }else fs.writeFileSync(file,wav,{flag:'wx'});
+    });
+  }
   page.on('console',e=>{if(e.text().startsWith('Lab '))console.log(e.text());});
   page.on('pageerror',e=>console.error(e.message));
   await page.addInitScript(()=>{const Context=window.AudioContext;window.AudioContext=class extends Context{
@@ -92,10 +150,21 @@ async function run(){
    }
    const render=async (project,index,total,label)=>{
     if(index%10===0)console.log('Lab trial',index,'of up to',total,label);
+    const save=index>0&&window.lookupTrial;
+    if(save){
+     const hit=await window.lookupTrial(index,JSON.stringify(project));
+     if(hit){
+      const wav=Uint8Array.from(atob(hit),c=>c.charCodeAt(0)).buffer;
+      const clip=await decode(wav.slice(0));
+      bytes.set(clip,wav);
+      return clip;
+     }
+    }
     const blob=await engine.renderWav(project,signal,()=>{},undefined,undefined,q.seconds);
     const pcm=await blob.arrayBuffer();
     const clip=await decode(pcm.slice(0));
     bytes.set(clip,cropWav(pcm,clip.left.length));
+    if(save)await window.storeTrial(index,btoa(String.fromCharCode(...new Uint8Array(bytes.get(clip)))));
     return clip;
    };
    try{
@@ -138,8 +207,10 @@ async function run(){
     if(overrides?.priorities)options.priorities={...priorities,...overrides.priorities};
     const unlocked=overrides?.unlocked??open;
     options.locked=matchFields(source,'deep',options.scope).map(f=>f.id).filter(k=>!unlocked.includes(k));
-    const steps=[];
+    const steps=[],trace=[],accepted=[];
     const match=await matchReference({...options,session,original:source,reference,before,seconds:q.seconds,signal,render,
+     onAccepted:(trial,branch)=>accepted.push({trial,branch}),
+     onTrial:t=>{trace.push(t);console.log('Lab trace '+JSON.stringify(t));},
      onImprovement:r=>{
       const phases=r.diagnostics.examples[0].phaseAfter.perWindow[0];
       const high=phases.rows.filter(x=>['attack','early','sustain'].includes(x.name)).map(x=>x.high.delta);
@@ -157,12 +228,13 @@ async function run(){
      finalists.push({label,project,changes:result.rows,diagnostics:result.diagnostics,wave:result.waveAfter,
       wav:Array.from(new Uint8Array(bytes.get(verified)))});
     }
-    return {options,unlocked,info,steps,trials:match.trials,finalists};
+    return {options,unlocked,info,steps,accepted,trace,trials:match.trials,finalists};
    }finally{engine.dispose();}
-  },{raw:(from39?study('Projects/05-RC39-revised.music.json'):read(from38?'G2-RC38.music.json':recent?'baseline/G2-RC37.music.json':'C-first-pass.music.json')).toString('utf8'),a:read(recent?'original/A.wav':'A.wav').toString('base64'),
-     c:(from39?study('Audio/05-RC39-revised.wav'):read(from38?'G2-RC38.wav':recent?'baseline/G2-RC37.wav':'C.wav')).toString('base64'),method,priorities,open,overrides,controls});
+  },{raw:(polish?study('0-best-overall.music.json'):from40?study('Projects/08-RC40.music.json'):from39?study('Projects/05-RC39-revised.music.json'):read(from38?'G2-RC38.music.json':recent?'baseline/G2-RC37.music.json':'C-first-pass.music.json')).toString('utf8'),a:read(recent?'original/A.wav':'A.wav').toString('base64'),
+     c:(polish?study('0-best-overall.wav'):from40?study('Audio/08-RC40.wav'):from39?study('Audio/05-RC39-revised.wav'):read(from38?'G2-RC38.wav':recent?'baseline/G2-RC37.wav':'C.wav')).toString('base64'),method,priorities,open,overrides,controls});
   const {finalists,...search}=data;
   const write=(name,body)=>fs.writeFileSync(path.join(out,name),body,{flag:'wx'});
+  if(pcmDir)write('trial-index.json',JSON.stringify(trialFiles));
   write(controls?'controls.json':'search.json',JSON.stringify({...search,browser:browser.version()},null,2));
   for(const [i,{label,project,wav,...rest}] of finalists.entries()){
     const name=controls?label:String(i)+'-'+label.toLowerCase().replace(/ /g,'-');

@@ -1,15 +1,27 @@
 <script lang="ts">
-  import type { MotionReport } from '../audio/attack-motion';
+  import { attackSlices, type EnergyCurve, type MotionReport } from '../audio/attack-motion';
   let { report, latencyMs, correctedMs, side }:{
     report:MotionReport; latencyMs?:number; correctedMs?:number|null; side:string;
   }=$props();
   const number=(x?:number|null,digits=2)=>x==null?'—':x.toFixed(digits);
+  const percent=(x?:number|null)=>x==null?'—':number(100*x,1)+'%';
   const gap=(x:MotionReport['a'])=>x.mainMs===null||x.quietMs===null?null:x.mainMs-x.quietMs;
   const frames=(start:number,count:number)=>start+'–'+(start+count-1);
   const bands=[['mid','2–5 kHz'],['high','5–20 kHz'],['low','Below 550 Hz'],['full','Full band']] as const;
   const times=['t10','t25','t50','t75'] as const;
   let threshold=$state(1);
   const readings=$derived([report.a,report.b].map(x=>x.gates.find(g=>g.percent===threshold)));
+  let intervalBand=$state<typeof bands[number][0]>('full');
+  const intervals=$derived(readings.map(gate=>{
+    const c=gate?.[intervalBand];
+    return c?attackSlices(c):undefined;
+  }));
+  const summary=(c:EnergyCurve)=>[c.first5,c.first10-c.first5,c.firstHalf-c.first10,100-c.firstHalf];
+  function difference(a?:number,b?:number){
+    if(a==null||b==null)return '—';
+    const delta=Number((a-b).toFixed(2));
+    return (delta>0?'+':'')+number(delta);
+  }
   const points=$derived([...new Set(report.partials.map(p=>p.startMs))]);
 </script>
 
@@ -26,6 +38,59 @@
     </tbody>
   </table>
   <p>Output delay allowed for in scoring · {number(latencyMs)} ms. Remaining 1% onset difference · {number(correctedMs)} ms. The reference may include its own recording delay.</p>
+  {#if report.a.strike && report.b.strike}
+    <details data-strike>
+      <summary>Quiet lead-in and sustained strike</summary>
+      <p>The main strike needs at least half the samples in a 0.5 ms window to reach the threshold. Sparse sounds fall back to their first crossing. The matcher gives uncertain markers less weight.</p>
+      <table>
+        <caption>Before the main strike</caption>
+        <thead><tr><th>Measure</th><th>A</th><th>{side}</th></tr></thead>
+        <tbody>
+          <tr><th>Strike frame</th>{#each [report.a,report.b] as clip}<td>{clip.strike?.frame}{clip.strike?.fallback?' (fallback)':''}</td>{/each}</tr>
+          <tr><th>Confidence</th>{#each [report.a,report.b] as clip}<td>{percent(clip.strike?.confidence)}</td>{/each}</tr>
+          <tr><th>Raw range · ms</th>{#each [report.a,report.b] as clip}<td>{number(clip.strike?.rawRangeMs,3)}</td>{/each}</tr>
+          <tr><th>Sustained range · ms</th>{#each [report.a,report.b] as clip}<td>{number(clip.strike?.rangeMs,3)}</td>{/each}</tr>
+          <tr><th>Lead · ms</th>{#each [report.a,report.b] as clip}<td>{number(clip.lead?.durationMs,3)}</td>{/each}</tr>
+          <tr><th>Level · dBFS</th>{#each [report.a,report.b] as clip}<td>{number(clip.lead?.levelDb)}</td>{/each}</tr>
+          <tr><th>Above 1%</th>{#each [report.a,report.b] as clip}<td>{percent(clip.lead?.occupancy)}</td>{/each}</tr>
+          {#each [5,4,3,2] as ms,i}
+            <tr><th>−{ms} to −{ms-1} ms</th>{#each [report.a,report.b] as clip}<td>{percent(clip.lead?.shape[i])}</td>{/each}</tr>
+          {/each}
+        </tbody>
+      </table>
+      <p>The level uses −20 dBFS RMS for the whole note. Energy shares and time above 1% cover the four milliseconds ending 1 ms before the strike. Lead error · {number(report.leadError,3)}</p>
+      <table aria-label="Strike threshold sweep">
+        <caption>First 10 ms · signed correlation</caption>
+        <thead><tr><th>Peak</th><th>First</th><th>Sustained</th></tr></thead>
+        <tbody>
+          {#each report.sweep??[] as r}
+            <tr><th>{r.percent}%</th><td>{number(r.rawCorrelation,4)}</td><td>{number(r.correlation,4)}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+      <p>Same event · {number(report.sameEvent?.full,4)} at the two sustained 10% crossings. The fixed comparison below uses the original render’s frames.</p>
+    </details>
+  {/if}
+  {#if report.partialScore?.windows.length || report.partialScore?.gap}
+    <details data-harmonic-overview>
+      <summary>H4–H6 and resonance depth</summary>
+      {#if report.partialScore?.gap}
+        {@const g=report.partialScore.gap}
+        <p>Valley between {number(g.leftHz,1)} and {number(g.rightHz,1)} Hz at 80–180 ms · A {number(g.refDb)} dB · {side} {number(g.takeDb)} dB. Higher values mean a deeper dip.</p>
+      {/if}
+      {#if report.partialScore?.windows.length}
+        <p>Time from the sustained strike. Positive values mean louder or earlier than A. Phase is relative to the fundamental. Confidence reflects the strength of the phase evidence.</p>
+        <table>
+          <thead><tr><th>Partial · ms</th><th>Δ dB</th><th>Δ °</th><th>Conf.</th></tr></thead>
+          <tbody>
+            {#each report.partialScore.windows as row}
+              <tr><th>H{row.h} · {number(row.startMs,0)}–{row.endMs}</th><td>{number(row.deltaDb)}</td><td>{number(row.degrees,1)}</td><td>{percent(row.phaseConfidence)}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    </details>
+  {/if}
   <h4>First 10 ms · signed correlation</h4>
   <p>One full-note lag of {report.lagFrames} frames. The original window includes any leading silence. The audible window starts at {side}’s 1% crossing and keeps the same lag.</p>
   <table aria-label="Comparison frames">
@@ -50,6 +115,17 @@
       {/each}
     </tbody>
   </table>
+  {#if report.fixed}
+    <p>First 10 ms at the original comparison frames · full {number(report.fixed.full,4)} · lows {number(report.fixed.low,4)} · mids {number(report.fixed.mid,4)} · treble {number(report.fixed.high,4)}</p>
+  {/if}
+  <details>
+    <summary>Sensitivity to a one or two sample shift</summary>
+    <p>Only the centre reading uses the measured crossing. The others show how much a small shift can change the result. Mean absolute change at 10% · {number(report.strikeTolerance,4)}</p>
+    <table>
+      <thead><tr><th>Onset</th>{#each ['−2','−1','0','+1','+2'] as step}<th>{step}</th>{/each}</tr></thead>
+      <tbody>{#each report.onsets as item}<tr><th>{item.percent}%</th>{#each item.jitter as v}<td>{number(v,4)}</td>{/each}</tr>{/each}</tbody>
+    </table>
+  </details>
   <h4>Energy in the first 40 ms</h4>
   <div class="thresholds" role="group" aria-label="Energy curve onset">
     {#each [1,5,10] as n}
@@ -69,6 +145,37 @@
       </tbody>
     </table>
   {/each}
+  <h4>Share of energy in each interval</h4>
+  <table>
+    <thead><tr><th>Band</th><th>Take</th><th>0–5 ms</th><th>5–10</th><th>10–20</th><th>20–40</th></tr></thead>
+    <tbody>
+      {#each bands as [key,title]}
+        {#each readings as gate,i}
+          {#if gate?.[key]}<tr><th>{title}</th><td>{i?side:'A'}</td>
+            {#each summary(gate[key]) as share}<td>{number(share,1)}%</td>{/each}
+          </tr>{/if}
+        {/each}
+      {/each}
+    </tbody>
+  </table>
+  <h4>Energy in 5 ms intervals</h4>
+  <div class="thresholds" role="group" aria-label="Energy band">
+    {#each bands as [key,title]}
+      <button aria-pressed={intervalBand===key} onclick={()=>intervalBand=key}>{title}</button>
+    {/each}
+  </div>
+  <p>Each row shows the share of the first 40 ms from the {threshold}% crossing. A positive difference means {side} needs more energy in that interval to match A.</p>
+  <table>
+    <thead><tr><th>Time (ms)</th><th>A (%)</th><th>{side} (%)</th><th>A − {side} (points)</th></tr></thead>
+    <tbody>
+      {#each [0,5,10,15,20,25,30,35] as start,i}
+        <tr><th>{start}–{start+5}</th>
+          {#each intervals as row}<td>{number(row?.[i])}</td>{/each}
+          <td>{difference(intervals[0]?.[i],intervals[1]?.[i])}</td>
+        </tr>
+      {/each}
+    </tbody>
+  </table>
   <h4>Energy delivered by each time</h4>
   <p>Each share is cumulative from the selected onset. The final level uses the raw stereo signal over all 40 ms.</p>
   {#each bands as [key,title]}

@@ -1,3 +1,4 @@
+import {gateWeight, type MotionReport} from './attack-motion';
 import type { comparePhases, PhaseDelta } from './rc37-phase';
 import { fineEdges } from './rc37-phase';
 
@@ -48,9 +49,35 @@ export function hasDetailEvidence(window:Detail,weights:Record<'contact'|'body'|
     weights[k]>0&&terms[k].some(([,values])=>values.length>0));
 }
 
-export function detailScores(window:Detail) {
+// Do not treat quiet and main-strike frames as interchangeable when
+// the target contains a separate preparatory sound. Keep the denominator
+// fixed on the reference so suppressing an observed band cannot help.
+function strikeContact(m:MotionReport) {
+  const x=m.a.contact,y=m.b.contact;
+  if(!x||!y)return;
+  const bands={air:.34,impact:.2,presence:.36,developing:.05,treble:.05};
+  let error=0,total=0;
+  for(const key of Object.keys(bands) as (keyof typeof bands)[]){
+    let squares=0,weight=0;
+    for(const [i,row] of x.entries()){
+      const a=row[key],b=y[i]?.[key];
+      if(a===null||a<=-75)continue;
+      const w=gateWeight(m.a,m.a.gates[i].percent);
+      const delta=b==null?1:Math.min(1,Math.abs(a-b)/18);
+      squares+=w*delta*delta;
+      weight+=w;
+    }
+    if(!weight)continue;
+    error+=bands[key]*Math.sqrt(squares/weight);
+    total+=bands[key];
+  }
+  return total?error/total:undefined;
+}
+
+export function detailScores(window:Detail,motion?:MotionReport) {
   const {contact,body,peaks}=detailTerms(window);
-  return {contact:combine(contact),body:combine(body),peaks:combine(peaks)};
+  const strike=motion&&strikeContact(motion);
+  return {contact:strike??combine(contact),body:combine(body),peaks:combine(peaks)};
 }
 
 type Moves=Record<string,number>;

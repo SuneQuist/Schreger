@@ -1,3 +1,5 @@
+import { gestureTone } from '../core/gesture-tone';
+import { hasAutomation } from '../core/automation';
 import type { Expression } from '../core/expression';
 import { impactId, offsetStrings, sustainId } from '../core/note-colour';
 import { isSustained, timbreKeys, type Sustained } from '../core/sustained';
@@ -66,6 +68,20 @@ export function activeStroke(stroke?: Stroke): stroke is Stroke {
   return !!stroke && (stroke.kind !== 'normal' || !!stroke.settings.physical?.enabled) && stroke.settings.enabled && stroke.settings.blend > 0;
 }
 
+// Resolve only after interpretation. Written and automatic gestures follow
+// identical rules, including a dead strike written as a muted Pop.
+export function strokeKind(note:Note) {
+  return note.actions && !note.actions.expression?.family
+    ? fallbackTechnique(note.actions) : note.articulation ?? 'normal';
+}
+
+export function strokeTone(track:Track,stroke?:Stroke,note?:Note) {
+  if(!track.gestureTones||note?.protected||!activeStroke(stroke)||stroke.struck||stroke.sustained)return;
+  const correction=gestureTone(track,stroke.kind);
+  if(!correction?.tone || !hasAutomation(track,'tone'))return correction;
+  return correction.contour ? {...correction,tone:undefined} : undefined;
+}
+
 export function replacesSample(stroke: Stroke) {
   // A sampled attack cannot follow a moving string or stop partway
   // through a held key. Use one model voice for these gestures.
@@ -82,7 +98,7 @@ export function strokeFor(track: Track, note: Note, voice: number, position: Str
   const family = familyOf(track);
   const neighbour = tuning[string + 1] ?? tuning[string - 1];
   const a = note.actions?.expression?.family ? undefined : note.actions;
-  const kind = a ? fallbackTechnique(a) : note.articulation ?? 'normal';
+  const kind = strokeKind(note);
   return {
     kind, settings, open, fret, neighbour, duration,
     electric:family==='bass' || family==='electric',

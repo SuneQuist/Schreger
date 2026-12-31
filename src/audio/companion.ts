@@ -7,7 +7,7 @@ export interface SamplePartner { parent: Stroke; index: number }
 // Only explicit alternate presets lease additional MIDI channels. Retain the
 // source track ID, section and voice so the insert, bends, live velocity edits
 // and controller timeline remain shared with the main string.
-export function appendCompanions(lanes: Lane[], events: Event[]) {
+export function appendCompanions(lanes: Lane[], events: Event[], touches: ReadonlyMap<Stroke, Event['touch']>) {
   const channels = new Map<number, number[]>();
   const length = events.length;
   for (let n = 0; n < length; n++) {
@@ -32,12 +32,13 @@ export function appendCompanions(lanes: Lane[], events: Event[]) {
       for (let i = 0; i < c.count; i++) ids.push(lanes.push({ ...source, track }) - 1);
       channels.set(event.lane, ids);
     }
+    const touch = touches.has(parent) ? touches.get(parent) : event.touch;
     for (const [index,lane] of ids.entries()) {
       if (events.length + 2 > MAX_AUTOMATION_EVENTS) throw Error('Playback event limit exceeded. Reduce companion layers.');
       const time = event.time + (c.offset + index * .45) / 1000;
       const end = Math.min(event.time + parent.duration, time + parent.duration * c.duration / 100);
       const companion = { parent, index };
-      events.push({ time, lane, key, companion, velocity:event.velocity, attack:event.attack, touch:event.touch, on:true },
+      events.push({ time, lane, key, companion, velocity:event.velocity, attack:event.attack, touch, on:true },
         { time:end, lane, key, companion, velocity:0, on:false });
     }
   }

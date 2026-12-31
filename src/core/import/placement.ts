@@ -99,6 +99,7 @@ export function importParts(
 
     const copies = part.notes.map(note => ({
       ...structuredClone(note),
+      entryVelocity: 'authored' as const, entryDuration: 'authored' as const,
       id: uid(),
       start: marker + note.start,
       fingering: undefined,

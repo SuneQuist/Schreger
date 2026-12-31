@@ -21,10 +21,14 @@
     const ids = new Set(selection);
     return track.notes.filter(note => ids.has(note.id));
   });
-  let first = $derived(notes[0]?.articulation ?? 'normal');
+  let automatic=$derived(!!track.autoPerformance?.enabled && familyOf(track)==='bass');
+  function setting(n:Note){
+    return n.articulation ?? (automatic && !n.autoHold && !n.protected ? 'auto' : 'normal');
+  }
+  let first = $derived(notes.length ? setting(notes[0]) : 'normal');
   let technique = $derived(notes.some(note=>note.actions)
     ? notes.every(n => JSON.stringify(n.actions) === JSON.stringify(notes[0].actions)) ? 'custom' : ''
-    : notes.every(note => (note.articulation ?? 'normal') === first) ? first : '');
+    : notes.every(note => setting(note) === first) ? first : '');
   let single = $derived(notes.length === 1 ? notes[0] : undefined);
   let strings = $derived.by(() => {
     const note = single;
@@ -36,9 +40,20 @@
 
   function assign(value: string) {
     const id = ARTICULATIONS.find(item => item.id === value)?.id;
-    if (!id || disabled) return;
-    const edited = notes.filter(note => note.actions || (note.articulation ?? 'normal') !== id)
-      .map(note => ({ ...note, actions: undefined, articulation: id === 'normal' ? undefined : id }));
+    const follow=automatic && value==='auto';
+    if ((!id && !follow) || disabled) return;
+    const edited = notes.filter(note => !(follow && note.protected) && (note.actions || setting(note)!==value))
+      .map(note => {
+        const next={ ...note };
+        if (follow && next.autoKept && !next.autoKept.pinned) delete next.fingering;
+        delete next.autoKept;
+        delete next.autoHold;
+        delete next.actions;
+        delete next.articulation;
+        if(id && id!=='normal') next.articulation=id;
+        else if(id==='normal' && track.autoPerformance) next.autoHold=true;
+        return next;
+      });
     if (edited.length) onNoteProperties(edited);
   }
 
@@ -95,7 +110,11 @@
     if(!notes.length || disabled || (blocked && (movement || draft.transition!=='normal' || e.legato))) return;
     const actions=result();
     dialog?.close();
-    onNoteProperties(notes.map(note=>({...note,actions,articulation:fallbackTechnique(actions)})));
+    onNoteProperties(notes.map(note=>{
+      const edited={...note,actions,articulation:fallbackTechnique(actions)};
+      delete edited.autoKept;
+      return edited;
+    }));
   }
   function damping(value:string) {
     e.fingerMute=value==='finger';
@@ -125,6 +144,7 @@
       onchange={event => assign(event.currentTarget.value)}>
       {#if technique === ''}<option value="" disabled>Mixed</option>{/if}
       {#if technique === 'custom'}<option value="custom" disabled>Custom</option>{/if}
+      {#if automatic}<option value="auto" disabled={notes.some(n=>n.protected)}>Automatic</option>{/if}
       {#each ARTICULATIONS as item}
         <option value={item.id}>{item.label}</option>
       {/each}

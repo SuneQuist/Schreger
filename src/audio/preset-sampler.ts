@@ -1,0 +1,128 @@
+import { GeneratorTypes, BasicSoundBank, SoundBankLoader, SpessaSynthProcessor, type BasicPreset } from 'spessasynth_core';
+import type { Patch } from '../core/project';
+import { validateSoundFont } from '../core/soundfont';
+
+type Address = Pick<Patch, 'bankMSB' | 'bankLSB' | 'program' | 'isDrum'>;
+const address = (patch: Address) =>
+  [patch.bankMSB, patch.bankLSB, patch.program, patch.isDrum].join('/');
+const midi = (value: number) => Number.isInteger(value) && value >= 0 && value <= 127;
+
+// Own one processor per bank in the analysis worker. Reuse its decoded samples
+// across probes but never connect it to the live engine or an audio device.
+export async function openPresetSampler(buffer: ArrayBuffer, rate: number) {
+  validateSoundFont(buffer);
+  if (!Number.isInteger(rate) || rate < 8000 || rate > 192000)
+    throw Error('Unsupported preset analysis sample rate.');
+
+  // Wait for the Vorbis decoder before accessing any compressed SF3 sample.
+  await BasicSoundBank.ready;
+  const synth = new SpessaSynthProcessor(rate, {
+    eventsEnabled: false, effectsEnabled: false, decodedSampleBudget: 32 * 1024 * 1024
+  });
+  const patches = new Map<string, BasicPreset>();
+  let closed = false;
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    patches.clear();
+    synth.destroy();
+  }
+
+  try {
+    await synth.ready;
+    const bank = SoundBankLoader.fromArrayBuffer(buffer);
+    synth.soundBankManager.addSoundBank(bank, 'probe');
+    // Match catalogOptions' first-entry rule for duplicate addresses. Program
+    // change alone can substitute a bank-zero fallback for an absent address.
+    for (const preset of bank.presets) {
+      const id = address(preset);
+      if (!patches.has(id)) patches.set(id, preset);
+    }
+    if (!patches.size) throw Error('SoundFont contains no presets.');
+  } catch (error) {
+    close();
+    throw error;
+  }
+
+  // Inspect the actual selected zones. A change in the sample set is evidence
+  // of a region boundary, not a claim about a discontinuity in its sound.
+  function regions(patch: Patch, key: number, velocity: number) {
+    const preset=patches.get(address(patch));
+    if(!preset)throw Error('Preset address is absent from this SoundFont.');
+    const voices=preset.getVoiceParameters(key,velocity);
+    const samples=(k:number,v:number)=>preset.getVoiceParameters(k,v).map(p=>p.sample);
+    const same=(a:typeof samplesAtKey,b:typeof samplesAtKey)=>a.length===b.length&&a.every(x=>b.includes(x));
+    const samplesAtKey=voices.map(p=>p.sample);
+    const adjacent=same(samplesAtKey,samples(key===127?126:key+1,velocity));
+    let last=samples(key,32),changes=0;
+    for(let v=36;v<=124;v+=4){
+      const next=samples(key,v);
+      if(!same(last,next))changes++;
+      last=next;
+    }
+    const loops=voices.filter(p=>[1,3,4].includes(p.generators[GeneratorTypes.sampleModes]));
+    // Exact local key and touch limits. Store region numbers only. A
+    // different or empty set of actual samples is an interpolation barrier.
+    const zones:number[][]=[];
+    if(key>=4&&key<=124){
+      let prior= samplesAtKey, group=-1;
+      for(let k=key-4;k<=key+3;k++){
+        const center=samples(k,96);
+        if(k===key-4 || !same(prior,center))group++;
+        prior=center;
+        let lo=96,hi=96;
+        if(center.length){
+          while(lo>64&&same(center,samples(k,lo-1)))lo--;
+          while(hi<120&&same(center,samples(k,hi+1)))hi++;
+        }
+        zones.push([group,lo,hi]);
+      }
+    }
+    return {voices:voices.length,loops:loops.length,adjacent,changes,zones};
+  }
+
+  function render(patch: Patch, key: number, velocity: number, durationMs: number, releaseMs?:number) {
+    if (closed) throw Error('Preset sampler is closed.');
+    const frames = Math.round(rate * durationMs / 1000);
+    if (!midi(key) || !midi(velocity) || !velocity || !Number.isSafeInteger(frames) ||
+        frames < 1 || durationMs > 5000)
+      throw Error('Invalid preset probe.');
+    const preset = patches.get(address(patch));
+    if (!preset) throw Error('Preset address is absent from this SoundFont.');
+
+    const off=releaseMs===undefined?frames:Math.round(releaseMs*rate/1000);
+    if(!Number.isSafeInteger(off)||off<=0||off>frames)throw Error('Invalid preset release.');
+    const left = new Float32Array(frames);
+    const right = new Float32Array(frames);
+    const channel = patch.isDrum ? 9 : 0;
+    const part = synth.midiChannels[channel];
+    part.setDrums(patch.isDrum);
+    part.preset = preset;
+
+    // SpessaSynth 4.4 accumulates floating-point time even across reset().
+    // A shifted time origin changes envelope and LFO boundaries. Its public
+    // clock is read-only in TS but writable on the isolated processor in 4.4.
+    // No MIDI events are queued here. Refuse an incompatible sampler version
+    // rather than persist a profile that changes with probe order.
+    if (synth.currentTime !== 0 && !Reflect.set(synth, 'currentTime', 0))
+      throw Error('Cannot reset the preset analysis clock.');
+
+    try {
+      synth.noteOn(channel, key, velocity);
+      for(let offset=0;offset<frames;){
+        if(offset===off)synth.noteOff(channel,key);
+        const length=Math.min(128,(offset<off?off:frames)-offset);
+        synth.process(left,right,offset,length);
+        offset+=length;
+      }
+    } finally {
+      // Silencing the voice instead of releasing it excludes release tails
+      // from the next measurement. No effect or controller state is shared.
+      part.stopAllNotes(true);
+    }
+    return { left, right };
+  }
+
+  return { render, regions, close };
+}

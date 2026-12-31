@@ -21,6 +21,23 @@ class Mode {
     this.c=Math.cos(w)*loss; this.s=Math.sin(w)*loss;
     this.feed=2*(1-loss)*.32*(a*a-1);
   }
+  // Same recurrence as process(). Keep the section's history local until
+  // the block ends. Never round a section to Float32 before the next one.
+  processBlock(data:Float64Array,count:number){
+    const {b0,b1,b2,a1,a2,c,s,feed}=this;
+    let {x,y,z1,z2}=this;
+    for(let i=0;i<count;i++){
+      const v=data[i];
+      const eq=b0*v+z1;
+      z1=b1*v-a1*eq+z2;
+      z2=b2*v-a2*eq;
+      const next=c*x-s*y+feed*v;
+      y=s*x+c*y;
+      x=next;
+      data[i]=eq+next;
+    }
+    this.x=x;this.y=y;this.z1=z1;this.z2=z2;
+  }
   process(v:number) {
     const eq=this.b0*v+this.z1;
     this.z1=this.b1*v-this.a1*eq+this.z2;
@@ -43,6 +60,11 @@ export class ResonanceVoice {
       const hz=m.hz*2**((key-m.key)*m.follow/1200);
       if (m.db && hz<rate*.465 && hz>=18) this.modes.push(new Mode(rate,hz,m,drive,headroom));
     }
+  }
+  block(data:Float64Array,dry:Float64Array,count:number){
+    dry.set(data);
+    for(let i=0;i<this.modes.length;i++)this.modes[i].processBlock(data,count);
+    for(let i=0;i<count;i++)data[i]=dry[i]+(data[i]-dry[i])*this.amount;
   }
   process(input:number) {
     let v=input;

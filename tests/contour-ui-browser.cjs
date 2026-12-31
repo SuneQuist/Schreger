@@ -50,18 +50,36 @@ function tone() {
     assert.equal(await air.inputValue(),'1');
     await air.press('ArrowDown');
     await check(1,-1);
-    for(const [section,label,increment] of [
-      ['Second harmonic','H2 late',.1],['First contact','Attack presence',.1],
-      ['Sustained peaks','Peak A ratio',.01],['Attack development','Mid timing',.1],['Attack development','Contact blend',1],
-      ['Low-frequency phase','Low attack lead',.01],['Metallic ring','Ring spread',1],['String modes','Main tuning',1],['Late resonance','Late main level',.1],['Attack development','Early mids',.1]]){
+    const pulse=band=>[
+      ...['onset','rise','hold','fall'].map(name=>[band+' '+name,.05]),
+      [band+' compensation',1],[band+' transient phase',1]
+    ];
+    const evolution=[4,6.3,8,12.5].flatMap(hz=>
+      ['early','body','late'].map(stage=>[hz+' kHz '+stage,.1]));
+    for(const [section,...controls] of [
+      ['Second harmonic',['H2 late',.1]],['First contact',['Attack presence',.1]],
+      ['Sustained peaks',['Peak A ratio',.01]],
+      ['Attack development',['Mid timing',.1],['Contact blend',1],['Early mids',.1]],
+      ['Attack recovery',['Second accent',.1],['Recovery start',.1],['Treble return',.1]],
+      ['Contact edge',['Pick rotation',1]],
+      ['Contact reflections',['Contact 1/8 cycle trim',1]],
+      ['Release reflections',['Release direct trim',1]],
+      ['Bridge and valleys',['Coupled motion',1],['Valley width',.01]],
+      ['H5 evolution',['H5 body angle',1]],
+      ['Mid pulse',...pulse('Mid')],['Treble pulse',...pulse('Treble')],
+      ['Treble evolution',...evolution],
+      ['Low-frequency phase',['Low attack lead',.01],['Low punch',.1],['Low transient phase',1]],
+      ['Metallic ring',['Ring spread',1]],['String modes',['Main tuning',1]],['Late resonance',['Late main level',.1]]]){
       const summary=shaping.locator('summary').filter({hasText:section});
       await summary.click();
-      const knob=shaping.getByRole('slider',{name:label,exact:true});
-      const before=Number(await knob.inputValue());
-      await knob.press('ArrowUp');
-      assert.ok(Math.abs(Number(await knob.inputValue())-before-increment)<1e-5);
-      await button('Undo').click();
-      assert.equal(Number(await knob.inputValue()),before);
+      for(const [label,increment] of controls) {
+        const knob=shaping.getByRole('slider',{name:label,exact:true});
+        const before=Number(await knob.inputValue());
+        await knob.press('ArrowUp');
+        assert.ok(Math.abs(Number(await knob.inputValue())-before-increment)<1e-5,label);
+        await button('Undo').click();
+        assert.equal(Number(await knob.inputValue()),before,label);
+      }
       await summary.click();
     }
     await shaping.locator('summary').filter({hasText:'Harmonic motion'}).click();
@@ -82,7 +100,13 @@ function tone() {
     await button('Redo').click();
     await check(1,null);
     await button('Whole instrument',shaping).click();
+    await shaping.getByText('Reuse tone',{exact:true}).click();
+    await button('Save tone',shaping).click();
     await button('Reset shaping',shaping).click();
+    await check(null,null);
+    await button('Use saved tone',shaping).click();
+    await check(1,null);
+    await button('Undo').click();
     await check(null,null);
 
     if (await button('Advanced').getAttribute('aria-expanded')==='false') await button('Advanced').click();
@@ -114,6 +138,6 @@ function tone() {
     assert.equal(await controls.count(),0);
     await check(null,null);
     assert.deepEqual(errors,[]);
-    console.log('Shared shaping, selected offsets, reset, undo, redo and Deep matching priorities passed');
+    console.log('Shared shaping, pulse, recovery, reflection, bridge, harmonic and treble controls, selected offsets, reset, undo, redo and Deep matching priorities passed');
   } finally { await browser.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});

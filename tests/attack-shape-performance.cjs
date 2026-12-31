@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Tested with Node 24.24.0. Uses loopback only. No SoundFont needed.
-// CHROMIUM_PATH=/path/to/chromium node tests/attack-shape-performance.cjs <RC40 checkout> <RC38 lab folder>
+// CHROMIUM_PATH=/path/to/chromium node tests/attack-shape-performance.cjs <RC42 checkout> <RC38 lab folder>
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
@@ -19,7 +19,7 @@ const keys=[43,38,45,41,48,36,47,50];
 const sizes=[1,4,8];
 const iterations=9;
 const signal=read('G2-RC38.wav');
-const sourceHash=Object.fromEntries(['src/audio/attack-shape.ts','src/audio/ring-voice.ts','src/audio/note-detail.ts','src/audio/contour-voice.ts',
+const sourceHash=Object.fromEntries(['src/audio/partial-path.ts','src/audio/bridge-voice.ts','src/audio/contact-return.ts','src/audio/attack-shape.ts','src/audio/ring-voice.ts','src/audio/treble-voice.ts','src/audio/note-detail.ts','src/audio/contour-voice.ts',
   'src/audio/resonance-voice.ts','src/core/contour.ts'].map(n=>[n,hash(fs.readFileSync(path.join(root,n)))]));
 assert.equal(signal.readUInt16LE(20),1);
 assert.equal(signal.readUInt16LE(22),2);
@@ -32,7 +32,22 @@ const method=JSON.parse(read('original/method.json'));
 const score=JSON.parse(read('G2-RC38.music.json'));
 const track=score.tracks.find(t=>t.notes.some(n=>n.id===method.noteId));
 const note=track.notes.find(n=>n.id===method.noteId);
-const detail={midPulse:6,airPulse:-1,lowPulseTime:-.25,contactShape:100,lowStart:1,lowBody:-.4,midFront:4.3,airFront:-1,ringSpread:65,ringFocus:-3,ringRatio:18};
+// Exercise all three transient rotations and all four treble filters in
+// addition to the existing ring, bass and contact controls.
+const detail={
+  tip:1,woodTip:1,wireTurn:15,pickTip:1,bridgeMotion:55,bridgeRatio:14,gapDepth:-8,gapRatio:29,gapWidth:.7,
+  strikeLift:3,strikeTime:14,strikeWidth:7,recovery:-1,recoveryTime:22,airSecond:.5,midSecond:1,
+  ...Object.fromEntries(Array.from({length:6},(_,i)=>['turnBody'+(i+1),15])),
+  ...Object.fromEntries(Array.from({length:7},(_,i)=>['touchReturn'+i,i%2?10:-10])),
+  ...Object.fromEntries(Array.from({length:9},(_,i)=>['freeReturn'+i,i%2?10:-10])),
+  midPulse:6,midOnset:1,midRise:2,midHold:6.5,midFall:2,midComp:20,midAngle:25,
+  airPulse:3,airOnset:2,airRise:1,airHold:5,airFall:2.5,airComp:15,airAngle:-12,
+  lowPulseTime:-.25,lowPunch:-1.5,lowAngle:-8,contactShape:100,lowStart:1,lowBody:-.4,
+  midFront:4.3,airFront:-1,ringSpread:65,ringFocus:-3,ringRatio:18,
+  presenceEarly:1,presenceBody:-2,presenceLate:1.2,
+  brillianceEarly:-.5,brillianceBody:1,brillianceLate:2,
+  sheenEarly:1.5,sheenBody:-1,sheenLate:.7,airBandEarly:1,airBandBody:2,airBandLate:3
+};
 const work=fs.mkdtempSync(path.join(os.tmpdir(),'contour-bench-'));
 const entry=`
 import {ContourVoice} from './src/audio/contour-voice';

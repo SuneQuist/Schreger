@@ -9,6 +9,14 @@ const smooth=(t:number)=>t<=0?0:t>=1?1:t*t*(3-2*t);
 // Each oscillator has its own state. Identical stereo inputs stay coherent.
 export class RingVoice {
   private centre?:Band;
+  private later?:Band;
+  private maximum=0;
+  private fade=0;
+  private change=0;
+  private changeStep=0;
+  private oldPower=0;
+  private newPower=0;
+  private exchange=0;
   private left?:Band;
   private right?:Band;
   private wide?:Band;
@@ -54,6 +62,15 @@ export class RingVoice {
     if(gain&&f>=40&&f<rate*.46){
       // Emphasize the selected group relative to adjacent groups.
       this.centre=new Band(rate,f,12);
+      const next=root*(s.lateRingRatio??40),db=s.lateRingGain??0;
+      // Use a single damped mode of the played voice. Nothing is excited
+      // unless the new partial is present. Ignore unsafe transpositions.
+      if(db>0&&gain>0&&next>=240&&next<rate*.42&&Math.abs(next-f)>Math.max(145,f/9)){
+        const width=Math.min(next*.12,Math.max(70,Math.min(180,root)));
+        this.later=new Band(rate,next,Math.sin(2*Math.PI*next/rate)/(2*Math.tan(Math.PI*width/rate)));
+        this.maximum=10**(db*.05)-1;
+        this.exchange=1-Math.exp(-1/(.012*rate));
+      }
       this.left=new Band(rate,f/1.125,8);
       if(f*1.125<rate*.46)this.right=new Band(rate,f*1.125,8);
     }
@@ -83,6 +100,13 @@ export class RingVoice {
         this.shimmer.tune(this.rate,6500*(1-1.3*m),4.2);
         this.wet=this.motionMix*Math.min(1,this.amount*3)*smooth((age-1.6)/.75);
       }
+      if(this.later){
+        // Estimate on the previous control interval. Limit the *added*
+        // amplitude by the departing mode, including on another note.
+        this.fade=smooth((age-2.75)/1.5)*(1-smooth((age-5.5)/3));
+        const next=this.fade*Math.min(this.maximum,.95*Math.sqrt(this.oldPower/(this.newPower+1e-14)));
+        this.changeStep=(next-this.change)/16;
+      }
       this.onset=smooth((age-.4)/.85);
       this.spread=this.sideMix*this.amount*this.onset*(.55+.45*smooth((age-1)/2));
     }
@@ -91,6 +115,13 @@ export class RingVoice {
       const centre=this.centre.process(input);
       const side=this.left!.process(input)+(this.right?.process(input)??0);
       y+=this.onset*(this.lift*centre+this.shoulders*side);
+      if(this.later){
+        const next=this.later.process(input);
+        this.oldPower+=this.exchange*(centre*centre-this.oldPower);
+        this.newPower+=this.exchange*(next*next-this.newPower);
+        this.change+=this.changeStep;
+        y+=this.change*next;
+      }
     }
     if(this.wide){
       const band=this.upper!.process(this.wide.process(y));

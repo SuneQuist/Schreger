@@ -40,12 +40,12 @@ const ratio = (x:number,y:number)=>10*Math.log10(x/y);
 function spectrum(clip: Clip) {
   const {left,right,rate}=clip;
   const {power,step}=spectrumFrames(left,right,rate);
-  const bands=spectrumEdges.slice(1).map((end,i)=>bandPower(power,step,spectrumEdges[i],end));
+  const bands=spectrumEdges.slice(1).map((end,i)=>bandPower(power,step,spectrumEdges[i],Math.min(end,clip.bandLimit??Infinity)));
   return {power,step,bands};
 }
 
-function whole(clip: Clip) {
-  const upperHz=Math.min(20000,clip.rate/2);
+export function wholeSpectrum(clip: Clip) {
+  const upperHz=Math.min(20000,clip.bandLimit??Infinity,clip.rate/2);
   const {bands,power,step}=spectrum(clip);
   const total=sum(bands);
   let centroid=0,cumulative=0,rolloffHz=0;
@@ -81,9 +81,9 @@ function describe(clip:Clip,window:Window):SpectrumProfile {
   const {rate}=clip;
   const first=Math.max(0,Math.round(window.start*rate));
   const end=Math.min(clip.left.length,Math.round(window.end*rate));
-  const slice=(i:number,j:number):Clip=>({rate,left:clip.left.subarray(i,j),right:clip.right.subarray(i,j)});
+  const slice=(i:number,j:number):Clip=>({rate,bandLimit:clip.bandLimit,left:clip.left.subarray(i,j),right:clip.right.subarray(i,j)});
   const duration=Math.max(0,end-first);
-  if(duration<4) return {upperHz:Math.min(20000,rate/2),power:0,centroidHz:0,rolloffHz:0,
+  if(duration<4) return {upperHz:Math.min(20000,clip.bandLimit??Infinity,rate/2),power:0,centroidHz:0,rolloffHz:0,
     shares:Array(9).fill(0),onsetMs:0,phases:[],highChangeDb:null,highReliable:false};
   const part=slice(first,end);
   let peak=0;
@@ -92,7 +92,7 @@ function describe(clip:Clip,window:Window):SpectrumProfile {
   let onset=first;
   while(onset<end && Math.max(Math.abs(clip.left[onset]),Math.abs(clip.right[onset]))<peak*.01) onset++;
   const onsetMs=(onset-first)*1000/rate;
-  const base=whole(part);
+  const base=wholeSpectrum(part);
   const release=window.release===undefined ? end : Math.min(end,Math.max(onset,Math.round(window.release*rate)));
   const phases:Phase[]=[];
   const samples=(ms:number)=>Math.round(rate*ms/1000);

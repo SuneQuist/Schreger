@@ -1,19 +1,66 @@
 import type { MotionReport } from './attack-motion';
 import type { Colour } from './reference';
+import type { RingComparison, PeakFrame } from './ring-analysis';
+
+type Window=RingComparison[number]['windows'][number];
+type Peak=PeakFrame['peaks'][number];
+
+function aligned(w:Window|undefined){
+  if(!w?.b)return false;
+  const x=w.a.peaks[0],y=w.b.peaks[0];
+  return x?.confidence>=.35 && y?.confidence>=.35 &&
+    Math.abs(x.hz-y.hz)<=500/(w.endMs-w.startMs)+.003*x.hz;
+}
+
+// Upper-band energy often comes from broadband contact noise. Only
+// propose a mode when a distinct line persists in another window in
+// each clip. The actual rendered comparison still decides whether the
+// physical string, its companion or neither produced the discrepancy.
+function upperMoves(windows:Window[],at:number,pitch:number):Colour[]{
+  const w=windows.find(x=>x.startMs===at);
+  if(!w?.b || aligned(w))return [];
+  const reliable=(p:Peak,span:number)=>p.confidence>=.4 && p.prominenceDb>=6 &&
+    p.share>=.025 && !!p.bandwidthHz && p.bandwidthHz<=3000/span;
+  const stable=(p:Peak,side:'a'|'b')=>reliable(p,w.endMs-w.startMs) &&
+    windows.some(other=>other!==w && other[side]?.peaks.some(q=>
+      reliable(q,other.endMs-other.startMs) && Math.abs(p.hz-q.hz)<1000/(other.endMs-other.startMs)+p.hz*.003));
+  const target=w.a.peaks[0];
+  if(!target||!stable(target,'a'))return [];
+  const nearest=w.b.peaks.filter(q=>stable(q,'b'))
+    .sort((a,b)=>Math.abs(a.hz-target.hz)-Math.abs(b.hz-target.hz))[0];
+  if(!nearest)return [];
+  const shift=Math.round(1200*Math.log2(target.hz/nearest.hz));
+  const mode=Math.round(nearest.hz/pitch);
+  if(mode<2 || mode>128 || Math.abs(shift)>60)return [];
+  const level=Math.round(Math.max(-6,Math.min(6,
+    w.a.levelDb-w.b.levelDb+10*Math.log10(target.share/nearest.share))));
+  if(Math.abs(shift)<3 && Math.abs(level)<1)return [];
+  // Stiffness stretches high partials. Test a lower mode index as
+  // an alternative while keeping the observed detuning in cents.
+  const choices=mode>2?[mode,mode-1]:[mode];
+  return choices.map((n):Colour=>at===140
+    ? {lateRatio:n,lateTune:shift,mainLate:level,partnerLate:level}
+    : {modeRatio:n,mainTune:shift,partnerTune:shift,mainLevel:level,partnerLevel:level});
+}
+
 
 // Absolute, played-pitch-relative targets. The two strings may contribute
 // in either order. The actual stereo render decides between proposals.
 export function modeProposals(report:MotionReport|undefined,key:number) {
   const row=report?.ringing?.find(x=>x.band==='mid');
   const split:Colour[]=[],late:Colour[]=[];
-  if(!row)return {split,late};
+  const high=report?.ringing?.find(x=>x.band==='high');
   const pitch=440*2**((key-69)/12);
-  const mid=row.windows.find(w=>w.startMs===80);
-  const early=row.windows.find(w=>w.startMs===45);
-  const end=row.windows.find(w=>w.startMs===140);
+  const mid=row?.windows.find(w=>w.startMs===80);
+  const early=row?.windows.find(w=>w.startMs===45);
+  const end=row?.windows.find(w=>w.startMs===140);
   const cents=(a:number,b:number)=>Math.round(1200*Math.log2(a/b));
   const nearest=(hz:number)=>Math.round(hz/pitch);
-  if(mid?.b){
+  // The split and handover each have only one editable slot. If a
+  // coherent mid-band match occupies one, keep it through this pass.
+  const splitMatched=aligned(mid) && (!early?.b || aligned(early));
+  const lateMatched=aligned(end);
+  if(mid?.b&&!splitMatched){
     const from=mid.b.peaks[0];
     const anchor=from?.hz;
     const modeRatio=nearest(anchor);
@@ -42,7 +89,7 @@ export function modeProposals(report:MotionReport|undefined,key:number) {
       }
     }
   }
-  if(end?.b){
+  if(end?.b&&!lateMatched){
     const target=end.a.peaks[0];
     if(target?.confidence>=.35 && Math.abs(cents(target.hz,end.b.peakHz))>20){
       // Try the closest observed partial and one below the nominal mode.
@@ -62,6 +109,10 @@ export function modeProposals(report:MotionReport|undefined,key:number) {
   // useful once the competing, initially dominant group is reduced.
   if(split.length===5&&late.length===4&&split[4].modeRatio!==late[3].lateRatio)
     split.push({...split[4],...late[3]});
+  if(high){
+    if(!splitMatched)split.push(...upperMoves(high.windows,80,pitch));
+    if(!lateMatched)late.push(...upperMoves(high.windows,140,pitch));
+  }
   for(const row of [...split,...late])for(const k of ['mainTune','partnerTune','lateTune'])
     if(k in row)row[k]=Math.max(-60,Math.min(60,row[k]));
   return {split,late};

@@ -93,3 +93,46 @@ export function attackSimilarity(a:Clip,b:Clip) {
   }
   return aa&&bb?Math.min(1,Math.abs(ab/Math.sqrt(aa*bb))):undefined;
 }
+
+// A direct match keeps the original strike guarantee for the selected
+// preview. This second path only controls optional audition slots.
+export type StrikeDecision='protected'|'trade'|'missing'|'polarity'|'outsideTolerance'|'contact'|'balance';
+export function strikeTolerance(before:MotionReport,after:MotionReport){
+  return Math.min(.025,Math.hypot(before.strikeTolerance??0,after.strikeTolerance??0));
+}
+export function strikeDecision(before?:MotionReport,after?:MotionReport):StrikeDecision {
+  if(!losesStrike(before,after))return 'protected';
+  const base=mainStrike(before),next=mainStrike(after);
+  if(!before||!after||base===null||next===null)return 'missing';
+  if(before.polarity!==after.polarity)return 'polarity';
+  if(base-next>strikeTolerance(before,after))return 'outsideTolerance';
+  const x=before.attackProfile,y=after.attackProfile;
+  const a=before.fixed,b=after.fixed;
+  if(!x||!y||!a||!b||a.full===null||b.full===null)return 'missing';
+  if(a.frames.aFrame!==b.frames.aFrame||a.frames.bFrame!==b.frames.bFrame||a.frames.count!==b.frames.count)return 'missing';
+  // Reject large changes to the first-contact evidence or the calibrated
+  // 40 ms band mix. Require a tangible fixed-window or timing improvement.
+  if(y.totals>x.totals+.05)return 'balance';
+  const sign=before.polarity;
+  const gates:number[]=[];
+  for(const p of [1,5]){
+    const get=(r:MotionReport)=>r.onsets.find(g=>g.percent===p)?.correlation;
+    const u=get(before),v=get(after);
+    if(u==null||v==null)return 'missing';
+    gates.push(sign*(v-u));
+  }
+  const gap=(r:MotionReport)=>Math.abs((r.a.mainMs!-r.a.quietMs!)-(r.b.mainMs!-r.b.quietMs!));
+  const lead=gap(after)-gap(before);
+  const bands:number[]=[];
+  for(const key of ['low','mid','high'] as const){
+    const u=a[key],v=b[key];
+    if(u===null)continue;
+    if(v===null)return 'missing';
+    bands.push(sign*(v-u));
+  }
+  const audible=sign*(b.full-a.full),balance=bands.length?mean(bands):0;
+  const timing=x.slices-y.slices;
+  if(lead>1||mean(gates)<-.04||audible<-.005||balance<-.025||timing<-.01)return 'contact';
+  const support=audible+.5*timing+.15*mean(gates)+.15*balance;
+  return (audible>.001||timing>.002) && support>.5*(base-next)?'trade':'contact';
+}

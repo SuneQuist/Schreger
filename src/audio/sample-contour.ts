@@ -1,4 +1,4 @@
-import { ContourVoice } from './contour-voice';
+import { ContourBlock, ContourVoice } from './contour-voice';
 import { DrumAttack, type DrumClarity } from './drum-clarity';
 import type { Touch } from './feel';
 
@@ -19,6 +19,7 @@ interface VoiceState { contour?:ContourVoice; attack?:DrumAttack }
 export function installSampleContours(synth:unknown, rate:number, current:()=>ActiveContour|undefined) {
   const pool=synth as Partial<VoicePool>;
   if (typeof pool.assignVoice!=='function') return;
+  const scratch=new ContourBlock();
   const assign=pool.assignVoice.bind(pool);
   const states=new WeakMap<SampleVoice,VoiceState>();
   pool.assignVoice=()=>{
@@ -41,7 +42,19 @@ export function installSampleContours(synth:unknown, rate:number, current:()=>Ac
           const running=process(count,ratio,buffer);
           if (slot.attack && !slot.attack.process(voice,count,buffer)) slot.attack=undefined;
           const contour=slot.contour;
-          if (contour) for (let i=0;i<count;i++) buffer[i]=contour.process(buffer[i]);
+          if (contour) {
+            const data=scratch.data;
+            for(let at=0;at<count;at+=data.length){
+              const n=Math.min(data.length,count-at);
+              if(n<16){
+                for(let i=0;i<n;i++)buffer[at+i]=contour.process(buffer[at+i]);
+                continue;
+              }
+              for(let i=0;i<n;i++)data[i]=buffer[at+i];
+              contour.processBlock(scratch,n);
+              for(let i=0;i<n;i++)buffer[at+i]=data[i];
+            }
+          }
           return running;
         };
       }
