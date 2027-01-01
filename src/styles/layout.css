@@ -286,10 +286,19 @@ button.panel-resize:focus-visible {
 }
 
 .master-level {
-  width: 9ch;
+  min-width: 9ch;
   flex: none;
   line-height: 1.25;
   white-space: nowrap;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+}
+
+/* Updating tenths must not resize the transport or reflow the workspace. */
+.transport > .clock {
+  display: inline-block;
+  min-width: 9ch;
+  flex: none;
+  white-space: nowrap;
+  contain: layout paint;
 }

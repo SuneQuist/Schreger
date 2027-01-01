@@ -181,6 +181,7 @@
   let mobileSettingsOpen = $state(false);
   let mobileCategory = $state<SettingsCategory | null>(null);
   let arrangementActionsOpen = $state(false);
+  let arrangementDrag = $state(false);
 
   // Desktop controls and the mobile settings dialog edit the same defaults.
   let gridStep = $state(PPQ / 4);
@@ -255,6 +256,12 @@
       : clamp(sourceCursorTick, sectionSourceStart(soundSection), sectionSourceStart(soundSection) + soundSection.duration)
     : playing ? playingSource?.sourceTick ?? sourceCursorTick : sourceCursorTick);
   let markerMeasure = $derived(measureAt(project, Math.min(positionTick, Math.max(0, totalTicks - 1))));
+  // Keep the select and its options stable for every tick in the bar.
+  // Only update native options when the time signature actually changes.
+  let markerBar = $derived(markerMeasure.bar);
+  let markerSignature = $derived(markerMeasure.meter.join('/'));
+  let meterOptions = $derived([...new Set(['2/4', '3/4', '4/4', '5/4', '7/4', '3/8',
+    '5/8', '6/8', '7/8', '9/8', '12/8', markerSignature])]);
   let sourceMarkerMeasure = $derived(measureAt(project, Math.min(sourceCursorTick, Math.max(0, workingTicks - 1))));
   let gridBoundaries = $derived(barBoundaries(project, barsForTicks(project, gridTicks)));
   let scoreBoundaries = $derived(barBoundaries(project, editorBars));
@@ -456,6 +463,7 @@
   let busy = $derived(playing || transportLocked);
 
   let elapsed = $derived(tempo.secondsAt(positionTick));
+  let clockTenths = $derived(Math.floor(elapsed * 10));
   let showPause = $derived(playing && (loop || positionTick < totalTicks));
   let frame = 0;
   let lastFrameRefresh = -Infinity;
@@ -790,6 +798,7 @@
       sourceSeekPending = false;
 
     workspaceView = view;
+    arrangementDrag = false;
     editorTool = 'edit';
     arrangementActionsOpen = false;
     noteActionsOpen = false;
@@ -1659,6 +1668,7 @@
     if (!playing || !engine)
       return;
 
+    engine.budget.frame(timestamp, document.hidden);
     if (!document.hidden && shouldRefreshPlayhead(lastFrameRefresh, timestamp) &&
       (!engine.budget.reduced || timestamp-lastFrameRefresh>=100)) {
       lastFrameRefresh = timestamp;
@@ -1670,6 +1680,11 @@
       // source cursor only needs updating on pause, seek and completion.
     }
     frame = requestAnimationFrame(frameUpdate);
+  }
+
+  function resetFrameSample(){
+    // Background tabs can stop requesting frames altogether.
+    engine?.budget.frame(performance.now(),true);
   }
 
   function finish() {
@@ -1715,6 +1730,7 @@
     if (loop && (positionTick < loopStart || positionTick >= loopEnd))
       positionTick = loopStart;
 
+    arrangementDrag = false;
     starting = true;
     error = '';
 
@@ -2831,15 +2847,14 @@
     function updateLayout() {
       const next = query.matches;
 
-      if (next && (loop || metronome)) {
-        // A running desktop session has already scheduled loop/click events.
+      if (next && !compact && metronome) {
+        // A desktop session may already have scheduled metronome clicks.
         // Cancel it before switching to the simpler mobile transport.
         if (playing)
           pause();
         else if (starting)
           stop();
 
-        loop = false;
         metronome = false;
       }
 
@@ -2851,6 +2866,7 @@
           editorTool = 'edit';
         }
         arrangementActionsOpen = false;
+        arrangementDrag = false;
       }
 
       compact = next;
@@ -2860,10 +2876,14 @@
     updateLayout();
     query.addEventListener('change', updateLayout);
     expandedQuery.addEventListener('change', updateLayout);
+    // WebKit can deliver the width and height media changes in different
+    // frames during rotation. Reconcile both values after the viewport settles.
+    window.addEventListener('resize', updateLayout);
 
     return () => {
       query.removeEventListener('change', updateLayout);
       expandedQuery.removeEventListener('change', updateLayout);
+      window.removeEventListener('resize', updateLayout);
     };
   });
 
@@ -3102,11 +3122,11 @@
   </label>
 
   <label>
-    <span class="meter-label" title="Change the meter from the bar containing the playback marker; existing note timing stays fixed">Meter · {markerMeasure.bar + 1}</span>
+    <span class="meter-label" title="Change the meter from the bar containing the playback marker; existing note timing stays fixed">Meter · {markerBar + 1}</span>
 
     <select
-      aria-label={`Time signature at bar ${markerMeasure.bar + 1}`}
-      value={markerMeasure.meter.join('/')}
+      aria-label={`Time signature at bar ${markerBar + 1}`}
+      value={markerSignature}
       disabled={busy}
       onchange={(event) => {
         const [numerator, denominator] = event.currentTarget.value.split('/').map(Number);
@@ -3114,16 +3134,14 @@
         changeMeter([numerator, denominator]);
       }}
     >
-      {#each [
-        ...new Set(['2/4', '3/4', '4/4', '5/4', '7/4', '3/8', '5/8', '6/8', '7/8', '9/8', '12/8', markerMeasure.meter.join('/')])
-      ] as meter}
+      {#each meterOptions as meter}
         <option value={meter}>{meter}</option>
       {/each}
     </select>
   </label>
 
   {#if project.meterChanges?.length}
-    <button title="Remove the meter change at this bar" disabled={busy || !project.meterChanges.some(change => change.bar === markerMeasure.bar)} onclick={() => changeMeter(null)}>Reset meter</button>
+    <button title="Remove the meter change at this bar" disabled={busy || !project.meterChanges.some(change => change.bar === markerBar)} onclick={() => changeMeter(null)}>Reset meter</button>
   {/if}
 
   {@render durationFields(view)}
@@ -3226,6 +3244,7 @@
   </div>
 {/if}
 
+<svelte:document onvisibilitychange={resetFrameSample} />
 <svelte:window onkeydown={keyboard} onclick={closeMenus}></svelte:window>
 
 <div class="studio" class:mobile-studio={compact} class:tablet-studio={tablet} class:tablet-sidebar={compact && showSidebar}>
@@ -3235,7 +3254,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.63.2">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.63.3">Schreger</div>
 
       <input
         class="project-name"
@@ -3319,7 +3338,7 @@
       </button>
 
       <span class="clock">
-        {Math.floor(elapsed / 60).toString().padStart(2, '0')}:{Math.floor(elapsed % 60).toString().padStart(2, '0')}.{Math.floor(elapsed % 1 * 10)}
+        {Math.floor(clockTenths / 600).toString().padStart(2, '0')}:{Math.floor(clockTenths / 10 % 60).toString().padStart(2, '0')}.{clockTenths % 10}
       </span>
 
       <div class="transport-settings">
@@ -3342,7 +3361,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.63.2">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.63.3">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3406,7 +3425,7 @@
           <button class="mobile-icon mobile-pan" class:engaged={editorTool === 'pan'}
             aria-label="Pan" aria-pressed={editorTool === 'pan'}
             title={editorTool === 'pan' ? 'Pan on: drag to scroll. Tap to edit.' : 'Pan: drag to scroll'}
-            onclick={() => editorTool = editorTool === 'pan' ? 'edit' : 'pan'}>
+            onclick={() => { arrangementDrag = false; editorTool = editorTool === 'pan' ? 'edit' : 'pan'; }}>
             <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3" />
             </svg>
@@ -3599,18 +3618,30 @@
     {/if}
 
     <main class="center">
-      {#if compact}
+      {#snippet touchTools()}
         <div class="touch-edit-row" role="group" aria-label="Touch editing tools">
+          {#if workspaceView === 'arrangement'}
+            <button class:engaged={arrangementDrag && !busy} aria-pressed={arrangementDrag && !busy} disabled={busy}
+              aria-label="Drag sections and clips" title="Drag to move or trim clips and draw loops. Turn off to scroll."
+              onclick={() => { arrangementDrag = !arrangementDrag; editorTool = 'edit'; }}>Drag</button>
+          {/if}
           <button class:engaged={editorTool === 'select'} aria-pressed={editorTool === 'select'} disabled={busy}
-            onclick={() => editorTool = editorTool === 'select' ? 'edit' : 'select'}>Select</button>
+            onclick={() => { arrangementDrag = false; editorTool = editorTool === 'select' ? 'edit' : 'select'; }}>Select</button>
           <button disabled={busy} onclick={event => workspaceView === 'arrangement' ? void showArrangementActions(event) : showNoteActions()}>Actions</button>
-          <span>{editorTool === 'pan' ? 'Pan' : editorTool === 'select' ? 'Select' : 'Edit'}</span>
+          {#if workspaceView === 'editor'}
+            <span>{editorTool === 'pan' ? 'Pan' : editorTool === 'select' ? 'Select' : 'Edit'}</span>
+          {:else}
+            <span class="touch-hint">{editorTool === 'pan' ? 'Pan only' : arrangementDrag && !busy ? 'Drag to edit' : 'Swipe to scroll'}</span>
+          {/if}
         </div>
+      {/snippet}
+      {#if compact && workspaceView === 'editor'}
+        {@render touchTools()}
       {/if}
       {#if workspaceView === 'arrangement'}
         {#key arrangementView}
           <ArrangementEditor
-            {project} {compact} bind:sectionMenuOpen={arrangementActionsOpen} tool={editorTool} selectedId={selected.id} zoom={preferences.arrangementZoom} resetVersion={rewindVersion} memory={arrangementView}
+            {project} {compact} tools={touchTools} touchDrag={arrangementDrag && !busy} bind:sectionMenuOpen={arrangementActionsOpen} tool={editorTool} selectedId={selected.id} zoom={preferences.arrangementZoom} resetVersion={rewindVersion} memory={arrangementView}
             position={positionTick} {loop} {loopStart} {loopEnd} {colors}
             disabled={busy} seekDisabled={transportLocked} onZoom={zoomArrangement}
             onSeek={seek} onLoop={setLoopRegion} onSelectTrack={selectTrack} onOpenTrack={openTrackSection}

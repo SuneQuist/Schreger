@@ -22,7 +22,7 @@
     const ctx=engine?.voiceContext, levels=engine?.healthMeters, budget=engine?.budget;
     const latency=ctx?.outputLatency;
     return {
-      release:'RC63.2',build:document.querySelector<HTMLMetaElement>('meta[name="schreger-build"]')?.content??'development',
+      release:'RC63.3',build:document.querySelector<HTMLMetaElement>('meta[name="schreger-build"]')?.content??'development',
       worker,capabilities:capabilities(),
       state:loading?'loading':status??(ready?(playing||engine?.live?'playing':'ready'):'off'),
       context:ctx?.state??'none',rate:ctx?.sampleRate,clock:ctx?.currentTime,
@@ -32,6 +32,8 @@
         bank:id==='generaluser'?'GeneralUser GS':'Local bank '+(i+1), outputs, voices, channels, routes, inserts
       }))??[],
       mode, reduced:budget?.reduced??mode==='compatibility',latePercent:budget?.latePercent,
+      maxTimerGapMs:budget?.maxTimerGapMs,maxFrameGapMs:budget?.maxFrameGapMs,
+      slowFrames:budget?.slowFrames,lateBatches:budget?.lateBatches,maxNoteDelayMs:budget?.maxNoteDelayMs,
       misses:budget?.misses,changes:budget?.changes,interruptions,failures,history
     };
   }
@@ -94,7 +96,7 @@
     try{await navigator.clipboard.writeText(report());feedback='Report copied.';}
     catch{feedback='Clipboard unavailable. Download the report instead.';}
   }
-  function download(){downloadFile(new Blob([report()],{type:'application/json'}),'Schreger-RC63-2-audio','json');}
+  function download(){downloadFile(new Blob([report()],{type:'application/json'}),'Schreger-RC63-3-audio','json');}
   const db=(v?:number)=>v===undefined?'—':Number.isFinite(v)?v.toFixed(1):'−∞';
 </script>
 
@@ -138,13 +140,16 @@
       <details>
         <summary>Device and build details</summary>
         <dl>
+          <dt>Longest frame gap</dt><dd>{info.maxFrameGapMs||'—'}{info.maxFrameGapMs?' ms':''}</dd>
+          <dt>Longest timer gap</dt><dd>{info.maxTimerGapMs||'—'}{info.maxTimerGapMs?' ms':''}</dd>
+          <dt>Overdue note batches</dt><dd>{info.lateBatches??'—'}{info.lateBatches?' · up to '+info.maxNoteDelayMs+' ms':''}</dd>
           <dt>Secure context</dt><dd>{info.capabilities.secure?'Yes':'No'}</dd>
           <dt>Web Audio / Worklet</dt><dd>{info.capabilities.audio?'Yes':'No'} / {info.capabilities.worklets?'Yes':'No'}</dd>
           <dt>Audio session</dt><dd>{info.capabilities.audioSession}</dd>
-          <dt>Build</dt><dd>RC63.2 · {info.build}</dd>
+          <dt>Build</dt><dd>RC63.3 · {info.build}</dd>
           <dt>Offline worker</dt><dd>{worker}</dd>
         </dl>
-        <small>Late calls estimate scheduling pressure over the last 100 callbacks. Audio-thread CPU use is unavailable.</small>
+        <small>Frame and timer gaps cover the latest playback. A note batch counts as overdue when the first event is over 5 ms late. These readings cannot measure speaker delay.</small>
         {#each history as event}<small>{event.at.slice(11,19)} UTC · {event.reason}</small>{/each}
         <a href={import.meta.env.BASE_URL+'apple-audio-check.html'} target="_blank" rel="noopener noreferrer">Open seven audio checks ↗</a>
       </details>

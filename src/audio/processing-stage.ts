@@ -20,6 +20,7 @@ export function flushWorklet(node:AudioWorkletNode) {
 export type ProcessingMessage =
   | { type: 'settings'; value?: ProcessingSettings }
   | { type: 'relaxed'; value:boolean }
+  | { type: 'truePeakDisplay'; value:boolean }
   | { type: 'monitor'; value: boolean }
   | { type: 'compare'; value: boolean }
   | { type: 'start'; frame: number }
@@ -71,6 +72,7 @@ export class ProcessingStage {
     this.node = node;
     node.port.onmessage = ({ data }: MessageEvent<MeterReading>) => { this.reading = data; };
     this.send({ type: 'monitor', value:this.monitor });
+    if (this.safety && this.monitor) this.send({ type: 'truePeakDisplay', value: false });
     this.from.disconnect(this.destination);
     this.from.connect(node, 0, 0);
     if (this.safety) {
@@ -80,6 +82,20 @@ export class ProcessingStage {
       this.raw.connect(this.dryDelay).connect(node, 0, 1);
     } else this.raw.connect(node, 0, 1);
     node.connect(this.destination);
+  }
+
+  // Only the master is permanently connected. Keep its Health meters and
+  // integrated loudness running, and pay for 4× peak interpolation only
+  // while a live analyser is attached. Overlapping taps can close in any order.
+  private displays=0;
+  showTruePeak() {
+    if (++this.displays===1) this.send({ type:'truePeakDisplay', value:true });
+    let closed=false;
+    return () => {
+      if(closed)return;
+      closed=true;
+      if(--this.displays===0) this.send({ type:'truePeakDisplay', value:false });
+    };
   }
 
   private relaxed=false;
@@ -111,6 +127,7 @@ export class ProcessingStage {
       this.node.port.onmessage = null;
       this.raw.disconnect(this.dryDelay ?? this.node);
       this.node.disconnect();
+      this.node = undefined;
       this.dryDelay?.disconnect();
     }
     this.from.disconnect();

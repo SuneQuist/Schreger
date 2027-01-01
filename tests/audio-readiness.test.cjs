@@ -94,3 +94,29 @@ test('retired processors cannot abort a replacement on the same live device',()=
   assert.equal(calls.length,1);assert.match(calls[0][1],/New stopped/);
   guard.close();
 });
+
+test('health separates visible frame stalls, late timers and overdue events across playback sessions',()=>{
+  const b=new LiveBudget();
+  b.frame(14,false);
+  b.frame(30,false);
+  b.frame(40,true);
+  b.frame(9000,false);
+  assert.equal(b.maxFrameGapMs,16);
+  b.frame(9204,false);
+  assert.equal(b.slowFrames,1);
+  assert.equal(b.maxFrameGapMs,204);
+  b.sample(200,20);
+  b.sample(283.1,20);
+  assert.equal(b.maxTimerGapMs,83);
+  b.dueNote(-.1);
+  b.dueNote(.005);
+  assert.equal(b.lateBatches,0);
+  b.dueNote(.034);
+  b.dueNote(.010);
+  assert.equal(b.lateBatches,2);
+  assert.equal(b.maxNoteDelayMs,34);
+  b.reset();
+  b.frame(10000,false);
+  b.sample(10000,20);
+  assert.deepEqual([b.slowFrames,b.maxFrameGapMs,b.maxTimerGapMs,b.lateBatches,b.maxNoteDelayMs],[0,0,0,0,0]);
+});

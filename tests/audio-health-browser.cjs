@@ -71,6 +71,10 @@ async function run(kind,url){
     });
     const slow=await report('pressure');
     assert.ok(slow.reduced && slow.misses>=3,JSON.stringify(slow));
+    assert.ok(slow.maxTimerGapMs>=60 && slow.maxFrameGapMs>0,JSON.stringify(slow));
+    assert.ok(Number.isInteger(slow.lateBatches) && slow.lateBatches>=0);
+    assert.ok(Number.isInteger(slow.maxNoteDelayMs) && slow.maxNoteDelayMs>=0);
+    pass('timer, frame and overdue-event measurements present');
     await panel.locator('select').selectOption('full');
     assert.equal((await report('full')).reduced,false);
     await panel.locator('select').selectOption('compatibility');

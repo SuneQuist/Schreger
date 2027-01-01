@@ -205,3 +205,86 @@ test('first offline batch waits for every instrument effect port before renderin
   assert.equal(waiting.length,1);
   ack();await next;
 });
+
+test('Closing the display keeps PCM, A/B gain, loudness and limiter state exact through edits',()=>{
+  for(const hz of [44100,48000,96000]){
+    const reference=new StereoProcessor(hz),candidate=new StereoProcessor(hz);
+    candidate.truePeakDisplay=false;
+    const run=(count)=>{
+      const lengths=[128,64,256,47];
+      for(let j=0;j<count;j++){
+        const n=lengths[j%lengths.length];
+        const left=Float32Array.from({length:n},(_,i)=>.71*Math.sin((i+13*j)*.92));
+        const right=Float32Array.from(left,x=>x*-.34);
+        const dryLeft=Float32Array.from(left,x=>x*.35);
+        const dryRight=Float32Array.from(right,x=>x*.57);
+        const render=p=>{
+          const l=new Float32Array(n),r=new Float32Array(n);
+          p.process(left,right,l,r,dryLeft,dryRight);
+          return [l,r];
+        };
+        assert.deepEqual(render(candidate),render(reference));
+      }
+      const {truePeak,...expected}=reference.meters();
+      const {truePeak:hidden,...actual}=candidate.meters();
+      assert.equal(hidden,-Infinity);
+      assert.ok(Number.isFinite(truePeak));
+      assert.deepEqual(actual,expected);
+    };
+    const settings=defaultProcessing(true);
+    for(const p of [candidate,reference])p.set(settings);
+    run(350);
+    for(const p of [candidate,reference])p.compare(true);
+    run(75);
+    for(const p of [candidate,reference]){p.compare(false);p.reset();}
+    run(20);
+    settings.eq=slapEq();
+    settings.compressor=slapCompressor();
+    Object.assign(settings.limiter,{enabled:true,truePeak:true,input:10,threshold:-16});
+    for(const p of [candidate,reference])p.set(settings);
+    run(100);
+    for(const p of [candidate,reference])p.set(undefined);
+    run(15);
+    for(const p of [candidate,reference])p.reset();
+    run(20);
+    candidate.truePeakDisplay=true;
+    const wave=i=>1.3*Math.sin(Math.PI*.25+i*Math.PI/2);
+    assert.deepEqual(feed(candidate,6000,wave),feed(reference,6000,wave));
+    assert.ok(candidate.meters().truePeak>2);
+  }
+});
+
+test('Overlapping peak displays share the interpolator and release it exactly once',()=>{
+  const {ProcessingStage}=load('audio/processing-stage');
+  const stage=new ProcessingStage({context:{startRendering(){}},connect(){}},{},{},'insert');
+  const sent=[];
+  stage.node={port:{postMessage:m=>sent.push(m)}};
+  const first=stage.showTruePeak(),second=stage.showTruePeak();
+  first();first();
+  assert.deepEqual(sent,[{type:'truePeakDisplay',value:true}]);
+  second();second();
+  const next=stage.showTruePeak();
+  next();
+  assert.deepEqual(sent.map(m=>m.value),[true,false,true,false]);
+});
+
+test('Opening the peak display mid-note recovers the full interpolation history',()=>{
+  for(const processing of [false,true]){
+    const visible=new StereoProcessor(rate),lazy=new StereoProcessor(rate);
+    const s=defaultProcessing(true);
+    Object.assign(s.limiter,{enabled:processing,input:4,lookahead:0});
+    lazy.truePeakDisplay=false;
+    for(const p of [visible,lazy])p.set(s);
+    for(const n of [128,77,5,3]){
+      const signal=i=>.76*Math.sin(i*.65+n);
+      assert.deepEqual(feed(lazy,n,signal,signal,n),feed(visible,n,signal,signal,n));
+    }
+    visible.meters();lazy.meters();
+    lazy.truePeakDisplay=true;
+    for(let i=0;i<20;i++){
+      const signal=()=>.001;
+      assert.deepEqual(feed(lazy,1,signal),feed(visible,1,signal));
+      assert.deepEqual(lazy.meters(),visible.meters());
+    }
+  }
+});

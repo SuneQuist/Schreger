@@ -142,13 +142,38 @@ export class LiveBudget {
   private limited=false;
   misses=0;
   changes=0;
+  private lastFrame?:number;
+  maxTimerGapMs=0;
+  maxFrameGapMs=0;
+  slowFrames=0;
+  lateBatches=0;
+  maxNoteDelayMs=0;
+  frame(time:number,hidden:boolean){
+    const was=this.lastFrame;
+    this.lastFrame=hidden?undefined:time;
+    if(hidden || was===undefined)return;
+    const gap=time-was;
+    if(gap>100)this.slowFrames++;
+    this.maxFrameGapMs=Math.max(this.maxFrameGapMs,Math.round(gap));
+  }
+  dueNote(delaySeconds:number){
+    if(delaySeconds<=.005)return;
+    this.lateBatches++;
+    this.maxNoteDelayMs=Math.max(this.maxNoteDelayMs,Math.round(delaySeconds*1000));
+  }
   get reduced(){return this.mode==='compatibility'||(this.mode==='automatic' && this.limited);}
   get latePercent(){return this.late.length?Math.round(this.late.reduce((s,n)=>s+n,0)*100/this.late.length):null;}
-  reset(){this.last=undefined;this.late=[];this.limited=false;}
+  reset(){
+    this.last=this.lastFrame=undefined;
+    this.late=[];this.limited=false;
+    this.maxTimerGapMs=this.maxFrameGapMs=this.slowFrames=0;
+    this.lateBatches=this.maxNoteDelayMs=0;
+  }
   sample(now:number,interval:number){
     const was=this.last;
     this.last=now;
     if(was===undefined)return;
+    this.maxTimerGapMs=Math.max(this.maxTimerGapMs,Math.round(now-was));
     const delayed=Number(now-was>interval*2);
     this.misses+=delayed;
     this.late.push(delayed);

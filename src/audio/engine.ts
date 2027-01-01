@@ -449,7 +449,9 @@ export class AudioEngine {
   }
 
   openMasterMonitor(): OutputMonitor {
-    return monitorOutput(this.context, this.limiter);
+    const tap = monitorOutput(this.context, this.limiter);
+    const hide = this.effects?.stage.showTruePeak();
+    return { analyser:tap.analyser, close() { hide?.(); tap.close(); } };
   }
 
   openMonitor(track: Track, report: (status: string) => void, sectionId?: string): OutputMonitor {
@@ -465,6 +467,7 @@ export class AudioEngine {
     silent.gain.value = 0;
     tap.analyser.connect(silent);
     silent.connect(this.context.destination);
+    const hideMasterPeak = this.effects?.stage.showTruePeak();
 
     let closed = false;
 
@@ -503,6 +506,7 @@ export class AudioEngine {
         } catch (error) {
           console.warn('Could not destroy the closing instrument monitor.', error);
         } finally {
+          hideMasterPeak?.();
           tap.close();
           source.disconnect();
           silent.disconnect();
@@ -1353,6 +1357,10 @@ export class AudioEngine {
     const horizon = now + LOOKAHEAD_SECONDS;
     for (const player of session.audio) player.pump(now, horizon);
     let next = session.cursor.peek();
+
+    // Separate a late timer from a genuinely overdue MIDI event. A long
+    // gap during a rest or inside the lookahead reserve need not delay sound.
+    if (next) this.budget.dueNote(now - (session.start + next.time));
 
     // An export must not silently shift notes when browser timers are throttled.
     if (this.recording && next && now - (session.start + next.time) > .05) {

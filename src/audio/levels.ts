@@ -56,36 +56,42 @@ export class KWeight {
 // 4x polyphase interpolation. The actual sample supplies phase 0, the
 // remaining phases are normalized Blackman-windowed sinc kernels. This is
 // an estimate of reconstruction peaks, not a certified hardware meter.
-const TAPS = 16;
+export const PEAK_TAPS = 16;
 function phase(fraction: number) {
-  const values = new Float64Array(TAPS);
+  const values = new Float64Array(PEAK_TAPS);
   let sum = 0;
-  for (let i = 0; i < TAPS; i++) {
-    const distance = i - (TAPS / 2 - 1 + fraction);
-    const x = Math.PI * distance, w = x / (TAPS / 2);
+  for (let i = 0; i < PEAK_TAPS; i++) {
+    const distance = i - (PEAK_TAPS / 2 - 1 + fraction);
+    const x = Math.PI * distance, w = x / (PEAK_TAPS / 2);
     values[i] = Math.sin(x) / x * (.42 + .5 * Math.cos(w) + .08 * Math.cos(2 * w));
     sum += values[i];
   }
-  for (let i = 0; i < TAPS; i++) values[i] /= sum;
+  for (let i = 0; i < PEAK_TAPS; i++) values[i] /= sum;
   return values;
 }
 const a = phase(.25), b = phase(.5), c = phase(.75);
 export class Peak4x {
-  private left = new Float64Array(2 * TAPS);
-  private right = new Float64Array(2 * TAPS);
+  private left = new Float64Array(2 * PEAK_TAPS);
+  private right = new Float64Array(2 * PEAK_TAPS);
   private cursor = 0;
   reset() {
     this.left.fill(0);
     this.right.fill(0);
     this.cursor = 0;
   }
-  next(l: number, r: number) {
+  // Keep the most recent reconstruction window even when nobody reads
+  // true peak, so opening the display mid-note never pads it with silence.
+  push(l: number, r: number) {
     const { left, right, cursor } = this;
-    left[cursor] = left[cursor + TAPS] = l;
-    right[cursor] = right[cursor + TAPS] = r;
-    this.cursor = (cursor + 1) & (TAPS - 1);
+    left[cursor] = left[cursor + PEAK_TAPS] = l;
+    right[cursor] = right[cursor + PEAK_TAPS] = r;
+    this.cursor = (cursor + 1) & (PEAK_TAPS - 1);
+  }
+  next(l: number, r: number) {
+    this.push(l,r);
+    const { left, right } = this;
     let la = 0, lb = 0, lc = 0, ra = 0, rb = 0, rc = 0;
-    for (let i = 0; i < TAPS; i++) {
+    for (let i = 0; i < PEAK_TAPS; i++) {
       const x = left[this.cursor + i], y = right[this.cursor + i];
       la += x * a[i]; lb += x * b[i]; lc += x * c[i];
       ra += y * a[i]; rb += y * b[i]; rc += y * c[i];

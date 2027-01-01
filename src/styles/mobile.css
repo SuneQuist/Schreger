@@ -679,3 +679,111 @@
 @media (max-width: 470px) {
   .mobile-toolbar { flex-wrap: wrap; row-gap: 4px; }
 }
+
+/* Keep the timeline controls within the usable width, including a tablet
+   sidebar. On narrow phones the two rows divide editing from navigation. */
+.mobile-studio .arrangement-workspace {
+  container: arrangement / inline-size;
+  padding: 4px;
+}
+.mobile-studio .compact-arrangement-navigation {
+  align-items: center;
+  gap: 5px;
+  padding-bottom: 5px;
+}
+.compact-arrangement-navigation .touch-edit-row {
+  flex: 1 1 100%;
+  gap: 5px;
+}
+.compact-arrangement-navigation button {
+  min-height: 38px;
+  font-size: 14px;
+  padding-inline: 9px;
+}
+.compact-arrangement-navigation .zoom-controls button:not(.zoom-reset) { min-width: 38px; }
+.compact-arrangement-navigation .touch-hint { padding-right: 4px; }
+.compact-arrangement-navigation > button { flex: 1; }
+.mobile-studio .arrangement-workspace .arrangement-viewport { margin: 0; }
+@container arrangement (min-width: 462px) {
+  .compact-arrangement-navigation .touch-edit-row { flex: 1 1 185px; }
+  .compact-arrangement-navigation > button { flex: none; }
+  .compact-arrangement-navigation .touch-hint { display: none; }
+}
+@container arrangement (min-width: 590px) {
+  .compact-arrangement-navigation .touch-hint { display: block; margin-inline: 10px auto; }
+}
+@container arrangement (max-width: 325px) {
+  .compact-arrangement-navigation .touch-hint { font-size: 11px; }
+  .compact-arrangement-navigation button { padding-inline: 6px; }
+}
+@container arrangement (max-width: 278px) {
+  .compact-arrangement-navigation .touch-hint { display:none; }
+}
+
+.mobile-studio .mobile-listening select { font-size: 16px; }
+.mobile-studio .studio-toolbar { container: toolbar / inline-size; }
+.mobile-studio .section-action-options {
+  top: max(env(safe-area-inset-top, 0px), 8dvh);
+  max-width: calc(100vw - 20px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-height: calc(84dvh - env(safe-area-inset-bottom, 0px));
+  overscroll-behavior: contain;
+}
+
+/* Phone landscape. Keep transport, Undo and Settings accessible with a
+   single row of controls. Let the safe area determine which groups fit. */
+@media (orientation: landscape) and (max-height: 540px) {
+  .mobile-studio .studio-toolbar { padding: 4px 6px; }
+  .mobile-studio .center { padding: 3px; }
+  .mobile-studio .mobile-header {
+    display: flex;
+    flex-flow: row wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4px;
+    padding-bottom: 4px;
+  }
+  .mobile-studio .mobile-brand-row { display: contents; }
+  .mobile-studio .mobile-header .brand { display: none; font-size: 24px; }
+  .mobile-studio .mobile-header .mobile-toolbar {
+    width: auto;
+    flex: none;
+    gap: 5px;
+  }
+  .mobile-studio .mobile-history { order: 2; }
+  .mobile-studio .mobile-header .mobile-icon { width: 40px; min-height: 40px; }
+  .mobile-studio .mobile-instrument-controls { gap: 4px; }
+  .mobile-studio .mobile-track-bar .mini,
+  .mobile-studio .mobile-track-bar .mobile-track-select,
+  .mobile-studio .listening-modes button { min-height: 38px; }
+  .mobile-studio .mobile-listening { grid-template-columns: minmax(0, 1fr) minmax(96px, 32%); }
+  .mobile-studio .mobile-listening button { padding-inline: 4px; font-size: 14px; }
+  .mobile-studio .compact-arrangement-navigation button { min-height: 36px; }
+  @container toolbar (min-width: 644px) {
+    .mobile-studio .mobile-header .brand { display: block; }
+    .mobile-studio .mobile-instrument-controls { grid-template-columns: minmax(0,1fr) minmax(266px,40%); }
+  }
+  @container toolbar (min-width: 504px) and (max-width: 643.98px) {
+    .mobile-studio .mobile-header { justify-content: space-between; }
+    .mobile-studio .mobile-instrument-controls { grid-template-columns: minmax(0,1fr) 241px; }
+    .mobile-studio .mobile-track-bar { grid-template-columns: minmax(0,1fr) auto auto; gap: 3px; }
+    .mobile-studio .mobile-track-bar .mobile-track-select { grid-column: auto; }
+    .mobile-studio .mobile-track-bar .mini { width: clamp(30px,5.9vw,38px); flex: none; }
+    .mobile-studio .mobile-listening { grid-template-columns: 1fr 90px; gap: 3px; }
+    .mobile-studio .mobile-listening select { font-size: 15px; }
+  }
+  @container toolbar (max-width: 503.98px) {
+    .mobile-studio .mobile-header .mobile-icon { width: max(29px,calc((100cqw - 25px) / 12)); }
+    .mobile-studio .mobile-header .mobile-toolbar { gap: 3px; }
+  }
+}
+
+/* If space is exceptionally short or a status message is open, allow the
+   shell to scroll to the editor instead of clipping it out of reach. */
+.mobile-studio:has(.update-notice),
+.mobile-studio:has(.export-progress) { overflow-y: auto; }
+.mobile-studio:has(.update-notice) .workspace,
+.mobile-studio:has(.export-progress) .workspace { min-height: min(250px, 68dvh); }
+@media (max-height: 375px) {
+  .studio.mobile-studio { overflow-y: auto; }
+  .mobile-studio .workspace { min-height: 165px; }
+}

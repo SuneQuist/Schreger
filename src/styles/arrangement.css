@@ -212,7 +212,41 @@
 }
 
 .arrangement-content {
+  position: relative;
+  isolation: isolate;
   min-width: 0;
+}
+
+.arrangement-content > .playhead {
+  left: 0;
+  z-index: 2;
+}
+
+/* The ruler and track labels stay readable above the shared playhead. */
+.arrangement-content > .timeline-ruler,
+.arrangement-content > .tempo-lane,
+.arrangement-track-name {
+  z-index: 3;
+}
+
+.mobile-studio .arrangement-content > .timeline-ruler {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+
+/* Restore native scrolling on every hit surface. A child with touch-action
+   none would otherwise block even a swipe across a fully occupied lane. */
+.arrangement-viewport.native-touch,
+.arrangement-viewport.native-touch :is(.timeline-ruler, .arrangement-section, .audio-clip, .movable-tempo, .lane-background) {
+  touch-action: manipulation;
+  touch-action: pan-x pan-y;
+  -webkit-touch-callout: none;
+}
+
+.arrangement-viewport.native-touch :is(.arrangement-track-name, .section-lane) {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .arrangement-heading {
@@ -325,6 +359,7 @@
 }
 
 .arrangement-track-name {
+  background: var(--panel);
   position: sticky;
   left: 0;
   width: max-content;
@@ -409,14 +444,6 @@ button.arrangement-section.chosen {
   position: absolute;
   inset: 19px 0 0;
   pointer-events: none;
-}
-
-.section-note {
-  position: absolute;
-  height: 3px;
-  min-width: 1px;
-  background: var(--section-color);
-  border-radius: 1px;
 }
 
 .section-handle {

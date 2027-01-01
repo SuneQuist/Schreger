@@ -1,8 +1,8 @@
 import type { DynamicsProbe } from './probe';
-import { coefficients, defaultProcessing, eqCompensation, type EqBand, type ProcessingSettings,
+import { coefficients, defaultProcessing, eqCompensation, hasProcessing, type EqBand, type ProcessingSettings,
   type MeterReading } from '../core/processing';
 import { Compressor, Limiter } from './dynamics';
-import { amplitude, db, KWeight, Loudness, Peak4x, StereoBiquad } from './levels';
+import { amplitude, db, KWeight, Loudness, Peak4x, PEAK_TAPS, StereoBiquad } from './levels';
 
 const clean = defaultProcessing();
 
@@ -70,6 +70,9 @@ export class StereoProcessor {
   private loudness: Loudness;
   private monitorWeight: KWeight;
   private peak4 = new Peak4x();
+  private measureTruePeak = true;
+  private configured = false;
+  private transparent = true;
   private input = 0;
   private compressorInput = 0;
   private compressorOutput = 0;
@@ -94,6 +97,14 @@ export class StereoProcessor {
     this.loudness = new Loudness(rate);
   }
 
+  // This is the display-only interpolator. Limiter.next has its own,
+  // independent detector that is always active for true-peak limiting.
+  set truePeakDisplay(enabled:boolean) {
+    if(this.measureTruePeak === enabled)return;
+    this.measureTruePeak=enabled;
+    this.intersample=0;
+  }
+
   get monitoring() { return this.observe; }
   set monitoring(value: boolean) {
     if (this.observe === value) return;
@@ -102,6 +113,10 @@ export class StereoProcessor {
   }
 
   set(settings: ProcessingSettings = clean) {
+    // After any live change the full chain owns the state until reset.
+    // Even switching an effect off can leave a crossfade or gain ramp.
+    this.configured = hasProcessing(settings);
+    if (this.configured) this.transparent = false;
     const eq = settings.eq;
     this.bands.forEach((stage, i) => stage.set(eq.enabled ? eq.bands[i] : undefined, this.initial));
     this.target = amplitude(eqCompensation(eq, this.rate));
@@ -110,7 +125,10 @@ export class StereoProcessor {
     this.limiter.set(settings.limiter, this.initial);
   }
 
-  compare(dry: boolean) { this.dry = dry; }
+  compare(dry: boolean) {
+    this.dry = dry;
+    if (dry) this.transparent = false;
+  }
 
   private clearInterval() {
     this.input = this.output = this.intersample = this.power = this.samples = 0;
@@ -136,7 +154,39 @@ export class StereoProcessor {
     this.dryEnergy = this.wetEnergy = 0;
     this.match = this.dryMatch = 1;
     this.blend = this.dry ? 1 : 0;
+    this.transparent = !this.configured && !this.dry;
     this.initial = true;
+  }
+
+  // In the default master chain the same sample passes every insert.
+  // Compute one peak instead of five. Keep the two loudness histories and
+  // match gain current for a later A/B or live settings change.
+  private pass(left: Float32Array, right: Float32Array, outL: Float32Array, outR: Float32Array,
+    dryL:Float32Array, dryR:Float32Array) {
+    let peak = 0;
+    let { dryEnergy, wetEnergy, match, power } = this;
+    const { energyStep, matchStep, dryMatch, dryWeight, wetWeight, loudness, monitorWeight } = this;
+    for (let i=0;i<left.length;i++) {
+      const l=left[i], r=right[i];
+      dryEnergy += (dryWeight.power(dryL[i],dryR[i])-dryEnergy)*energyStep;
+      wetEnergy += (wetWeight.power(l,r)-wetEnergy)*energyStep;
+      match += (dryMatch-match)*matchStep;
+      peak = Math.max(peak,Math.abs(l),Math.abs(r));
+      power += (l*l+r*r)*.5;
+      loudness.add(monitorWeight.power(l,r));
+    }
+    for (let i=Math.max(0,left.length-PEAK_TAPS);i<left.length;i++) this.peak4.push(left[i],right[i]);
+    outL.set(left);
+    outR.set(right);
+    this.dryEnergy=dryEnergy;
+    this.wetEnergy=wetEnergy;
+    this.match=match;
+    this.power=power;
+    this.input=Math.max(this.input,peak);
+    this.compressorInput=Math.max(this.compressorInput,peak);
+    this.compressorOutput=Math.max(this.compressorOutput,peak);
+    this.limiterInput=Math.max(this.limiterInput,peak);
+    this.output=Math.max(this.output,peak);
   }
 
   // The optional dry pair can be tapped ahead of other instrument processing.
@@ -148,7 +198,10 @@ export class StereoProcessor {
     const dryTarget = this.dry ? 1 : 0;
     const eq = bands[0].active || bands[1].active || bands[2].active ||
       bands[3].active || bands[4].active || bands[5].active;
-    for (let i = 0; i < left.length; i++) {
+    if (this.transparent && this.observe && !this.measureTruePeak && !probe &&
+        dryL?.length === left.length && dryR?.length === left.length) {
+      this.pass(left,right,outL,outR,dryL,dryR);
+    } else for (let i = 0; i < left.length; i++) {
       const rawL = dryL?.[i] ?? left[i], rawR = dryR?.[i] ?? right[i];
       let l = left[i], r = right[i];
       if (this.observe) this.input = Math.max(this.input, Math.abs(l), Math.abs(r));
@@ -182,7 +235,8 @@ export class StereoProcessor {
       r = outR[i] = this.limiter.right;
       if (this.observe) {
         this.output = Math.max(this.output, Math.abs(l), Math.abs(r));
-        this.intersample = Math.max(this.intersample, this.peak4.next(l, r));
+        if (this.measureTruePeak) this.intersample = Math.max(this.intersample, this.peak4.next(l, r));
+        else if (i>=left.length-PEAK_TAPS) this.peak4.push(l,r);
         this.power += (l * l + r * r) * .5;
         this.compressorReduction = Math.max(this.compressorReduction, this.compressor.reduction);
         this.limiterReduction = Math.max(this.limiterReduction, this.limiter.reduction);

@@ -523,3 +523,35 @@ test('a remounted viewport restores its remembered scroll instead of following t
     assert.equal(viewport.scrollLeft, 0);
   }, { memory, followEnabled: false });
 });
+
+test('follow skips redundant frames, remeasures on resize and disconnects its observer', () => {
+  const prior = global.ResizeObserver;
+  let invalidate, observed, disconnected = false;
+  global.ResizeObserver = class {
+    constructor(signal) { invalidate = signal; }
+    observe(element) { observed = element; }
+    disconnect() { disconnected = true; }
+  };
+  try {
+    fixture(({ viewport, update, frames, flush }) => {
+      assert.equal(observed, viewport);
+      update({ markerTick: 110 });
+      update({ markerTick: 125 });
+      assert.equal(frames.size, 0);
+      viewport.clientWidth = 250;
+      invalidate();
+      update({ markerTick: 126 });
+      assert.equal(frames.size, 1);
+      flush();
+      assert.equal(viewport.scrollLeft, 0);
+      update({ markerTick: 460 });
+      assert.equal(frames.size, 1);
+      flush();
+      assert.ok(viewport.scrollLeft > 0);
+    });
+    assert.ok(disconnected);
+  } finally {
+    if (prior === undefined) delete global.ResizeObserver;
+    else global.ResizeObserver = prior;
+  }
+});

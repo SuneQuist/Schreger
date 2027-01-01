@@ -298,6 +298,7 @@ class ProcessingBus extends AudioWorkletProcessor {
         case 'settings': this.processor.set(data.value); break;
         case 'relaxed': this.relaxed=data.value; break;
         case 'monitor': this.processor.monitoring = data.value; break;
+        case 'truePeakDisplay': this.processor.truePeakDisplay = data.value; break;
         case 'compare': this.processor.compare(data.value); break;
         case 'start': this.resetAt = data.frame; break;
       }

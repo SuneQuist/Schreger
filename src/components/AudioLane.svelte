@@ -10,9 +10,9 @@
   import ContextMenu from './ContextMenu.svelte';
   import AudioWaveform from './AudioWaveform.svelte';
 
-  let { project, track, selected, position, totalTicks, map, scale, viewportWidth, disabled, seekDisabled, tool,
+  let { project, nativeTouch = false, track, selected, position, totalTicks, map, scale, viewportWidth, disabled, seekDisabled, tool,
     onSelect, onChange, onSeek, onError }: {
-    project: Project; track: AudioTrack; selected?: string; position: number; totalTicks: number;
+    project: Project; nativeTouch?: boolean; track: AudioTrack; selected?: string; position: number; totalTicks: number;
     map: TempoMap; scale: number; viewportWidth: number; disabled: boolean; seekDisabled: boolean; tool: EditorTool;
     onSelect: (clip: AudioClip) => void; onChange: (id: string, value: AudioTrack | null) => boolean;
     onSeek: (at: number) => void; onError: (message: string) => void;
@@ -49,7 +49,10 @@
     const clips = track.clips.map(c => c.id === clip.id ? clip : c);
     change({ clips });
   }
+  let touchTap = false;
   function down(e: PointerEvent, clip: AudioClip) {
+    touchTap = nativeTouch && e.pointerType === 'touch';
+    if (touchTap) return;
     if (e.button !== 0 || drag || tool === 'pan') return;
     onSelect(clip);
     if (tool === 'seek' || e.ctrlKey || e.metaKey || disabled) {
@@ -128,11 +131,19 @@
       <button class={`audio-clip${clip.id === selected ? ' chosen' : ''}`} aria-pressed={clip.id === selected}
         style:left={`${display(clip).tick * scale}px`} style:width={`${width(display(clip))}px`}
         aria-label={`${track.name} clip at ${formatDuration(map.secondsAt(clip.tick))}`}
-        title="Drag to move · Pull either edge to trim · Shift for fine positioning · Right-click for actions"
+        title={nativeTouch ? 'Tap to select and seek · Enable Drag to move or trim'
+          : 'Drag to move · Pull either edge to trim · Shift for fine positioning · Right-click for actions'}
         onpointerdown={e => down(e,clip)} onpointermove={move} onpointerup={finish}
-        onpointercancel={e => { if (e.pointerId === drag?.pointer) drag = null; }}
+        onpointercancel={e => { touchTap = false; if (e.pointerId === drag?.pointer) drag = null; }}
         onlostpointercapture={e => { if (e.pointerId === drag?.pointer) drag = null; }}
-        onclick={e => { if (!e.detail) onSelect(clip); }}
+        onclick={e => {
+          if (!e.detail) onSelect(clip);
+          else if (nativeTouch && touchTap) {
+            onSelect(clip);
+            if (tool === 'erase' && !disabled) remove(clip);
+            else if (!seekDisabled) onSeek(at(e.clientX));
+          }
+        }}
         oncontextmenu={e => showMenu(e,clip)}>
         {#if media}
           <AudioWaveform buffer={media.buffer} clip={display(clip)} {map} pixels={width(display(clip))} />
@@ -143,7 +154,6 @@
         {/if}
       </button>
     {/each}
-    <span class="playhead" style:left={`min(${position / totalTicks * 100}%, calc(100% - 2px))`}></span>
   </div>
 </div>
 {#if context && active}
@@ -152,7 +162,7 @@
   {/key}
 {/if}
 <style>
-  .strip { display:flex; gap:4px; align-items:center; min-height:34px; padding:5px 2px; position:sticky; left:0; max-width:100%; flex-wrap:wrap; }
+  .strip { display:flex; gap:4px; align-items:center; min-height:34px; padding:5px 2px; position:sticky; left:0; z-index:3; background:var(--panel); max-width:100%; flex-wrap:wrap; }
   .strip label { display:flex; align-items:center; gap:3px; font-size:11px; }
   .strip button, .strip input { font-size:11px; padding:4px 6px; height:25px; }
   .name { width:clamp(95px,17vw,195px); min-width:0; }

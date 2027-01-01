@@ -40,6 +40,13 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
   let frame: number | null = null;
   let lastScrollLeft = node.scrollLeft;
   let lastScrollTop = node.scrollTop;
+  // A fixed-width linear viewport can follow the common in-bounds case
+  // without reading layout or touching scrollLeft on every audio tick.
+  let visibleWidth = 0;
+  let maxLeft = 0;
+  const observer = typeof ResizeObserver === 'undefined' ? undefined :
+    new ResizeObserver(() => { visibleWidth = 0; });
+  observer?.observe(node);
   let restore = initial.memory?.position;
   if (restore && initial.verticalRestoreTop)
     restore = { ...restore, top: initial.verticalRestoreTop(node.clientHeight) };
@@ -96,7 +103,8 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
   function flush() {
     frame = null;
 
-    const maxScroll = Math.max(0, node.scrollWidth - node.clientWidth);
+    visibleWidth = node.clientWidth;
+    const maxScroll = maxLeft = Math.max(0, node.scrollWidth - visibleWidth);
 
     if (rewind) {
       restore = undefined;
@@ -167,15 +175,15 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       const marker = markerPosition();
 
       if (marker !== null) {
-        node.scrollLeft = followScroll(
-          marker.x, node.scrollLeft, node.clientWidth, maxScroll, options.pinnedLeft
-        );
+        const current = node.scrollLeft;
+        const target = followScroll(marker.x, current, visibleWidth, maxScroll, options.pinnedLeft);
+        if (target !== current) node.scrollLeft = target;
 
         if (options.vertical && marker.y !== undefined) {
-          node.scrollTop = followScroll(
-            marker.y, node.scrollTop, node.clientHeight,
-            Math.max(0, node.scrollHeight - node.clientHeight)
-          );
+          const top = node.scrollTop;
+          const next = followScroll(marker.y, top, node.clientHeight,
+            Math.max(0, node.scrollHeight - node.clientHeight));
+          if (next !== top) node.scrollTop = next;
         }
       }
 
@@ -423,6 +431,15 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       if (options.memory)
         options.memory.following = options.followEnabled;
 
+      if (reveal && observer && visibleWidth && !anchor && !rewind && !restore && !pendingPinch &&
+          !next.vertical && !next.markerSelector && next.markerTick !== null) {
+        const marker = (next.origin ?? 0) + next.markerTick * next.scale;
+        // Recalculate the real extent at the right edge, even if a longer
+        // arrangement or a zoom change arrived at the same time as playback.
+        if (marker <= lastScrollLeft + visibleWidth - 48 &&
+            followScroll(marker, lastScrollLeft, visibleWidth, maxLeft, next.pinnedLeft) === lastScrollLeft)
+          reveal = false;
+      }
       if (anchor || reveal || rewind || pendingPinch)
         schedule();
     },
@@ -431,6 +448,7 @@ export function timelineViewport(node: HTMLElement, initial: ViewportOptions) {
       // Detached elements report zero geometry, so do not overwrite that snapshot.
       if (node.isConnected !== false)
         rememberPosition();
+      observer?.disconnect();
       detachTouch();
       node.removeEventListener('click', cancelPanClick, true);
       node.removeEventListener('dblclick', cancelPanClick, true);

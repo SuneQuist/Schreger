@@ -1,6 +1,6 @@
 <script lang="ts">
   import { formatNumber, readDisplayedNumber } from '../ui/numbers';
-  import { tick, untrack } from 'svelte';
+  import { tick, untrack, type Snippet } from 'svelte';
   import { formatDuration } from '../core/duration';
   import { TempoMap, tempoDestination } from '../core/tempo';
   import { PPQ, MIN_BPM, MAX_BPM, barTicks, barBoundaries, measureAt, clamp, songTicks, type ArrangementSection, type Project, type Track } from '../core/project';
@@ -15,6 +15,7 @@
   import { touchHold } from '../ui/touch-gestures';
   import { sectionSourceStart } from '../core/arrangement-render';
   import SectionPlacementDialog from './SectionPlacementDialog.svelte';
+  import SectionPreview from './SectionPreview.svelte';
   import AudioLane from './AudioLane.svelte';
   import { clipEnd, splitAudio, type AudioSelection } from '../core/audio-clips';
   import type { AudioTrack } from '../core/project';
@@ -24,11 +25,13 @@
   import ContextMenu from './ContextMenu.svelte';
   import { isTouchContext, type TimelineContext, type ContextAction } from '../ui/context-menu';
 
-  let { project, compact = false, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, memory, position, loop, loopStart, loopEnd,
+  let { project, compact = false, touchDrag = false, tools, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, memory, position, loop, loopStart, loopEnd,
     disabled, seekDisabled, colors, onZoom, onSeek, onLoop, onSelectTrack, onOpenTrack,
     onChangeTrack, onChangeTracks, onSelectSection, onSoundboard, draggedTrackId, onDropComplete, onTempo, onMoveTempo, onVoice, vocalRegion, audioSelection = $bindable(null), onAudio, onError }: {
     project: Project;
     compact?: boolean;
+    touchDrag?: boolean;
+    tools?: Snippet;
     sectionMenuOpen?: boolean;
     tool?: EditorTool;
     selectedId: string;
@@ -61,6 +64,64 @@
     onTempo: (tick: number, bpm: number | null) => void;
     onError: (message: string) => void;
   } = $props();
+
+  // Scrolling has priority on touch screens until the user chooses Drag.
+  // A mouse or stylus can still move a section in either layout.
+  let nativeTouch = $derived(compact && !touchDrag && tool !== 'pan');
+  let touchTap = false;
+  $effect(() => {
+    const node = viewport;
+    let x = 0, y = 0, left = 0, max = 0;
+    function pointer(event: PointerEvent) {
+      touchTap = event.type === 'pointerdown' && event.pointerType === 'touch' && nativeTouch;
+    }
+    function start(event: TouchEvent) {
+      if (event.touches.length === 1) {
+        x = event.touches[0].clientX;
+        y = event.touches[0].clientY;
+        left = node.scrollLeft;
+        max = node.scrollWidth - node.clientWidth;
+      } else if (nativeTouch) {
+        // Only a second finger transfers scrolling to the pinch controller.
+        // Leave the native one-finger scroll path entirely passive.
+        node.addEventListener('touchmove', pinch, { passive: false });
+      }
+    }
+    function pinch(event: TouchEvent) {
+      if (event.touches.length > 1 && event.cancelable) event.preventDefault();
+    }
+    function end(event: TouchEvent) {
+      if (event.touches.length < 2) node.removeEventListener('touchmove', pinch);
+    }
+    function move(event: TouchEvent) {
+      if (!following) return;
+      if (event.touches.length > 1) {
+        following = false;
+      } else if (event.touches.length === 1 && (nativeTouch || tool === 'pan')) {
+        // Vertical swipes through tracks keep following playback. Touch
+        // events outlive pointercancel during a native horizontal scroll.
+        const dx = x - event.touches[0].clientX;
+        const dy = y - event.touches[0].clientY;
+        if (Math.abs(dx) > Math.max(8, Math.abs(dy)) && (dx < 0 ? left > 0 : left < max))
+          following = false;
+      }
+    }
+    node.addEventListener('pointerdown', pointer, true);
+    node.addEventListener('pointercancel', pointer, true);
+    node.addEventListener('touchstart', start, { passive: true });
+    node.addEventListener('touchmove', move, { passive: true });
+    node.addEventListener('touchend', end, { passive: true });
+    node.addEventListener('touchcancel', end, { passive: true });
+    return () => {
+      node.removeEventListener('pointerdown', pointer, true);
+      node.removeEventListener('pointercancel', pointer, true);
+      node.removeEventListener('touchstart', start);
+      node.removeEventListener('touchmove', pinch);
+      node.removeEventListener('touchmove', move);
+      node.removeEventListener('touchend', end);
+      node.removeEventListener('touchcancel', end);
+    };
+  });
 
   let viewportWidth = $state(0);
   let viewport!: HTMLDivElement;
@@ -196,7 +257,7 @@
   }
 
   function begin(event: PointerEvent, track: Track, sections: ArrangementSection[], section: ArrangementSection) {
-    if (tool === 'pan' || !event.isPrimary || event.button !== 0)
+    if (tool === 'pan' || !event.isPrimary || event.button !== 0 || (nativeTouch && event.pointerType === 'touch'))
       return;
 
     if (event.ctrlKey || event.metaKey || tool === 'seek') {
@@ -511,7 +572,7 @@
   }
 
   function startTempo(e: PointerEvent, origin: number) {
-    if (disabled || tool === 'pan' || e.button !== 0 || tempoDrag) return;
+    if (disabled || tool === 'pan' || e.button !== 0 || tempoDrag || (nativeTouch && e.pointerType === 'touch')) return;
     ignoreTempoClick = false;
     tempoFeedback = '';
     tempoDrag = { pointer: e.pointerId, x: e.clientX, origin, target: origin, moved: false };
@@ -589,8 +650,10 @@
   <details class="section-action-menu" name="toolbar-menu" bind:open={sectionMenuOpen}>
     <summary>{selectedEntries.length ? `Actions (${selectedEntries.length})` : 'Actions'}</summary>
     <div class="section-action-options">
-      <TimelinePosition {project} {totalTicks} {measureTicks} {beatTicks} {position} {loop} {loopStart} {loopEnd}
-        disabled={seekDisabled} {onSeek} {onLoop} />
+      {#if sectionMenuOpen}
+        <TimelinePosition {project} {totalTicks} {measureTicks} {beatTicks} {position} {loop} {loopStart} {loopEnd}
+          disabled={seekDisabled} {onSeek} {onLoop} />
+      {/if}
 
       <div class="section-tools editor-tools">
         <button disabled={disabled || !selectedLane} onclick={() => selectedLane && addAt(selectedLane.track, selectedLane.sections, snap(position))}>+ Section</button>
@@ -644,12 +707,13 @@
 <div class="arrangement arrangement-workspace">
   {#if compact}
     <div class="arrangement-navigation compact-arrangement-navigation">
+      {@render tools?.()}
       <button onclick={fit} title="Fit occupied arrangement">Fit</button>
       <button class:engaged={following} aria-pressed={following} onclick={() => following = !following} title="Follow playback marker">Follow</button>
       <ZoomControls label="arrangement" {zoom} minimum={MIN_ARRANGEMENT_ZOOM} {onZoom} />
     </div>
   {/if}
-  <div class="arrangement-viewport" class:tool-pan={tool === 'pan'}
+  <div class={['arrangement-viewport', {'native-touch': nativeTouch, 'tool-pan': tool === 'pan'}]}
     bind:this={viewport} bind:clientWidth={viewportWidth}
     use:timelineViewport={{
       zoom, minimum: MIN_ARRANGEMENT_ZOOM, onZoom,
@@ -657,7 +721,7 @@
       scale: width / totalTicks, markerTick: position, resetVersion, memory
     }}>
     <div class="arrangement-content" bind:this={content} style:width={`${width}px`}>
-      <TimelineRuler {project} {boundaries} meterChanges={project.meterChanges} bars={project.bars} {totalTicks} pixelWidth={width} {beatTicks}
+      <TimelineRuler {nativeTouch} {project} {boundaries} meterChanges={project.meterChanges} bars={project.bars} {totalTicks} pixelWidth={width} {beatTicks}
         {position} {loop} {loopStart} {loopEnd} allowLoop={true} disabled={seekDisabled || tool === 'pan'} {onSeek} {onLoop} />
 
       <div class="tempo-lane" aria-label="Tempo markers">
@@ -683,7 +747,7 @@
       </div>
 
       {#each project.audioTracks ?? [] as audio (audio.id)}
-        <AudioLane {project} track={audio} {map} {position} {scale} {totalTicks} {viewportWidth}
+        <AudioLane {nativeTouch} {project} track={audio} {map} {position} {scale} {totalTicks} {viewportWidth}
           {disabled} {seekDisabled} {tool} {onSeek} {onError} onChange={onAudio}
           selected={audioSelection?.trackId === audio.id ? audioSelection.clipId : undefined}
           onSelect={clip => {
@@ -697,7 +761,6 @@
         <div class="section-lane vocal-lane">
           <button class="vocal-clip" onclick={onVoice} {disabled} title="Open voice take"
             style:left={`${percent(vocalRegion.start)}%`} style:width={`${percent(vocalRegion.end - vocalRegion.start)}%`}>Voice</button>
-          <span class="playhead" style:left={`min(${percent(position)}%, calc(100% - 2px))`}></span>
         </div>
       {/if}
       {#each lanes as lane, index (lane.track.id)}
@@ -728,35 +791,35 @@
             }} class:chosen={isSelected(lane.track.id, section.id)}
               style:left={`${percent(active.start)}%`} style:width={`${percent(active.duration)}%`}
               style:--section-color={colors[index % colors.length]}
-              title={`${section.name}: drag to move, drag either edge to resize, double-click to edit notes`}
+              title={nativeTouch ? `${section.name} · Tap to select, hold for actions or enable Drag to move and resize`
+                : `${section.name}: drag to move, drag either edge to resize, double-click to edit notes`}
               aria-label={`${section.name}, ${noteCount} notes`}
               aria-pressed={isSelected(lane.track.id, section.id)}
               onpointerdown={(event) => begin(event, lane.track, lane.sections, section)}
               oncontextmenu={event => desktopContext(event, lane.track, section)}
               onpointermove={move} onpointerup={finish}
               onpointercancel={() => gesture = null} onlostpointercapture={() => gesture = null}
-              onclick={(event) => { if (tool !== 'pan' && event.detail === 0 && !event.ctrlKey && !event.metaKey) selectSection(lane.track, section, event.shiftKey); }}
+              onclick={event => {
+                if (tool === 'pan' || event.ctrlKey || event.metaKey) return;
+                if (event.detail === 0) selectSection(lane.track, section, event.shiftKey);
+                else if (touchTap && nativeTouch) {
+                  if (tool === 'seek') {
+                    if (!seekDisabled) onSeek(tickAt(event.clientX));
+                  } else selectSection(lane.track, section, tool === 'select');
+                }
+              }}
               ondblclick={(event) => { if (tool === 'edit' && !event.shiftKey && !event.ctrlKey && !event.metaKey) openSection(lane.track.id, section); }}>
               <span class="section-name">{section.name}{section.sound || section.automation ? ' · FX' : ''}</span>
-              <span class="section-preview">
-                {#each active === section ? members : sectionEntries(lane.track, [active], previewLimit)[0].members as note (note.id)}
-                  {@const offset = note.start - active.start}
-                  {@const start = Math.max(0, offset)}
-                  {@const end = Math.min(active.duration, offset + note.duration)}
-                  {#if end > start}
-                    <span class="section-note" style:left={`${start / active.duration * 100}%`}
-                      style:width={`${(end - start) / active.duration * 100}%`}
-                      style:top={`${3 + (127 - note.key) / 127 * 20}px`}></span>
-                  {/if}
-                {/each}
-              </span>
+              <SectionPreview notes={active === section ? members : sectionEntries(lane.track, [active], previewLimit)[0].members}
+                start={active.start} duration={active.duration} width={active.duration * scale} />
               <span class="section-handle start"></span><span class="section-handle end"></span>
             </button>
           {/each}
-
-          <span class="playhead" style:left={`min(${percent(position)}%, calc(100% - 2px))`}></span>
         </div>
       {/each}
+      <!-- A single moving layer serves all instrument and audio lanes. -->
+      <span class="playhead" aria-hidden="true"
+        style:transform={`translate3d(${Math.min(Math.max(0, width - 2), Math.max(0, position * scale))}px,0,0)`}></span>
     </div>
   </div>
 

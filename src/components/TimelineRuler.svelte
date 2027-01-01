@@ -3,7 +3,7 @@
   import { rulerMarks } from '../core/timeline';
 
   let { project, bars, boundaries, meterChanges = [], totalTicks, beatTicks, position, loop, loopStart, loopEnd, pixelWidth,
-    disabled, onSeek, onLoop, allowLoop = true }: {
+    disabled, onSeek, onLoop, nativeTouch = false, allowLoop = true }: {
     project?: Project;
     bars: number;
     boundaries?: readonly number[];
@@ -16,6 +16,7 @@
     loopStart: number;
     loopEnd: number;
     disabled: boolean;
+    nativeTouch?: boolean;
     allowLoop?: boolean;
     onSeek: (tick: number) => void;
     onLoop: (start: number, end: number) => void;
@@ -37,7 +38,12 @@
     return Math.round(totalTicks * fraction);
   }
 
+  // In scroll mode wait for the browser to recognize a tap. A native pan
+  // cancels the pointer and never starts a loop or captures a finger.
+  let touchTap = false;
   function down(event: PointerEvent) {
+    touchTap = nativeTouch && event.pointerType === 'touch';
+    if (touchTap) return;
     if (disabled || event.button !== 0)
       return;
 
@@ -97,11 +103,15 @@
 </script>
 
 <button class="timeline-ruler" bind:this={ruler} {disabled}
-  title={allowLoop ? "Click to seek; drag to select a loop region" : "Set playback position"}
-  aria-label={allowLoop ? "Timeline ruler: click to seek, drag to select a loop region" : "Timeline ruler: set playback position"}
+  title={nativeTouch ? "Tap to seek. Enable Drag to draw a loop." : allowLoop ? "Click to seek; drag to select a loop region" : "Set playback position"}
+  aria-label={nativeTouch ? "Timeline ruler: tap to seek, swipe to scroll" : allowLoop ? "Timeline ruler: click to seek, drag to select a loop region" : "Timeline ruler: set playback position"}
   onpointerdown={down} onpointermove={move} onpointerup={up}
-  onpointercancel={() => drag = null} onlostpointercapture={() => drag = null}
-  onclick={(event) => { if (event.detail === 0) onSeek(0); }}>
+  onpointercancel={() => { drag = null; touchTap = false; }} onlostpointercapture={() => drag = null}
+  onclick={(event) => {
+    if (event.detail === 0) onSeek(0);
+    else if (nativeTouch && touchTap) onSeek(tickAt(event.clientX));
+    touchTap = false;
+  }}>
   <span class="bar-ruler">
     {#each marks as mark (mark.bar)}
       {@const width = boundaries ? (boundaries[mark.bar + mark.length] - boundaries[mark.bar]) / totalTicks : mark.length / bars}
@@ -123,7 +133,8 @@
       style:width={`${percent(end) - percent(start)}%`}></span>
   {/if}
 
-  <span class="ruler-position" style:left={`min(${percent(position)}%, calc(100% - 2px))`}></span>
+  <span class="ruler-position" style:left="0"
+    style:transform={`translateX(${Math.max(0, Math.min(pixelWidth - 2, position / totalTicks * pixelWidth))}px)`}></span>
 </button>
 
 <style>
