@@ -1,9 +1,12 @@
 // From Studio with Playwright browsers installed:
 // node tests/arrangement-performance-browser.cjs dist output-folder webkit,chromium 2
 // Append "solo" as a fifth argument for the one-track sustained control.
+// Append "approved" for the RC64 dense fixture with real worker analysis,
+// approval and autosave before playback. The default fixture is unchanged.
 // Set SCHREGER_ASSERT_SEEK=1 to verify the RC63.3 slider after playback.
 // A synthetic playback and repaint workload. The headless clock is not a
 // loudspeaker deadline. Reserve the host for comparisons and repeat each run.
+const {openAdvanced}=require('./humanize-launcher.cjs');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const pw=require('playwright-core');
@@ -77,7 +80,22 @@ async function run(kind,url,index){
   assert.equal(data.drawnFragments,parts*bars*perGroup+(solo?0:7*(bars/section-1)));
   assert.equal(data.lanes,parts);
   assert.equal(data.sections,bars*parts/section);
-  await by('Enable audio').click();
+  if(process.argv[6]==='approved'){
+    const start=Date.now();
+    await openAdvanced(p,'Reevaluate performance');
+    const modal=p.locator('dialog[aria-labelledby=review-title]');
+    await modal.locator('.totals strong').waitFor();
+    data.reviewMs=Date.now()-start;
+    const commit=Date.now();
+    await modal.getByRole('button',{name:'Apply',exact:true}).click();
+    await modal.waitFor({state:'detached'});
+    await p.waitForFunction(()=>JSON.parse(localStorage.getItem('music-studio-v1-project')).tracks.some(t=>t.notes.some(n=>n.rebuilt)));
+    data.approvalMs=Date.now()-commit;
+    data.approvals=await p.evaluate(()=>JSON.parse(localStorage.getItem('music-studio-v1-project')).tracks.reduce((s,t)=>s+t.notes.filter(n=>n.rebuilt).length,0));
+    console.log(kind,'review ms, approval ms, rows',data.reviewMs,data.approvalMs,data.approvals);
+    assert.ok(data.approvals>0&&data.approvals<=data.sourceNotes);
+  }
+  if(await by('Enable audio').isVisible())await by('Enable audio').click();
   await by('Play').waitFor(); console.log(kind,'enabled');
   await by('Play').click();
   await by('Pause').waitFor(); console.log(kind,'playing');

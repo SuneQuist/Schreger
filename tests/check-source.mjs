@@ -8,6 +8,19 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const sourceDirectory = join(root, 'src');
 
 const requiredFiles = [
+  'src/components/HumanizePanel.svelte','src/core/humanize-review.ts','src/core/humanize-worker.ts',
+  'src/core/humanize-history.ts','src/core/humanize-performance.ts','src/audio/humanize-analysis.ts',
+  'scripts/prepare-rc64-3.mjs','scripts/RC64.3.md','tests/rc643-player.py','tests/rc643-study.cjs','tests/humanize-performance.test.cjs','tests/humanize-review.test.cjs',
+  'tests/humanize-sound.test.cjs','tests/humanize-browser.cjs','tests/humanize-launcher.cjs',
+  'scripts/prepare-rc64-2.mjs','src/core/phrase-actions.ts','src/audio/gesture-voice.ts','src/ui/note-review.ts',
+  'tests/adjust-phrase-browser.cjs','tests/audio-gestures.test.cjs','tests/phrase-actions.test.cjs',
+  'tests/rc642-phrases.cjs','tests/rc642-live.cjs','tests/rc642-measure.py','tests/rc642-verify.mjs','tests/rc642-player.cjs','tests/rc642-player.py',
+  'scripts/prepare-rc64-1.mjs','src/components/CompositionPanel.svelte','src/core/performance-controls.ts',
+  'tests/composition-browser.cjs','tests/controller-reconstruction.test.cjs','tests/controller-fixture.cjs','tests/controller-benchmark.cjs',
+  'scripts/prepare-rc64.mjs','src/components/Reevaluate.svelte','src/core/reconstruction-worker.ts',
+  'src/core/reconstruct-score.ts','src/core/reconstruction.ts','src/core/balance-mix.ts','src/core/recommend-presets.ts',
+  'src/audio/balance-analysis.ts','src/audio/recommend-analysis.ts','src/components/BalancePanel.svelte',
+  'tests/reconstruction.test.cjs','tests/reconstruct-score.test.cjs','tests/balance-mix.test.cjs','tests/reconstruction-browser.cjs',
   'src/core/live-phrase.ts','tests/interpretation-browser.cjs','scripts/serve-local.mjs',
   'scripts/prepare-rc63-1.mjs','src/components/Interpretation.svelte','src/core/intelligence.ts',
   'src/core/phrase-performance.ts','src/core/phrase-decisions.ts','src/core/family-touch.ts',

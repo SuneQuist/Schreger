@@ -347,25 +347,27 @@ function markedVelocity(element: Element): number | undefined {
   return marks ? Array.from(marks.childNodes).filter((node): node is Element => node.nodeType === 1).map(mark => DYNAMICS[mark.localName]).find(value => value !== undefined) : undefined;
 }
 
-interface DynamicMark { tick: number; staff: string; velocity: number }
+interface DynamicMark { tick: number; staff: string; velocity: number; fallback?: boolean }
 
 function applyDynamics(notes: Note[], metadata: Map<string, { staff: string; velocity?: number }>, marks: DynamicMark[]) {
   marks.sort((left, right) => left.tick - right.tick);
   let cursor = 0;
-  let global = { velocity: 90, index: -1 };
+  let global = { velocity: 90, index: -1, marked:false };
   const staff = new Map<string, typeof global>();
 
   for (const note of [...notes].sort((left, right) => left.start - right.start)) {
     while (cursor < marks.length && marks[cursor].tick <= note.start) {
       const mark = marks[cursor];
-      const value = { velocity: mark.velocity, index: cursor++ };
+      const value = { velocity: mark.velocity, index: cursor++, marked: !mark.fallback };
       if (mark.staff) staff.set(mark.staff, value);
       else global = value;
     }
 
     const info = metadata.get(note.id);
     const local = staff.get(info?.staff ?? '1');
-    note.velocity = info?.velocity ?? (local && local.index > global.index ? local.velocity : global.velocity);
+    const region = local && local.index > global.index ? local : global;
+    note.velocity = info?.velocity ?? region.velocity;
+    if(info?.velocity!==undefined || region.marked)note.writtenDynamic=true;
   }
 }
 
@@ -468,14 +470,15 @@ function readMusicXmlParts(root: Element, options: MusicXmlOptions): ImportedSco
           }
         }
         const before = dynamics.filter(mark => mark.tick <= snapshot).sort((a, b) => a.tick - b.tick);
-        const current = new Map<string, number>();
+        const current = new Map<string, DynamicMark>();
         for (const mark of before) {
           if (!mark.staff) current.clear();
-          current.set(mark.staff, mark.velocity);
+          current.set(mark.staff, mark);
         }
-        dynamics.push({ tick: Math.round(measureStart), staff: '', velocity: current.get('') ?? 90 });
-        for (const [staff, velocity] of current) {
-          if (staff) dynamics.push({ tick: Math.round(measureStart), staff, velocity });
+        const root=current.get('');
+        dynamics.push({ tick: Math.round(measureStart), staff: '', velocity: root?.velocity ?? 90, fallback: !root || root.fallback });
+        for (const [staff, mark] of current) {
+          if (staff) dynamics.push({ ...mark, tick: Math.round(measureStart) });
         }
       } else if (snapshot === undefined) {
         snapshots.set(measureIndex, Math.round(measureStart));

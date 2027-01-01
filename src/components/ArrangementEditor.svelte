@@ -13,7 +13,7 @@
   import { browseTimeline, timelineViewport } from '../ui/timeline-viewport';
   import type { WorkspaceView } from '../ui/workspace-views';
   import { touchHold } from '../ui/touch-gestures';
-  import { sectionSourceStart } from '../core/arrangement-render';
+  import { createNoteWindowReader, sectionSourceStart } from '../core/arrangement-render';
   import SectionPlacementDialog from './SectionPlacementDialog.svelte';
   import SectionPreview from './SectionPreview.svelte';
   import AudioLane from './AudioLane.svelte';
@@ -25,10 +25,11 @@
   import ContextMenu from './ContextMenu.svelte';
   import { isTouchContext, type TimelineContext, type ContextAction } from '../ui/context-menu';
 
-  let { project, compact = false, touchDrag = false, tools, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, memory, position, loop, loopStart, loopEnd,
+  let { project, onReview, compact = false, touchDrag = false, tools, sectionMenuOpen = $bindable(false), tool = 'edit', selectedId, zoom, resetVersion, memory, position, loop, loopStart, loopEnd,
     disabled, seekDisabled, colors, onZoom, onSeek, onLoop, onSelectTrack, onOpenTrack,
     onChangeTrack, onChangeTracks, onSelectSection, onSoundboard, draggedTrackId, onDropComplete, onTempo, onMoveTempo, onVoice, vocalRegion, audioSelection = $bindable(null), onAudio, onError }: {
     project: Project;
+    onReview:(ids:Map<string,Set<string>>)=>void;
     compact?: boolean;
     touchDrag?: boolean;
     tools?: Snippet;
@@ -134,6 +135,21 @@
       following = true;
     }
   });
+
+  function reviewSelection(){
+    const ids=new Map<string,Set<string>>();
+    const readers=new Map<string,ReturnType<typeof createNoteWindowReader>>();
+    for(const {lane,section} of selectedEntries){
+      const part=ids.get(lane.track.id)??new Set<string>();
+      const start=sectionSourceStart(section);
+      const read=readers.get(lane.track.id)??createNoteWindowReader(lane.track.notes);
+      readers.set(lane.track.id,read);
+      for(const n of read(start,section.duration,start))part.add(n.id);
+      ids.set(lane.track.id,part);
+    }
+    sectionMenuOpen=false;
+    onReview(ids);
+  }
 
   function browse(tickPosition: number) {
     following = false;
@@ -655,6 +671,11 @@
           disabled={seekDisabled} {onSeek} {onLoop} />
       {/if}
 
+      {#if compact}
+      <div class="section-tools editor-tools">
+        <button {disabled} onclick={reviewSelection}>Humanize</button>
+      </div>
+      {/if}
       <div class="section-tools editor-tools">
         <button disabled={disabled || !selectedLane} onclick={() => selectedLane && addAt(selectedLane.track, selectedLane.sections, snap(position))}>+ Section</button>
         <button class="compact-control" disabled={disabled || !selectedLane}
@@ -695,6 +716,7 @@
     </div>
   </details>
   {#if !compact}
+    <button {disabled} aria-haspopup="dialog" onclick={reviewSelection}>Humanize</button>
     <button class="arrangement-soundboard" disabled={disabled} onclick={() => onSoundboard(selectedId, selectedSection?.id ?? null)}>{selectedSection ? 'Section Soundboard' : 'Soundboard'}</button>
     <div class="arrangement-zoom arrangement-navigation">
       <button onclick={fit} title="Fit occupied arrangement">Fit</button>

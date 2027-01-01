@@ -1,4 +1,5 @@
 // CHROMIUM_PATH=/path/to/chrome node tests/enhancement-browser.cjs <Vite URL> C-Funk.music.json [output directory]
+const {openAdvanced}=require('./humanize-launcher.cjs');
 const fs=require('node:fs');
 const path=require('node:path');
 const assert=require('node:assert/strict');
@@ -52,7 +53,9 @@ const key='music-studio-v1-project';
       return start.call(this,at,...args);
     };
   });
-  const open=page.getByRole('button',{name:'Automatic SoundFont Enhancement',exact:true});
+  const open=async()=>{
+    await openAdvanced(page,'Automatic SoundFont Enhancement');
+  };
   const panel=page.locator('dialog.enhance');
   const box=panel.getByRole('checkbox',{name:'Enhance this preset'});
   const slider=panel.getByRole('slider',{name:'Enhancement amount'});
@@ -65,7 +68,7 @@ const key='music-studio-v1-project';
   try{
     await page.goto(url);
     await page.locator('[title="Ctrl+Right"]').click();
-    await open.click();
+    await open();
     assert.equal(await box.isChecked(),false);
     assert.equal(await slider.isEnabled(),false);
     const original=await track();
@@ -83,7 +86,7 @@ const key='music-studio-v1-project';
     await button('Continue in background').click();
     await panel.waitFor({state:'hidden'});
     assert.deepEqual(await track(),original);
-    await open.click();
+    await open();
     await button('Audition note').click();
     const previews=await page.evaluate(()=>window.previews);
     assert.ok(previews.length>0);
@@ -155,7 +158,7 @@ const key='music-studio-v1-project';
     // A real dialog reopen must play the exact pair without a private graph.
     await button('Close enhancement').click();
     await panel.waitFor({state:'hidden'});
-    await open.click();
+    await open();
     await page.evaluate(()=>{
       window.newGraphs=0;
       window.watchGraphs=new MutationObserver(records=>{
@@ -199,7 +202,7 @@ const key='music-studio-v1-project';
     const saved=await track();
     await page.reload();
     await page.locator('[title="Ctrl+Right"]').click();
-    await open.click();
+    await open();
     assert.equal(await box.isChecked(),true);
     assert.equal(await slider.inputValue(),'100');
     assert.equal(await character.inputValue(),'cinematic');
@@ -216,7 +219,7 @@ const key='music-studio-v1-project';
     },{key,older});
     await page.reload();
     await page.locator('[title="Ctrl+Right"]').click();
-    await open.click();
+    await open();
     assert.equal(await box.isChecked(),false);
     await box.click();
     await waitSaved('enabled',true);
@@ -280,7 +283,7 @@ const key='music-studio-v1-project';
     },{key,saved});
     await page.reload();
     await page.locator('[title="Ctrl+Right"]').click();
-    await open.click();
+    await open();
     await button('Audition note').click();
     await panel.getByText(/SoundFont changed/).waitFor();
     assert.equal(await box.isChecked(),false);

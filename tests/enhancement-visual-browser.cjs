@@ -1,5 +1,6 @@
 // node tests/enhancement-visual-browser.cjs URL study/Enhance
 // Uses the supplied GeneralUser exercise. Saves only measurements and raw WAVs.
+const {openAdvanced}=require('./humanize-launcher.cjs');
 const {chromium}=require('playwright-core');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const [url,folder]=process.argv.slice(2),key='music-studio-v1-project';
@@ -103,7 +104,7 @@ function writeWav(name,data){
     },{key,project});
     const resp=await p.goto(url);console.log('Production preview ready',resp.status());assert.equal(resp.status(),200);
     await p.locator('[title="Ctrl+Right"]').click();
-    await p.getByRole('button',{name:'Automatic SoundFont Enhancement'}).click();
+    await openAdvanced(p,'Automatic SoundFont Enhancement');
     const before=await state();
     console.log('Testing saved profile from cold engine');
     await button('Audition phrase').click();
@@ -140,7 +141,7 @@ function writeWav(name,data){
     await p.setViewportSize({width:320,height:550});
     await p.getByRole('button',{name:'Settings',exact:true}).click();
     await p.locator('dialog.mobile-settings .settings-category').filter({hasText:'Instrument'}).first().click();
-    await p.getByRole('button',{name:'Automatic SoundFont Enhancement'}).click();
+    await openAdvanced(p,'Automatic SoundFont Enhancement');
     for(const action of ['bypass','model','normal']){
       if(action==='normal')await slider.press('End');
       const control=button(action==='model'?'Compare strings':'Audition phrase');

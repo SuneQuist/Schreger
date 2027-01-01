@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ARTICULATIONS, quickActions, fallbackTechnique, actionLabel, type NoteActions } from '../core/articulation';
+  import { ARTICULATIONS, quickActions, actionLabel, type NoteActions } from '../core/articulation';
   import { beginStrings, familyOf, modelTuning } from '../core/modelling';
   import { attacks, type Expression } from '../core/expression';
   import { isSustained } from '../core/sustained';
@@ -9,7 +9,11 @@
   import type { Track, Note } from '../core/project';
   import { formatNumber, readPreciseNumber } from '../ui/numbers';
 
-  let { track, selection, disabled, onNoteProperties }: {
+  import { inspectPerformance,reviewChoice,editGestures,editedGesture,gestureVoice,type NoteReview,type ReviewChoice } from '../ui/note-review';
+  import { automaticVoice } from '../core/intelligence';
+
+  let { track, selection, disabled, onNoteProperties, noteReview }: {
+    noteReview: NoteReview;
     track: Track;
     selection: readonly string[];
     disabled: boolean;
@@ -38,17 +42,18 @@
     })).filter(item => item.fret >= 0 && item.fret <= 24);
   });
 
-  function assign(value: string) {
+  function assign(value: string, selected=notes) {
     const id = ARTICULATIONS.find(item => item.id === value)?.id;
     const follow=automatic && value==='auto';
     if ((!id && !follow) || disabled) return;
-    const edited = notes.filter(note => !(follow && note.protected) && (note.actions || setting(note)!==value))
+    const edited = selected.filter(note => !note.protected && (note.actions || setting(note)!==value))
       .map(note => {
         const next={ ...note };
         if (follow && next.autoKept && !next.autoKept.pinned) delete next.fingering;
         delete next.autoKept;
         delete next.autoHold;
         delete next.actions;
+        delete next.inferredAction;
         delete next.articulation;
         if(id && id!=='normal') next.articulation=id;
         else if(id==='normal' && track.autoPerformance) next.autoHold=true;
@@ -70,18 +75,64 @@
   let movement=$derived(!!(e.vibrato||e.tremolo||e.growl||e.harmonic));
   let expanded=$state(false);
   let editing = $state<{ label: string; original: number }>();
-  function combine() {
-    const note=notes[0];
-    if(!note || disabled) return;
+  let visible=$state(false), focus=$state(''), batch=$state(false), useModel=$state(false);
+  let swell=$state<number>();
+  let initial=$state(''), hearing=$state(false), fault=$state('');
+  const ordered=$derived(visible?[...notes].sort((a,b)=>a.start-b.start||a.key-b.key):[]);
+  const at=$derived(Math.max(0,ordered.findIndex(n=>n.id===focus)));
+  const current=$derived(ordered[at]);
+  const inspect=$derived(visible?inspectPerformance(noteReview,track):undefined);
+  const info=$derived(current&&inspect?.(current));
+  const targets=$derived(batch?ordered.filter(n=>!n.protected):current&&!current.protected?[current]:[]);
+  const dirty=$derived(visible&&initial!==JSON.stringify([result(),useModel,swell]));
+  const invalid=$derived(blocked && !!(movement || draft.transition!=='normal'||e.legato));
+  const canRestore=$derived(!!(current?.rebuilt||info?.approved||info?.decision||
+    track.intelligence?.decisions?.some(d=>d.id===current?.id)));
+  const showSwell=$derived(sustained&&family!=='synth');
+  function load(id:string) {
+    focus=id;
+    const note=info?.played;
+    if(!note)return;
     const previous=note.actions;
     const compatible=stringsOnly ? !previous?.expression?.family : previous?.expression?.family===family;
     draft=compatible && previous ? {...previous} : quickActions(stringsOnly?note.articulation:undefined);
     e=compatible && previous?.expression ? {...previous.expression} : stringsOnly?{}:{family,attack:attacks[family]?.[0]};
+    // Existing manual gestures retain their routing. A suggestion never
+    // switches on a new model unless the player explicitly requests one.
+    useModel=!!(profile||stringsOnly&&(note.articulation||note.actions))&&!note.inferredAction;
+    swell=showSwell?note.swell??0:undefined;
     expanded=false;
+    batch=false;
+    fault='';
+    initial=JSON.stringify([result(),useModel,swell]);
+  }
+  function combine() {
+    if(!notes.length || disabled) return;
+    visible=true;
+    load(ordered[0].id);
     dialog?.showModal();
   }
+  function closeReview(){
+    visible=false;
+    noteReview.stop();
+  }
   function cancel() {
+    closeReview();
     dialog?.close();
+  }
+  function choose(choice:ReviewChoice){
+    if(!current||!info||disabled||dirty)return;
+    if(noteReview.change(reviewChoice(noteReview,track,current,info,choice)))cancel();
+  }
+  async function hear(){
+    if(!info||!current||invalid||hearing||!dialog?.querySelector('form')?.reportValidity())return;
+    hearing=true;
+    fault='';
+    const note=dirty?editedGesture(current,info,result(),useModel,swell):info.played;
+    const voice=automaticVoice(gestureVoice(track,useModel),noteReview.digest,noteReview.rate);
+    try {await noteReview.hear(voice,note);}
+    catch {fault='Unable to play this note. Check your audio settings.';}
+    finally {hearing=false;if(!visible)noteReview.stop();}
   }
   function dialogKey(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.isComposing) return;
@@ -107,14 +158,13 @@
     return Object.keys(x).length?{...a,expression:x}:a;
   }
   function apply() {
-    if(!notes.length || disabled || (blocked && (movement || draft.transition!=='normal' || e.legato))) return;
-    const actions=result();
-    dialog?.close();
-    onNoteProperties(notes.map(note=>{
-      const edited={...note,actions,articulation:fallbackTechnique(actions)};
-      delete edited.autoKept;
-      return edited;
-    }));
+    if(!targets.length||!inspect||disabled||invalid||current?.protected)return;
+    if(!dirty&&!batch&&info){
+      if(info.source==='Suggested')choose('keep');
+      else cancel();
+      return;
+    }
+    if(noteReview.change(editGestures(noteReview,track,targets,inspect,result(),useModel,swell)))cancel();
   }
   function damping(value:string) {
     e.fingerMute=value==='finger';
@@ -128,7 +178,7 @@
   }
 
   function assignString(value: string) {
-    if (!single || disabled) return;
+    if (!single || single.protected || disabled) return;
     const string = value === '' ? undefined : Number(value);
     if (string === single.fingering?.string) return;
     onNoteProperties([{ ...single, fingering: string === undefined ? undefined : { string } }]);
@@ -138,7 +188,7 @@
 {#if stringsOnly}
   <label class="note-technique">
     Articulation
-    <select aria-label="Selected notes articulation" value={technique} disabled={disabled || !notes.length}
+    <select aria-label="Selected notes articulation" value={technique} disabled={disabled || !notes.some(n=>!n.protected)}
       title={!notes.length ? 'Select notes to assign a playing technique' : track.articulation?.enabled === false
         ? 'Simulation is off. Enable it in Soundboard → Articulation.' : 'Apply a playing technique to the selected notes'}
       onchange={event => assign(event.currentTarget.value)}>
@@ -186,17 +236,50 @@
 {/snippet}
 {#if stringsOnly || (notes.length && attacks[family])}
   <button class="combine-actions" title="Adjust technique, damping and expression on the selection" disabled={disabled || !notes.length} onclick={combine}>Adjust note</button>
-  <dialog class="combine-dialog" bind:this={dialog} aria-label="Adjust note" onkeydowncapture={dialogKey}>
+  <dialog class="combine-dialog" bind:this={dialog} aria-label="Adjust note" onkeydowncapture={dialogKey} onclose={()=>{if(!dialog?.open&&visible)closeReview()}}>
     <form onsubmit={event=>{event.preventDefault();apply()}}>
       <header>
-        <h3>Adjust note</h3>
-        <small>{notes.length} selected {notes.length===1?'note':'notes'} · velocity stays unchanged</small>
+        <h3>Adjust note{current?' · '+noteName(current.key):''}</h3>
+        {#if ordered.length>1}
+          <button type="button" aria-label="Previous note" disabled={!at||dirty} onclick={()=>load(ordered[at-1].id)}>‹</button>
+          <small>{at+1} / {ordered.length}</small>
+          <button type="button" aria-label="Next note" disabled={at===ordered.length-1||dirty} onclick={()=>load(ordered[at+1].id)}>›</button>
+        {/if}
       </header>
-      {#if !stringsOnly && !profile}
-        <small>Applying the first gesture enables this instrument’s model. Undo restores the previous sound.</small>
-      {:else if profile && (!profile.enabled || profile.blend===0)}
-        <small>The model is off. Enable it and raise the blend in Soundboard to hear these gestures.</small>
+      <div class="body">
+      {#if current&&info}
+        <div class="suggestion">
+          <div aria-live="polite">
+            <b>{dirty?'Draft':info.source}</b> · Velocity {info.played.velocity}
+            {#if dirty||info.played.actions||info.played.articulation}
+              <strong>{actionLabel(result())}</strong>
+            {/if}
+          </div>
+          {#if info.reason}<small>{info.reason}</small>{/if}
+          {#if current.protected}
+            <small>Unprotect this note before editing it.</small>
+          {:else if dirty}
+            <small>Apply to save your edit.</small>
+          {:else if current.rebuilt}
+            <small>Restore original brings back the written note, including velocity {current.rebuilt.velocity}. Follow phrase lets it adapt again.</small>
+          {:else if info.source==='Suggested'}
+            <small>Keep saves this suggestion as the phrase changes.</small>
+          {/if}
+          <div class="choices">
+            {#if current.protected}
+              <button type="button" {disabled} onclick={()=>choose('unprotect')}>Unprotect</button>
+            {:else}
+              {#if info.source==='Suggested'}<button type="button" disabled={disabled||dirty} onclick={()=>choose('keep')}>Keep</button>{/if}
+              <button type="button" disabled={disabled||dirty} onclick={()=>choose('protect')}>Protect</button>
+              {#if canRestore}
+                {#if track.intelligence&&info.source!=='Suggested'}<button type="button" disabled={disabled||dirty} onclick={()=>choose('auto')}>Follow phrase</button>{/if}
+                <button type="button" disabled={disabled||dirty||info.source==='As written'&&!current.rebuilt} onclick={()=>choose('written')}>Restore original</button>
+              {/if}
+            {/if}
+          </div>
+        </div>
       {/if}
+      <fieldset disabled={disabled||!!current?.protected}>
       <div class="fields">
         {#if stringsOnly}
           <div class="field">
@@ -239,7 +322,8 @@
                 <option value="legato">Legato</option><option value="slide">Slide</option><option value="bend">Bend</option>
               </select>
             </label>
-            <small>{connected?'Connect to a previous note'+(stringsOnly?' on this string.':'.'):'Bend moves pitch within this note.'}</small>
+            <small>{connected?'Connect to a previous note'+(stringsOnly?' on this string.':'.'):
+              pitch?'Bend moves pitch within this note.':'Start a separate note.'}</small>
           </div>
           {#if draft.transition==='bend'}
             <div class="field">
@@ -269,13 +353,21 @@
           {#if stringsOnly || family==='bowed'}
             {@render amount('harmonic','Harmonic touch (%)','Light contact favours the octave over the low note.')}
           {/if}
+          {#if showSwell}
+            <div class="field">
+              <label>Swell (dB)
+                {@render numberField('Swell (dB)',swell??0,n=>swell=n,0,3,.1)}
+              </label>
+              <small>Build and relax the volume within this note. Zero leaves it steady.</small>
+            </div>
+          {/if}
           {#if family==='brass'||family==='reed'||family==='voice'}
             {@render amount('growl','Growl (%)','Adds a rough flutter to the sustained tone.')}
           {/if}
         {/if}
       </div>
       {#if blocked}<small>A dead strike has no pitched movement. Set a mute delay for a brief pitched attack.</small>{/if}
-      {#if connected || pitch || e.delay || (isStruck(family) && e.release==='choke')}
+      {#if useModel&&(connected || pitch || e.delay || (isStruck(family) && e.release==='choke'))}
         <small>Linked pitches, bends, delayed mutes and choked impacts use the model alone when active.</small>
       {/if}
       {#if draft.mute!=='none' || e.release==='gradual' || movement || pitch}
@@ -297,7 +389,7 @@
             {#if e.vibrato || e.tremolo}
               {@render amount('rate','Modulation (Hz)','Sets vibrato and tremolo cycles per second.',5.4,16,.5,.1)}
             {/if}
-            {#if (e.fade && draft.mute!=='none') || pitch || (movement && stringsOnly)}
+            {#if (e.fade && draft.mute!=='none') || pitch || movement}
               <div class="field">
                 <label>Curve
                   <select value={e.curve??'smooth'} onchange={event=>e.curve=event.currentTarget.value as Expression['curve']}>
@@ -310,12 +402,26 @@
           </div>
         </details>
       {/if}
-      <strong>{actionLabel(result())}</strong>
+      {#if !profile&&!(stringsOnly&&(current?.articulation||current?.actions)&&!current?.inferredAction)}
+        <div>
+          <label class="opt"><input type="checkbox" bind:checked={useModel}/> Enable the instrument model on this track</label>
+          <small>{useModel?'Apply adds a physical layer to this track.':'Uses the SoundFont. Some physical effects need the model.'}</small>
+        </div>
+      {:else if profile&&(!profile.enabled || profile.blend===0)}
+        <small>The instrument model remains off. Use Soundboard to change its blend.</small>
+      {/if}
+      {#if ordered.length>1}
+        <label class="opt"><input type="checkbox" bind:checked={batch}/> Apply this gesture to all {ordered.filter(n=>!n.protected).length} unprotected notes in the selection</label>
+      {/if}
+      </fieldset>
+      {#if fault}<small role="alert">{fault}</small>{/if}
+      </div>
       <footer>
-        <button type="button" onclick={()=>{dialog?.close();assign('normal')}}>Clear</button>
+        <button type="button" disabled={disabled||current?.protected||!targets.some(n=>n.actions||n.articulation)}
+          onclick={()=>{assign('normal',targets);cancel()}}>Clear</button>
+        <button type="button" disabled={disabled||hearing||invalid} onclick={hear}>Hear note</button>
         <button type="button" onclick={cancel}>Cancel</button>
-        <button type="submit" class="primary" disabled={disabled || !notes.length ||
-          (blocked && (movement || draft.transition!=='normal'||e.legato))}>Apply</button>
+        <button type="submit" class="primary" disabled={disabled||!targets.length||current?.protected||invalid}>Apply</button>
       </footer>
     </form>
   </dialog>
@@ -324,7 +430,7 @@
   {#if single && (single.fingering || ((technique !== 'normal' || track.articulation?.physical?.enabled) && strings.length))}
     <label class="note-string">
       String
-      <select aria-label="Selected note string" value={single.fingering?.string ?? ''} {disabled}
+      <select aria-label="Selected note string" value={single.fingering?.string ?? ''} disabled={disabled||single.protected}
         title="Lock the note to a string. Auto favours a free string and follows linked notes."
         onchange={event => assignString(event.currentTarget.value)}>
         <option value="">Auto</option>
@@ -340,22 +446,37 @@
 {/if}
 
 <style>
-  .combine-dialog { width:min(660px,94vw);overflow:auto;max-width:94vw; max-height:90dvh; color:#eee; background:#242424; border:1px solid #555; padding:20px; }
+  .combine-dialog { width:min(660px,94vw);overflow:hidden;max-width:94vw; max-height:90dvh; color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:0; }
   .combine-dialog::backdrop { background:#0009; }
   .fields { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(248px,100%),1fr));gap:16px 21px }
   .field { min-width:0 }
   .field small { display:block;margin-top:3px;font-size:12px;line-height:1.35 }
-  strong { color:#e4c48f;font-size:14px;overflow-wrap:anywhere }
+  strong { display:block;margin-top:3px;color:var(--text);font-size:14px;overflow-wrap:anywhere }
   details { border-block:1px solid #494949;padding-block:12px }
   summary { cursor:pointer;font-weight:500 }
   details .fields {margin-top:14px}
   footer button:first-child {margin-right:auto}
-  form { display:grid; gap:14px; white-space:normal; }
-  h3 { margin:0 0 3px;font-size:17px }
+  form { display:grid; grid-template-rows:auto minmax(0,1fr) auto; max-height:calc(90dvh - 2px); white-space:normal; }
+  .body,fieldset,.suggestion { display:grid; min-width:0; gap:14px; margin:0; padding:0; border:0 }
+  .body { overflow:auto; padding:16px; overscroll-behavior:contain }
+  .suggestion { gap:5px; font-size:13px; padding-bottom:12px; border-bottom:1px solid var(--line) }
+  .choices,header { display:flex; gap:6px; align-items:center }
+  .choices { flex-wrap:wrap; margin-top:4px }
+  header { padding:9px 16px; border-bottom:1px solid var(--line) }
+  header button { font-size:20px; min-width:32px }
+  h3 { margin:0 auto 0 0;font-size:16px }
+  .body small { font-size:12px }
+  .combine-dialog label.opt { justify-content:flex-start; flex-direction:row; line-height:1.35 }
+  .combine-dialog .opt input[type="checkbox"] { width:16px; height:16px; flex:none; margin:0 }
   header small { font-size:12px }
-  small { color:#ccc; line-height:1.5; }
+  small { color:var(--muted); line-height:1.5; }
   .combine-dialog label { font-size:13px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
   .combine-dialog :is(select,input) { width:48%; min-width:0; height:36px; }
-  footer { display:flex; justify-content:flex-end; gap:8px; }
+  footer { display:flex; justify-content:flex-end; gap:8px; padding:10px 16px; border-top:1px solid var(--line);flex-wrap:wrap }
   footer button { min-height:34px; min-width:76px; }
+  @media(max-width:480px){
+    header,.body,footer {padding:8px}
+    footer {gap:4px}
+    footer button {min-width:0;padding:0 6px;font-size:12px}
+  }
 </style>

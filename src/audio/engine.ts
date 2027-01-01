@@ -1,5 +1,8 @@
+import { familyOf } from '../core/modelling';
+import { fitsGesture, gestureAt, gestureTimeline } from './gesture-voice';
 import { AudioGuard, LiveBudget, audioDeadline, audioLease, capabilities, resumeAudio, watchProcessor, retireProcessor, type DeviceEvent } from './audio-readiness';
 import { audioAssetUrl, fetchAudioAsset } from '../storage/audio-assets';
+import { TempoMap } from '../core/tempo';
 import { livePhrase } from '../core/live-phrase';
 import { enhancementFor } from '../core/enhancement';
 import { RenderInspection, type TraceRequest } from './inspect-render';
@@ -103,6 +106,10 @@ function outputLimiter(context: BaseAudioContext) {
   return sink;
 }
 
+// Some WebKit hosts can access the empty trial frame but give its
+// AudioWorklet a null origin. Remember the failed capability for this page.
+class TrialModuleError extends Error {}
+let useDocumentForProbes=false;
 export class AudioEngine {
   private banks = new Map<string, Bank>();
   private performanceVoice: PerformanceVoice | undefined;
@@ -1103,7 +1110,18 @@ export class AudioEngine {
     const monitor = this.monitorTarget?.player;
 
     const performanceTouch = track.feel && performanceFor(track.feel, ++this.auditionIndex, track.id, key);
-    const stroke = normal ? undefined : auditionStroke(sourceTrack, key, velocity, kind, stringIndex, actions, note);
+    const inferred=!normal&&note?.inferredAction?{...note,actions:actions??note.actions}:undefined;
+    const tempo=scene&&(inferred||note?.swell)?new TempoMap(scene):undefined;
+    const seconds=note&&tempo?tempo.secondsAt(note.start+note.duration)-tempo.secondsAt(note.start):undefined;
+    const motion=inferred && fitsGesture(inferred,familyOf(sourceTrack))
+      ? (tempo ? gestureTimeline([...sourceTrack.notes.filter(n=>n.id!==inferred.id),inferred],familyOf(sourceTrack),tempo).get(inferred)
+        : gestureAt(inferred,.85)) : undefined;
+    const auditionSeconds=motion?clamp(motion.seconds,.12,4):.35;
+    const stroke = normal ? undefined : auditionStroke(sourceTrack, key, velocity, kind, stringIndex, inferred?.actions??actions, note);
+    if(stroke && motion) {
+      stroke.duration=auditionSeconds;
+      if(motion.from!==undefined)stroke.from=motion.from;
+    }
     if(stroke && note?.noteColour && note.noteColour.profile.endsWith(':material') &&
       sourceTrack.articulation?.physical?.enabled)stroke.noteOffsets=note.noteColour.offsets;
     velocity = clamp(velocity + (performanceTouch?.velocity ?? 0), 1, 127);
@@ -1115,9 +1133,10 @@ export class AudioEngine {
       const gesture=strokeTone(track,attack,note);
       const effort=note&&scene?random01(scene.seed,note.id,0)*2-1:Math.sin(++this.previewEffort*2.4);
       const auto=enhancementFor(track,note,gesture?.contour,effort,this.bundledDigest,attack,key,velocity);
-      const touch=auto || gesture || track.contour || track.excitation || track.fingerprint ||
-        note?.contour || note?.excitation || note?.fingerprint
-        ? voiceTouch(performanceTouch,track,note,gesture,auto) : performanceTouch;
+      const touch=motion || auto || gesture || track.contour || track.excitation || track.fingerprint ||
+        note?.swell || note?.contour || note?.excitation || note?.fingerprint
+        ? voiceTouch(performanceTouch,track,note,gesture,auto,seconds) : performanceTouch;
+      if(touch&&motion&&pitch===key)touch.gesture=motion;
       if (touch || attack) bank.routes?.shape(0, pitch, { touch, stroke: attack, attenuation: 0 });
       bank.synth.noteOn(0, pitch, velocity);
       this.updateMonitor(target => {
@@ -1135,7 +1154,7 @@ export class AudioEngine {
       this.previewTimer = window.setTimeout(() => {
         release(key);
         this.previewTimer = undefined;
-      }, 350);
+      }, auditionSeconds*1000);
     };
     // A standalone Soundboard audition has no predecessor. Demonstrate a
     // short connected pair. A new click cancels the pending second strike.
@@ -1485,7 +1504,7 @@ export class AudioEngine {
     // Offline contexts have no close(). Some browsers retain their worklet
     // and decoded bank long after disconnecting it. Give each matching trial
     // a disposable, same-origin owner. No URLs or project data enter the frame.
-    if (!excerptSeconds || trace || take || typeof document==='undefined')
+    if (!excerptSeconds || trace || take || useDocumentForProbes || typeof document==='undefined')
       return this.renderOffline(OfflineAudioContext, project, signal, progress, take, trace, excerptSeconds, seek, clock);
     signal.throwIfAborted();
     const owner=document.createElement('iframe');
@@ -1498,7 +1517,23 @@ export class AudioEngine {
       const realm=owner.contentWindow as (Window & typeof globalThis) | null;
       return await this.renderOffline(realm?.OfflineAudioContext ?? OfflineAudioContext,
         project, signal, progress, take, trace, excerptSeconds, seek, clock);
+    } catch (reason) {
+      // WebKit can mask the underlying module error under strict CSP. Use
+      // the failing operation, never a browser name or localized message.
+      signal.throwIfAborted();
+      if(!(reason instanceof TrialModuleError))throw reason;
+      useDocumentForProbes=true;
     } finally { owner.remove(); }
+    return this.renderOffline(OfflineAudioContext,project,signal,progress,take,trace,excerptSeconds,seek,clock);
+  }
+
+  private async offlineModule(context:OfflineAudioContext,inFrame:boolean){
+    try{
+      await context.audioWorklet.addModule(audioAssetUrl(import.meta.env.BASE_URL,'audio/spessasynth_processor.min.js'));
+    }catch(cause){
+      if(inFrame)throw new TrialModuleError('Could not load the trial processor.',{cause});
+      throw cause;
+    }
   }
 
   private async renderOffline(Context: typeof OfflineAudioContext, project: Project, signal: AbortSignal,
@@ -1544,7 +1579,7 @@ export class AudioEngine {
     try {
       this.stopPreview();
       renderer.guard=new AudioGuard(context,(_event,reason)=>cancel.abort(Error(reason)));
-      await audioDeadline(context.audioWorklet.addModule(audioAssetUrl(import.meta.env.BASE_URL,'audio/spessasynth_processor.min.js')),
+      await audioDeadline(this.offlineModule(context,Context!==OfflineAudioContext),
         'Offline processor load',30000,stop);
       renderer.effects = new MasterEffects(context, limiter, 'master');
       const banks = new Set(plan.lanes.map(lane => this.bankFor(lane.track.instrument)));

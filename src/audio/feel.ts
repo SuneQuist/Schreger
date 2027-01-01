@@ -1,3 +1,4 @@
+import type { Gesture } from './gesture-voice';
 import { resolveExcitation, type Excitation, type Fingerprint } from '../core/fingerprint';
 import type { Note, Track } from '../core/project';
 import { gestureContour, type GestureTone } from '../core/gesture-tone';
@@ -27,7 +28,7 @@ export function random01(seed: number, id: string, voice: number): number {
   return (hash >>> 0) / 4294967296;
 }
 
-export interface Touch extends Feel { seed: number; vibrato?: number; noteTone?: number; contour?: Contour; excitation?: Excitation; fingerprint?: Fingerprint }
+export interface Touch extends Feel { gesture?:Gesture; seed: number; vibrato?: number; noteTone?: number; contour?: Contour; excitation?: Excitation; fingerprint?: Fingerprint }
 
 // Fixed, independent streams. Editing a range does not re-roll the others.
 // A shared effort component relates loudness, brightness and attack speed.
@@ -54,7 +55,7 @@ export function withContour(touch:Touch|undefined, settings?:Contour, delta?:Con
   return {...(touch??{...straight,seed:0}),contour:resolvedContour(settings,delta)};
 }
 
-export function voiceTouch(touch:Touch|undefined,track:Track,note?:Note,gesture?:GestureTone,auto?:Contour):Touch {
+export function voiceTouch(touch:Touch|undefined,track:Track,note?:Note,gesture?:GestureTone,auto?:Contour,seconds?:number):Touch {
   const shaped=withContour(touch,gestureContour(auto?{...auto,...track.contour}:track.contour,gesture?.contour),note?.contour);
   // Auto-only coefficients are validated as preset evidence, never read
   // from the editable contour or exposed as project knobs.
@@ -62,6 +63,10 @@ export function voiceTouch(touch:Touch|undefined,track:Track,note?:Note,gesture?
     const c=shaped.contour??={};
     for(const k of Object.keys(auto))if(k.startsWith("auto"))c[k]=auto[k];
   }else if(auto?.autoBody||auto?.autoTail)shaped.contour={...shaped.contour,autoBody:auto.autoBody,autoTail:auto.autoTail};
+  if(note?.swell && seconds && seconds>0){
+    // Private voice data. No channel CC11 is sent across overlapping notes.
+    shaped.contour={...shaped.contour,phraseDepth:note.swell,phraseSeconds:seconds};
+  }
   if(gesture?.tone)shaped.noteTone=(shaped.noteTone??0)+gesture.tone;
   const excitation=resolveExcitation(track.excitation,note?.excitation);
   if (excitation) shaped.excitation=excitation;

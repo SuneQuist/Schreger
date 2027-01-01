@@ -1,3 +1,4 @@
+import { importedPerformance } from '../performance-controls';
 import { midiPayload, withEmbeddedProject } from '../embedded-project';
 import { additionalSoundDefaults, importedControls, MAX_AUTOMATION_POINTS, resetPerformanceControls, parameterForCC, pitchFromWheel, valueFromCC, PITCH_RANGE, type AutomationPoint, type ImportedSound } from '../automation';
 import { importedMeterMap, makeNote, PPQ, MIN_BPM, MAX_BPM, type Note, type TempoChange } from '../project';
@@ -535,6 +536,10 @@ function readMidiTracks(bytes: Uint8Array, title: string): ImportedScore {
       throw Error('Imported MIDI parts exceed the automation point limit (20,000).');
     part.sound = { ...settings.sound };
     part.automation = settings.automation.map(point => ({ ...point }));
+    // Placement into an existing track may copy only notes. Carry evidence
+    // of performance, without treating a neutral reset as a written gesture.
+    if(importedPerformance(part.automation,part.sound,part.notes))
+      for(const note of part.notes)note.writtenControl=true;
     part.duration = Math.max(part.duration, ...part.automation.map(point => point.tick + 1));
   }
 

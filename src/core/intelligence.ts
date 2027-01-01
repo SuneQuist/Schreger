@@ -1,3 +1,4 @@
+import { ownsTone } from './humanize-history';
 import type { Project, Track } from './project';
 import { DEFAULT_ARTICULATION } from './articulation';
 import { beginStrings, familyOf, newStringModel } from './modelling';
@@ -47,6 +48,13 @@ export function interpretation(t:Track):Interpretation {
   return i && i.enabled!==false ? i.mode : 'original';
 }
 export function withInterpretation(t:Track,mode:Interpretation):Track {
+  if(t.reconstruction && (!!t.reconstruction.suspended!==(mode==='original')||
+      mode!=='original'&&t.reconstruction.notes.some(d=>d.paused))){
+    const notes=mode==='original'?t.reconstruction.notes:t.reconstruction.notes.map(({paused,...row})=>row);
+    const next={...t,reconstruction:{...t.reconstruction,notes,suspended:mode==='original'}};
+    if(mode===interpretation(t))return next;
+    t=next;
+  }
   if(mode===interpretation(t))return t;
   if(mode==='original')return {...t,intelligence:{...t.intelligence!,enabled:false}};
   return {...t,intelligence:{version:1,autoStrings:true,...t.intelligence,mode,enabled:true}};
@@ -69,11 +77,11 @@ export function activeInterpretation(t:Track) {
 export function automaticVoice(t:Track,digest?:string,rate?:number):Track {
   const i=t.intelligence;
   if(!i?.autoStrings || !activeInterpretation(t) || i.enhancement===false ||
-    t.articulation || t.variation || t.enhancement || t.fingerprint || t.excitation || t.contour ||
+    t.articulation || t.variation || (t.enhancement&&!ownsTone(t)) || t.fingerprint || t.excitation || t.contour ||
     t.sections?.some(s=>s.musician) || t.sound.repetition.voices!==1 ||
     t.automation?.length || t.musician || t.feel || t.gestureTones || !supportsPresetFirst(t) ||
-    t.notes.some(n=>n.fingering || n.pianoBalance || n.velocity<=0 || n.protected || n.autoHold || n.autoKept || n.actions || n.articulation ||
-      n.contour || n.excitation || n.fingerprint || n.noteColour || n.notation?.articulation) ||
+    t.notes.some(n=>n.pianoBalance || n.velocity<=0 || n.protected || n.autoHold || n.autoKept || n.excitation || n.fingerprint ||
+      n.notation?.articulation || (!n.rebuilt||n.rebuilt.edited)&&(n.fingering || n.actions || n.articulation || n.contour || n.noteColour)) ||
     i.decisions?.some(d=>d.choice==='written'))return t;
   const profile=profileFor(t,digest,rate);
   if(!profile || profile.confidence<.55)return t;

@@ -163,7 +163,7 @@ class Resonator {
     const v = physical && s.physical?.vibration?.enabled ? s.physical.vibration : undefined;
     const circuit = physical && s.physical?.electronics;
     const e=stroke.expression;
-    if (e) this.hand=new StringHand(e,stroke.mute,rate,touch?.release ?? 0);
+    if (e) this.hand=new StringHand(e,stroke.mute,rate,touch?.release ?? 0,touch?.gesture);
     if (circuit && s.physical)
       this.circuit=new StringCircuit(circuit,rate,s.physical.strings.pickup,stroke.open,Math.min(24,stroke.fret));
     this.modes = v && physical && s.physical

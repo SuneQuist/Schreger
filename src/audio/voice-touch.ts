@@ -94,6 +94,11 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 
       const wet = presetModelGain(shape.stroke);
       const cb = Math.round(-100 * Math.log10(Math.max(1e-6, 1 - wet * wet)));
       if (cb) g[48] = Math.min(1440, g[48] + cb);
+    } else if (activeStroke(shape.stroke) && shape.stroke.inferred) {
+      // The private oscillator already shapes the attack and damping.
+      // Keep the installed filter and envelope intact at the chosen blend.
+      const wet=shape.stroke.settings.blend/100;
+      g[48]=Math.min(1440,g[48]+Math.round(-200*Math.log10(Math.max(.001,1-wet))));
     } else if (activeStroke(shape.stroke)) {
       const { settings } = shape.stroke;
       const kind = shape.stroke.kind === 'normal' ? 'finger' : shape.stroke.kind;
@@ -122,8 +127,10 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 
       }
       limit(38, .035 + .11 * (1 - settings.damping / 100));
     }
-    if(activeStroke(shape.stroke) && shape.stroke.expression) {
-      const e=shape.stroke.expression;
+    const e=touch?.gesture?.actions.expression??(activeStroke(shape.stroke)?shape.stroke.expression:undefined);
+    // Inferred modulation follows an evolving private clock. Stacking the
+    // fixed-depth SF2 generator on it would apply vibrato twice.
+    if(e && !touch?.gesture) {
       if(e.vibrato) g[6]=Math.min(12000,g[6]+Math.round(e.vibrato));
       if(e.tremolo) g[13]=Math.min(960,g[13]+Math.round(e.tremolo*1.25));
       if(e.vibrato || e.tremolo) {
@@ -132,10 +139,10 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 
         if(e.vibrato){g[23]=start; g[24]=freq;}
         if(e.tremolo){g[21]=start; g[22]=freq;}
       }
-      if(e.release && e.release!=='natural') {
-        const time=e.release==='ring'?2.4:e.release==='choke'?.006:e.release==='gradual'?(e.releaseMs??420)/1000:.12;
-        g[38]=Math.round(1200*Math.log2(Math.max(.001,time)));
-      }
+    }
+    if(e?.release && e.release!=='natural') {
+      const time=e.release==='ring'?2.4:e.release==='choke'?.006:e.release==='gradual'?(e.releaseMs??420)/1000:.12;
+      g[38]=Math.round(1200*Math.log2(Math.max(.001,time)));
     }
     if (shape.companion) {
       const { parent, index } = shape.companion;

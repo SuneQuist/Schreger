@@ -1,4 +1,5 @@
 // Run from the built application root with the Study path and CHROMIUM_PATH.
+const {openAdvanced}=require('./humanize-launcher.cjs');
 const {chromium}=require('playwright-core');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
@@ -24,6 +25,9 @@ const base=new Promise((ok,fail)=>{server.stdout.once('data',s=>ok(s.toString().
  },{key,flag});
  const open=()=>p.locator('[title="Ctrl+Right"]').click();
  const panel=p.locator('dialog.interpret');
+ const interpret=async mode=>{
+    await openAdvanced(p,'Interpretation · '+mode);
+ };
  const click=name=>by(name,panel).click();
  const report=a=>console.log('PASS',a);
  await p.goto(url,{timeout:130000});await wait('new');await wait('profile');
@@ -31,7 +35,7 @@ const base=new Promise((ok,fail)=>{server.stdout.once('data',s=>ok(s.toString().
  report('New composition selected Natural and profiled before Enable audio · '+fresh.intelligence.profile.summary);
  await p.evaluate(()=>navigator.serviceWorker.ready.then(r=>!!r.active));
  await p.evaluate(({key,seed})=>localStorage.setItem(key,JSON.stringify(seed)),{key,seed});
- await p.reload({timeout:130000});await open();await by('Interpretation · Original').click();
+ await p.reload({timeout:130000});await open();await interpret('Original');
  assert.equal((await state()).tracks[0].intelligence,undefined);
  await click('Natural');await wait('profile');const a=(await state()).tracks[0];
  assert.equal(a.intelligence.profile.family,'bass');assert.deepEqual(a.notes,seed.tracks[0].notes);
@@ -46,14 +50,14 @@ const base=new Promise((ok,fail)=>{server.stdout.once('data',s=>ok(s.toString().
  await p.screenshot({path:path.join(dir,'Verification/Interpretation.png')});
  await click('Done');await by('Play').click();await by('Pause').waitFor();await by('Pause').click();
  const t=(await state()).tracks[0];assert.deepEqual(t.notes,seed.tracks[0].notes);
- await ctx.setOffline(true);await p.reload({timeout:130000});await open();await by('Interpretation · Natural').click();
+ await ctx.setOffline(true);await p.reload({timeout:130000});await open();await interpret('Natural');
  await wait('keep');const restored=(await state()).tracks[0];
  assert.deepEqual(restored.notes,t.notes);assert.deepEqual(restored.intelligence,t.intelligence);
  await click('Hear note');await p.locator('.transport-play').waitFor();
  report('Playback, offline re-open, profile and accepted decisions, fresh AudioContext while offline');
  await p.setViewportSize({width:1065,height:562});
  await p.waitForTimeout(600);
- if(!await panel.isVisible())await by('Interpretation · Natural').click();
+ if(!await panel.isVisible())await interpret('Natural');
  for(const width of [1065,1440]){
    await p.setViewportSize({width,height:562});await p.waitForTimeout(250);
    const fit=await panel.evaluate(d=>{const box=d.getBoundingClientRect();return d.scrollWidth<=d.clientWidth+1&&box.top>=0&&box.bottom<=innerHeight+1;});

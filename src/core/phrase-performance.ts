@@ -1,3 +1,10 @@
+import { ownsTone } from './humanize-history';
+import { isSustained } from './sustained';
+import { phraseGesture,readInferred } from './phrase-actions';
+import { performanceControls } from './performance-controls';
+import { interpretBass } from './auto-performance';
+import { quickActions } from './articulation';
+import { applicable, clearApprovals, performedNote,restoreRebuilt } from './reconstruction';
 import { stringLayout } from '../audio/string-layout';
 import { isFretted } from './families';
 import { familyTouch, type Mechanism, type Movement, type TouchShape } from './family-touch';
@@ -50,7 +57,7 @@ function touchFor(key:string,inputs:Movement,live:boolean):TouchShape {
 }
 
 export function phraseAvailable(p:Project,t:Track):boolean {
-  return activeInterpretation(t)&&!t.variation&&!t.enhancement?.enabled&&!t.contour&&!t.fingerprint&&
+  return activeInterpretation(t)&&!t.variation&&(!t.enhancement?.enabled||ownsTone(t))&&!t.contour&&!t.fingerprint&&
     !t.gestureTones&&!t.excitation&&!p.ensemble?.enabled&&!t.feel&&!t.musician&&
     !t.sections?.some(s=>s.musician)&&t.sound.repetition.voices===1&&
     !t.articulation?.physical?.companion.enabled;
@@ -149,6 +156,7 @@ function* steps(p:Project,source:Track,digest?:string,rate?:number,live?:Note,
   const family=familyOf(t),mechanism=mechanismFor(t,family);
   const string=isFretted(family);
   const tempo=new TempoMap(p);
+  const owned=applicable(source,p);
   const decisions=new Map(policy.decisions?.map(d=>[d.id,d]));
   const notes=live?recentNotes(t,live):t.notes.filter(n=>n.velocity>0).sort(order);
   if(idle)yield;
@@ -166,6 +174,13 @@ function* steps(p:Project,source:Track,digest?:string,rate?:number,live?:Note,
   const impact=activeImpact(t);
   const controlled=!!t.automation?.some(a=>!['pan','reverb','chorus','echo'].includes(a.parameter))||
     !!t.sections?.some(s=>s.automation?.length);
+  const guarded=performance&&!live?performanceControls(t,notes).guarded:undefined;
+  const pitchLane=!!t.automation?.some(a=>a.parameter==='pitch'&&a.value!==0)||
+    !!t.sections?.some(s=>s.automation?.some(a=>a.parameter==='pitch'&&a.value!==0));
+  const slapBass=family==='bass'&&!live&&performance&&!controlled&&!t.sections&&!decisions.size&&!owned&&
+    /slap|funk|popping/i.test(t.instrument.name)&&!/finger|mute|pick|synth|fretless/i.test(t.instrument.name)&&
+    notes.every(n=>eligibleNote(n)&&!n.writtenControl&&!n.writtenDynamic);
+  const hits=slapBass?interpretBass({...t,autoPerformance:{enabled:true,style:'funk',variation:0,rhythm:false}},p):undefined;
   const linkable=!live&&performance&&mechanism==='material'&&!t.sections?.length&&
     !controlled&&t.articulation!.legato>=50&&!t.sound.glide&&!t.sound.portamento&&
     !/slap|pop|mute|fretless|harmonic/i.test(t.instrument.name);
@@ -206,6 +221,7 @@ function* steps(p:Project,source:Track,digest?:string,rate?:number,live?:Note,
     const melodic=percussive?0:.32*trend+.52*Number(crest);
     const metric=.84*(accent-.31)+.17*Number(entry)-.15*Number(end);
     const effort=metric+melodic+.13*phase;
+    const monophonic=a.count===1&&sustainedUntil<=a.at&&(!next||next.at>=a.end);
     const solo=previousEnd<=prev?.at&&sustainedUntil<=a.at;
     previousEnd=sustainedUntil;
     sustainedUntil=Math.max(sustainedUntil,a.end);
@@ -226,7 +242,7 @@ function* steps(p:Project,source:Track,digest?:string,rate?:number,live?:Note,
         family==='drums'&&(n.key===42||n.key===44)});
       if(live&&live.id!==n.id)continue;
       const pin=decisions.get(n.id);
-      if(!eligibleNote(n)||pin?.choice==='written'||impact?.overrides?.[n.key]||
+      if(owned?.has(n.id)||!eligibleNote(n)||pin?.choice==='written'||impact?.overrides?.[n.key]||
         (impact?.technique&&impact.technique!=='normal'))continue;
       const previous=!entry&&prev.count===1?prev.lead:undefined;
       const priorPos=previous&&layout?.get(previous);
@@ -249,7 +265,7 @@ function* steps(p:Project,source:Track,digest?:string,rate?:number,live?:Note,
       };
       const sample=sampleContour(profile,n,repeat,t,live?0:length*1000);
       // The written attack is the best baseline for an isolated note.
-      const isolated=entry&&(end||!!live)&&a.count===1&&!expressive&&!reference&&!kicks.has(a.at);
+      const isolated=entry&&(end||!!live)&&!(end&&groups.length>1&&length>=.62&&isSustained(family))&&a.count===1&&!expressive&&!reference&&!kicks.has(a.at);
       const shape=performance&&!isolated?touchFor(JSON.stringify([t.id,n.id]),inputs,!!live):undefined;
       const d:PhraseDecision={id:n.id,reason:shape?.reason??'Measured sample response',
         confidence:Math.round(100*Math.min(.96,.55+(a.count>1||repeat?.17:0)+
@@ -257,18 +273,45 @@ function* steps(p:Project,source:Track,digest?:string,rate?:number,live?:Note,
       if(shape?.contour)d.contour={...shape.contour};
       if(shape?.noteColour)d.noteColour={...shape.noteColour,offsets:{...shape.noteColour.offsets}};
       if(sample)d.sample=sample;
+      if(performance&&!isolated&&!pitchLane&&!guarded?.has(n.id)&&!n.writtenDynamic&&
+        !(n.writtenControl&&live)&&!t.sound.glide&&!t.sound.portamento&&(!live||length>=.05)){
+        const suggested=phraseGesture(inputs,{
+          velocity:n.velocity,nextInterval:end||!next?undefined:next.top-a.top,
+          beforeGap:gap,afterGap:next?next.time-tempo.secondsAt(a.end):Infinity,
+          single:monophonic,canLink:!!previous&&solo&&!t.sections&&eligibleNote(previous)&&
+            !owned?.has(previous.id)&&!decisions.has(previous.id)&&!guarded?.has(previous.id),
+          sameCourse:!!priorPos&&!!pos&&!crossing&&priorPos.next===n&&priorPos.fret>0&&pos.fret>0,
+          open:pos?.fret===0,fretted:!!pos&&pos.fret>=0&&pos.fret<=24&&pos.open===tuning[pos.string],
+          trackName:t.name,preset:t.instrument.name,signature:p.keySignature,region,
+          articulation:true,expression:true,amount:.85
+        });
+        if(suggested){
+          d.actions=suggested.actions;
+          if(suggested.swell)d.swell=suggested.swell;
+          d.reason=(muted?'After damping · ':'')+suggested.reason;
+        }
+        const hit=hits?.get(n.id);
+        if(hit?.fingering&&hit.confidence>=.88&&(hit.articulation==='slap'||hit.articulation==='pop')){
+          const pair=hits?.get(notes[a.index+j+(hit.articulation==='slap'?1:-1)]?.id);
+          if(pair?.fingering&&pair.confidence>=.88&&pair.articulation===(hit.articulation==='slap'?'pop':'slap')){
+            d.actions=quickActions(hit.articulation);
+            d.reason=hit.reason;
+          }
+        }
+      }
       // Only a soft, quick, weak subdivision on an already available
       // physical string is a candidate for replacing a sampled attack.
       // No new string assignment, slides, slaps or taps from pitch alone.
       if(linkable&&(expressive||pin?.choice==='keep')&&previous&&pos&&priorPos&&solo&&a.count===1&&previous.start+previous.duration===a.at&&
         !crossing&&pos.open===tuning[pos.string]&&priorPos.open===pos.open&&
-        priorPos.next===n&&eligibleNote(previous)&&decisions.get(previous.id)?.choice!=='written'&&
+        priorPos.next===n&&eligibleNote(previous)&&!owned?.has(previous.id)&&decisions.get(previous.id)?.choice!=='written'&&
         !priorPos.from&&previous.velocity>=62&&n.velocity<=previous.velocity&&n.velocity>=42&&
         distance>=.076&&distance<=.31&&length>=.07&&length<=.47&&
         Math.abs(interval)>0&&Math.abs(interval)<=3&&accent<.4&&
         (n.velocity<=previous.velocity-7||(!marked&&precise&&join>.95))&&
         (reference?.connection??0)>-.4&&!(result.at(-1)?.id===previous.id&&result.at(-1)?.articulation)){
         d.articulation=interval>0?'hammer':'pull';
+        d.actions=quickActions(d.articulation);
         d.from=previous.id;
         d.reason=interval>0?'Same-string hammer-on':'Same-string pull-off';
         d.confidence=.83;
@@ -279,6 +322,11 @@ function* steps(p:Project,source:Track,digest?:string,rate?:number,live?:Note,
         if(kept.articulation&&(d.articulation!==kept.articulation||d.from!==kept.from))continue;
         const saved:PhraseDecision={id:n.id,confidence:kept.confidence,reason:kept.reason};
         if(performance){
+          if(kept.actions){
+            const actions=readInferred(kept.actions,family);
+            if(actions)saved.actions=actions;
+          }
+          if(kept.swell)saved.swell=kept.swell;
           if(kept.contour)saved.contour={...kept.contour};
           if(kept.noteColour?.profile===family+':'+mechanism)saved.noteColour={
             profile:kept.noteColour.profile,offsets:{...kept.noteColour.offsets}};
@@ -287,8 +335,8 @@ function* steps(p:Project,source:Track,digest?:string,rate?:number,live?:Note,
         // Pinned timbre is subject to the same bank, rate, local layer
         // and confidence checks as a fresh interpretation.
         if(kept.sample&&sample&&JSON.stringify(kept.sample)===JSON.stringify(sample))saved.sample=sample;
-        if(saved.contour||saved.noteColour||saved.articulation||saved.sample)result.push(saved);
-      }else if(d.contour||d.noteColour||d.articulation||d.sample)result.push(d);
+        if(saved.contour||saved.noteColour||saved.articulation||saved.actions||saved.swell||saved.sample)result.push(saved);
+      }else if(d.contour||d.noteColour||d.articulation||d.actions||d.swell||d.sample)result.push(d);
     }
   }
   return result;
@@ -336,17 +384,41 @@ export function immediateDecision(project:Project,track:Track,note:Note,digest?:
   return eligibleNote(note)?interpret(project,track,digest,rate,note)[0]:undefined;
 }
 export function realizePhrase(project:Project,t:Track,digest?:string,rate?:number):Track{
-  if(!activeInterpretation(t))return t;
+  const owned=applicable(t,project);
+  if(!activeInterpretation(t)&&!owned)return t;
   const track=phraseAvailable(project,t)?automaticVoice(t,digest,rate):t;
-  const byId=new Map(interpretPhrase(project,track,digest,rate).map(d=>[d.id,d]));
-  const {intelligence,...out}=track;
-  if(byId.size)out.notes=t.notes.map(n=>applyPhraseDecision(n,byId.get(n.id)));
+  // Approved rows replace inferred gestures. The measured layer correction
+  // is independently gated at the *new* attack velocity and the actual rate.
+  const unowned=owned?.size!==t.notes.length;
+  const byId=new Map(unowned?interpretPhrase(project,track,digest,rate).map(d=>[d.id,d]):[]);
+  const {intelligence,reconstruction,...out}=track;
+  const direct=t.notes.some(n=>n.rebuilt&&!n.rebuilt.edited);
+  const profile=(owned||direct)&&intelligence?.enhancement!==false?profileFor(t,digest,rate):undefined;
+  const tempo=profile&&new TempoMap(project);
+  if(byId.size||owned||direct&&profile)out.notes=t.notes.map(n=>{
+    const row=owned?.get(n.id);
+    if(!row){
+      if(n.rebuilt&&!n.rebuilt.edited&&tempo){
+        const clean={...n,actions:undefined,articulation:undefined,noteColour:undefined,contour:undefined};
+        const measured=sampleContour(profile,clean,0,t,(tempo.secondsAt(n.start+n.duration)-tempo.secondsAt(n.start))*1000);
+        if(measured)return {...n,contour:{...measured,...n.contour}};
+      }
+      return applyPhraseDecision(n,byId.get(n.id));
+    }
+    const value=performedNote(n,row);
+    const sample=tempo&&sampleContour(profile,{...n,velocity:value.velocity},0,t,
+      (tempo.secondsAt(value.start+value.duration)-tempo.secondsAt(value.start))*1000);
+    if(sample)value.contour={...sample,...value.contour};
+    return value;
+  });
   return out;
 }
 
 export function setDecisions(project:Project,t:Track,ids:ReadonlySet<string>,choice:'keep'|'written'|'auto',
   digest?:string,rate?:number):Track{
-  if(!t.intelligence||!ids.size)return t;
+  if(!ids.size)return t;
+  if(choice!=='keep')t=restoreRebuilt(t,ids);
+  if(!t.intelligence)return choice==='keep'?t:clearApprovals(t,ids);
   const notes=new Map(t.notes.map(n=>[n.id,n]));
   const decisions=new Map(t.intelligence.decisions?.filter(d=>notes.has(d.id)).map(d=>[d.id,d]));
   const suggestions=choice==='keep'?new Map(interpretPhrase(project,t,digest,rate).map(d=>[d.id,d])):undefined;
@@ -361,5 +433,5 @@ export function setDecisions(project:Project,t:Track,ids:ReadonlySet<string>,cho
       if(decision)decisions.set(id,{id,choice,context:noteContext(t,n,family),decision});
     }
   }
-  return {...t,intelligence:{...t.intelligence,decisions:decisions.size?[...decisions.values()]:undefined}};
+  return {...(choice==='keep'?t:clearApprovals(t,ids)),intelligence:{...t.intelligence,decisions:decisions.size?[...decisions.values()]:undefined}};
 }

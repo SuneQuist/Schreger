@@ -24,7 +24,7 @@
   let { compact = false, length = $bindable(PPQ),
     accidental = $bindable<Accidental>(''), drumKey = $bindable(36), manualClef = $bindable<Clef | 'auto'>('auto'),
     zoom = 100, tool = 'edit', onZoom, resetVersion, memory, track, projectName, totalTicks, measureTicks, boundaries, meter, meterChanges = [], signature, playhead, disabled, seekDisabled,
-    selection, onSeek, onSelection, onSignature, onChange, onEditSelection, onNoteProperties, onPreview, onContext }: {
+    selection, onSeek, onSelection, onSignature, onChange, onEditSelection, onNoteProperties, noteReview, onPreview, onContext }: {
     compact?: boolean;
     length?: number;
     accidental?: Accidental;
@@ -53,6 +53,7 @@
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
     onNoteProperties: (changes: Note[]) => void;
+    noteReview: import('../../ui/note-review').NoteReview;
     onPreview: (key: number, velocity: number, articulation?: Note['articulation'], stringIndex?: number, actions?: Note['actions'], note?: Note) => void;
     onContext: (context?: TimelineContext) => void;
   } = $props();
@@ -246,7 +247,7 @@
     <SelectionVelocity notes={track.notes} {selection} {disabled} {onEditSelection} />
   </label>
 
-  <SelectionArticulation {track} {selection} {disabled} {onNoteProperties} />
+  <SelectionArticulation {track} {selection} {disabled} {noteReview} {onNoteProperties} />
 
   {#if track.instrument.isDrum}
     <label class="score-option">

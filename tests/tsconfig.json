@@ -15,6 +15,8 @@
     "noEmitOnError": true
   },
   "files": [
+    "../src/core/humanize-performance.ts","../src/core/humanize-review.ts","../src/audio/humanize-analysis.ts",
+    "../src/core/reconstruction.ts", "../src/core/reconstruct-score.ts", "../src/core/balance-mix.ts", "../src/core/recommend-presets.ts", "../src/audio/balance-analysis.ts",
     "../src/audio/audio-readiness.ts",
     "../src/storage/audio-assets.ts",
     "../src/core/live-phrase.ts",

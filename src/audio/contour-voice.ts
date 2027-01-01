@@ -159,7 +159,16 @@ export class ContourVoice {
   private readonly attackLevel:number;
   private readonly sustainLevel:number;
   private readonly levelScale:number;
+  private swellRate=0;
+  private swellStart=0;
+  private swellEnd=0;
   constructor(rate:number,key:number,settings:Contour={},fp?:Fingerprint,velocity=90,contact?:Excitation,layer:'sample'|'model'='model',detailKey=key,offsetFrames=0) {
+    if(settings.phraseDepth>0 && settings.phraseSeconds>0){
+      const db=Math.min(3,settings.phraseDepth);
+      this.swellRate=1/(rate*settings.phraseSeconds);
+      this.swellStart=1-10**(-db/20);
+      this.swellEnd=1-10**(-.75*db/20);
+    }
     this.recovery=settings.autoMotion?new BodyMotion(rate,detailKey,layer,settings):LayerMotion.create(rate,layer,settings);
     if(layer==='sample'&&settings.sampleRise)this.rise=new SampleRise(rate,settings);
     if(this.rise&&settings.sampleGrip&&settings.samplePress&&settings.sampleLeak)this.leak=new ContactLeak(rate,settings);
@@ -257,7 +266,7 @@ export class ContourVoice {
     if(paths)paths.block(data,dry,from,count);
     if(bridge)for(let i=0;i<count;i++)data[i]=bridge.process(data[i],from+i);
     if(contact)for(let i=0;i<count;i++)data[i]=contact.process(data[i],from+i);
-    if(this.levelScale||(this.rise&&from<this.rise.end))for(let i=0;i<count;i++)data[i]=this.level(data[i],from+i);
+    if(this.swellRate||this.levelScale||(this.rise&&from<this.rise.end))for(let i=0;i<count;i++)data[i]=this.level(data[i],from+i);
     if(this.recovery instanceof BodyMotion)this.recovery.block(data,dry,phase,from,count);
     else if(this.recovery)for(let i=0;i<count;i++)data[i]=this.recovery.process(data[i],from+i);
     if(this.quick)for(let i=0;i<count;i++)data[i]=this.quick.process(data[i],from+i);
@@ -267,6 +276,13 @@ export class ContourVoice {
       const sample=y;
       y=this.rise.process(y,n);
       if(this.leak&&n<this.leak.end)y+=this.leak.process(sample,n);
+    }
+    if(this.swellRate){
+      // A cubic fade on either side of a 55% apex. The release tail keeps
+      // its end gain, including when a block straddles the release.
+      const x=Math.min(1,n*this.swellRate);
+      const u=x<.55?1-x/.55:(x-.55)/.45;
+      y*=1-(x<.55?this.swellStart:this.swellEnd)*u*u*(3-2*u);
     }
     if(!this.levelScale) return y;
     // Smoothly hand off between 40 and 80 ms, without re-exciting the resonator.

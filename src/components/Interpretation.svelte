@@ -2,7 +2,9 @@
   import type { Project, Track, Note } from '../core/project';
   import { noteName } from '../core/instruments';
   import { activeInterpretation, automaticVoice, interpretation, withInterpretation, type Interpretation } from '../core/intelligence';
-  import { interpretPhrase, phraseAvailable, setDecisions } from '../core/phrase-performance';
+  import { applyPhraseDecision, interpretPhrase, phraseAvailable, setDecisions } from '../core/phrase-performance';
+  import { applicable, performedNote } from '../core/reconstruction';
+  import { actionLabel } from '../core/articulation';
   import { profileFor } from '../core/instrument-profile';
   let { track,project,selection,digest,rate,disabled,status,onChange,onAll,onRetry,onHear,ready,onInitialize }:{
     track:Track;project:Project;selection:readonly string[];digest?:string;rate?:number;
@@ -24,9 +26,25 @@
   const offset=$derived(Math.max(0,Math.min(at-4,notes.length-9)));
   const suggestions=$derived(visible && enabled ? interpretPhrase(project,track,digest,rate):[]);
   const decision=$derived(note && suggestions.find(d=>d.id===note.id));
+  const approved=$derived(visible?applicable(track,project):undefined);
   const saved=$derived(note && track.intelligence?.decisions?.find(d=>d.id===note.id));
-  const group=$derived(note && selection.length>1 && selection.includes(note.id)?selection:note?[note.id]:[]);
-  function show(){
+  const played=$derived.by(()=>{
+    if(!note)return;
+    const row=approved?.get(note.id);
+    return row?performedNote(note,row):applyPhraseDecision(note,decision);
+  });
+  const group=$derived.by(()=>{
+    if(!note||note.protected)return [];
+    if(selection.length<=1||!selection.includes(note.id)||note.rebuilt?.edited)return [note.id];
+    const ids=new Set(selection);
+    return notes.filter(n=>ids.has(n.id)&&!n.protected&&!n.rebuilt?.edited).map(n=>n.id);
+  });
+  const direct=$derived.by(()=>{
+    const ids=new Set(group);
+    return notes.some(n=>n.rebuilt&&ids.has(n.id));
+  });
+  export function open(){
+    if(disabled||dialog.open)return;
     focus=selection[0]??'';
     visible=true;
     dialog.showModal();
@@ -40,21 +58,18 @@
   }
   async function hear(){
     if(!ready)await onInitialize();
-    if(visible && note)onHear(note);
+    if(visible && played)onHear(played);
   }
 </script>
 
-<button type="button" class="interpretation" disabled={disabled} aria-label={'Interpretation · '+choice[1]}
-  aria-haspopup="dialog" title="Choose how Schreger performs this part" onclick={show}>
-  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.5">
-    <path d="M2 7v2m3-5v8M8 2v12m3-9v6m3-4v2"/>
-  </svg>{choice[1]}
-</button>
 <dialog class="interpret" bind:this={dialog} aria-labelledby="interpret-title" onclose={()=>visible=false}>
   <header><h2 id="interpret-title">Interpretation</h2><button aria-label="Close interpretation" onclick={()=>dialog.close()}>×</button></header>
   {#if visible}
   <section>
     <strong>{track.name}</strong>
+    {#if track.reconstruction}
+      <small>{approved?.size??0} of {track.reconstruction.notes.length} approved notes active. Original pauses these choices. Natural or Expressive resumes eligible ones.</small>
+    {/if}
     <div class="modes" role="group" aria-label="Playing style">
       {#each options as o}
         <button aria-pressed={mode===o[0]} {disabled} onclick={()=>onChange(withInterpretation(track,o[0]))}>{o[1]}</button>
@@ -95,19 +110,30 @@
           {/each}
           <button disabled={at===notes.length-1} aria-label="Next note" onclick={()=>focus=notes[at+1].id}>›</button>
         </div>
-        <p>{saved?.choice==='written'?'As written.':decision?(saved?.choice==='keep'?'Kept · ':'')+decision.reason:'No change suggested for this note.'}</p>
-        <small>{group.length>1?'Applies to '+group.length+' selected notes.':'Applies to this note.'} Keep locks the suggestion. Follow phrase lets it adapt again.</small>
+        {#if played?.actions}<strong>{actionLabel(played.actions)}</strong>{/if}
+        <p>{note.protected?'Protected. Open Adjust note to unprotect it.':
+          note.rebuilt?.edited?'Edited in Adjust note.':
+          played?.inferredAction?(saved?.choice==='keep'?'Kept · ':'')+played.inferredAction:
+          note.rebuilt?.reason??(approved?.has(note.id)?'Approved performance.':
+          saved?.choice==='written'?'As written.':decision?(saved?.choice==='keep'?'Kept · ':'')+decision.reason:
+          'No change suggested for this note.')}</p>
+        {#if group.length}
+          <small>{group.length>1?'Applies to '+group.length+' selected notes.':'Applies to this note.'}
+            {direct?'As written and Follow phrase restore the original notes first.':
+              approved?.has(note.id)?'As written and Follow phrase clear this approval.':
+              'Keep saves the suggestion. Follow phrase lets it adapt again.'}</small>
+        {/if}
         <div class="modes">
-          <button disabled={disabled||(!decision&&group.length===1)} onclick={()=>decide('keep')}>Keep</button>
-          <button {disabled} onclick={()=>decide('written')}>As written</button>
-          <button {disabled} onclick={()=>decide('auto')}>Follow phrase</button>
+          <button disabled={disabled||!group.length||(!decision&&group.length===1)} onclick={()=>decide('keep')}>Keep</button>
+          <button disabled={disabled||!group.length} onclick={()=>decide('written')}>As written</button>
+          <button disabled={disabled||!group.length} onclick={()=>decide('auto')}>Follow phrase</button>
         </div>
       {:else}
         <small>Add a note to review its performance here.</small>
       {/if}
     {/if}
     <hr/>
-    <small>Your written notes stay intact. Use Toned in playback to hear these changes, or Bare to hear the written notes on the main preset.</small>
+    <small>Use Toned to hear the interpretation. Gestures and velocities applied directly to notes stay in the score until you restore them.</small>
   </section>
   <footer>
     {#if project.tracks.length>1}<button {disabled} onclick={()=>onAll(mode)}>Use {choice[1]} on all tracks</button>{/if}
@@ -116,8 +142,7 @@
   {/if}
 </dialog>
 <style>
-  .interpretation,.row,header,footer,.modes,.pitches,.switches,label{display:flex;align-items:center;gap:7px}
-  .interpretation{display:inline-flex;justify-content:center}
+  .row,header,footer,.modes,.pitches,.switches,label{display:flex;align-items:center;gap:7px}
   dialog.interpret{width:min(480px,calc(100vw - 22px));max-width:100%;max-height:min(90dvh,740px);padding:0;
     border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);font:inherit;overflow:hidden}
   dialog[open]{display:flex;flex-direction:column}

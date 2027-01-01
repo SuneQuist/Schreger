@@ -1,3 +1,4 @@
+import { gestureDepth, gesturePhase } from './gesture-voice';
 import { excitationLoad, type ExcitationLoad } from './excitation';
 import { ContourVoice } from './contour-voice';
 import { replacesSample, type Stroke } from './articulation';
@@ -106,6 +107,12 @@ class Voice {
       this.phase=old.phase;
       this.motion=old.motion;
       this.brightness=old.brightness;
+      if(touch?.gesture) {
+        this.air=old.air;
+        this.low=old.low;
+        this.last=old.last*.58;
+        this.drift=.75*old.drift+.25*this.drift;
+      }
       old.released=true;
       old.releaseLoss=Math.exp(-1/(rate*.004));
     }
@@ -136,7 +143,7 @@ class Voice {
     const velocity=sys.isMuted?0:sys.gain*master*((cc[7]/12800)*(cc[11]/16256))**2;
     const pan=clip(cc[10]/16256)*Math.PI/2;
     const left=velocity*Math.cos(pan),right=velocity*Math.sin(pan);
-    const e=this.expr,rate=this.rate, s=this.s;
+    const e=this.expr,rate=this.rate, s=this.s,g=this.touch?.gesture;
     const tone=1-Math.exp(-TAU*(600+15500*(cc[74]/16256)**2)/rate);
     for(let i=start;i<start+count;i++,this.age++){
       if(this.env<.00003)return false;
@@ -144,8 +151,8 @@ class Voice {
       if(!(this.age%16)){
         const ms=t*1000-(e.onset??0);
         const rise=curveAt(ms/(e.span|| (this.stroke.transition==='slide'?115:190)),e.curve);
-        const motion=ms<0?0:Math.min(1,ms/22)*(e.span?clip((e.span-ms)/22):1);
-        const lfo=Math.sin(TAU*(e.rate??5.4)*ms/1000);
+        const motion=g?gestureDepth(g,t):ms<0?0:Math.min(1,ms/22)*(e.span?clip((e.span-ms)/22):1);
+        const lfo=g?gesturePhase(g,t):Math.sin(TAU*(e.rate??5.4)*ms/1000);
         const vibrato=(e.vibrato??0)*motion+(s.motion*.15+(this.touch?.vibrato??0)+cc[1]/420)*clip(t*6);
         const source=this.stroke.from??this.key;
         const slide=this.stroke.transition==='slide'?(source-this.key)*(1-rise):0;
@@ -159,6 +166,13 @@ class Voice {
         if(e.harmonic) this.amp*=1-.15*motion*e.harmonic/100;
         this.brightness=clip(.06+.55*this.effort+.22*Math.exp(-20*t)+
           .08*Math.sin(17*t)*s.motion/100+(this.touch?.tone??0)/100+p.pressure/670);
+        if(g){
+          // A connected player keeps pressure into the next entrance,
+          // then leans in and relaxes with the developing gesture.
+          const lean=.055*motion+.035*g.carry*Math.exp(-t*14);
+          this.brightness=clip(this.brightness+lean);
+          this.amp*=1+.7*lean;
+        }
         const tip=this.exciter;
         if (tip) {
           // A loaded bow catches before slipping. A tongue or reed opens

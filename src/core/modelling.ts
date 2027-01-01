@@ -20,7 +20,7 @@ export function familyOf(t: Track): Family {
   const auto = suggestedFamily(t.instrument);
   // A legacy user could put a bass model on a piano or a custom patch.
   if (!t.modelling && !t.instrument.isDrum && !isFretted(auto) &&
-      (t.articulation || t.notes.some(n=>(n.actions && !n.actions.expression?.family) || n.articulation && n.articulation!=='normal'))) return 'bass';
+      (t.articulation || t.notes.some(n=>!n.inferredAction&&((n.actions && !n.actions.expression?.family) || n.articulation && n.articulation!=='normal')))) return 'bass';
   return auto;
 }
 export function activeSustained(t:Track) {
@@ -43,7 +43,7 @@ export function modelTuning(t: Track): number[] {
 // existing RC23 performance keeps its original pitch-to-string mapping.
 export function beginStrings(t:Track):Track {
   if (t.modelling || t.articulation || !isFretted(suggestedFamily(t.instrument)) ||
-    t.notes.some(n=>(n.actions && !n.actions.expression?.family) || n.articulation && n.articulation!=='normal')) return t;
+    t.notes.some(n=>!n.inferredAction&&((n.actions && !n.actions.expression?.family) || n.articulation && n.articulation!=='normal'))) return t;
   return { ...t, modelling:{} };
 }
 

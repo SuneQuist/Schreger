@@ -1,5 +1,6 @@
 // Start with a genuine RC62 approval, then add a second eligible note.
 // The stale approval must stay inert until the listener accepts one edit.
+const {openAdvanced}=require('./humanize-launcher.cjs');
 const { chromium }=require('playwright-core');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const [url,folder]=process.argv.slice(2),key='music-studio-v1-project';
@@ -28,7 +29,7 @@ notes[2].protected=true;
     };
   },{key,project});
   await p.goto(url);await p.locator('[title="Ctrl+Right"]').click();
-  await p.getByRole('button',{name:'Automatic SoundFont Enhancement'}).click();
+  await openAdvanced(p,'Automatic SoundFont Enhancement');
   const before=await state();
   await dialog.getByRole('checkbox',{name:'Loop string comparison'}).check();
   await button('Recheck phrase').click();

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import HumanizePanel from './components/HumanizePanel.svelte';
   import InterpretationPanel from './components/Interpretation.svelte';
   import { newComposition, newPart, newInstrument, withInterpretation, automaticVoice, activeInterpretation } from './core/intelligence';
   import { profileFor } from './core/instrument-profile';
@@ -11,9 +12,8 @@
   import ActionIcon from './components/ActionIcon.svelte';
   import type { RecordingSpace } from './core/space';
   import { stagePositions } from './core/stage';
-  import { defaultSustained, isSustained, withSustained, type Sustained } from './core/sustained';
-  import { defaultStruck } from './core/struck';
-  import { familyOf, isStruck, activeImpact, activeSustained, beginStrings, changeFamily, changeLayout, fingeringPatch, withImpact, highQualityRender } from './core/modelling';
+  import { withSustained, type Sustained } from './core/sustained';
+  import { familyOf, activeImpact, activeSustained, beginStrings, changeFamily, changeLayout, fingeringPatch, withImpact, highQualityRender } from './core/modelling';
   import type { StruckSettings } from './core/struck';
   import type { Articulation, ArticulationSettings } from './core/articulation';
   import { applyRealism, applySuggested, type PresetId } from './core/realism-presets';
@@ -33,6 +33,7 @@
   import { changedRun, createBassInterpreter } from './core/auto-performance';
   import { unchangedGesture } from './core/kept-gesture';
   import SelectionArticulation from './components/SelectionArticulation.svelte';
+  import type { NoteReview } from './ui/note-review';
   import SelectionVelocity from './components/SelectionVelocity.svelte';
   import MobileSettings, { type SettingsCategory } from './components/MobileSettings.svelte';
   import { DURATIONS } from './core/notation/measure';
@@ -136,6 +137,9 @@
   import { audioDeadline, type AudioMode, type DeviceEvent } from './audio/audio-readiness';
   import { fetchAudioAsset } from './storage/audio-assets';
   import OfflinePanel from './components/OfflinePanel.svelte';
+  import Reevaluate from './components/Reevaluate.svelte';
+  import BalancePanel from './components/BalancePanel.svelte';
+  import { applicable, performedNote } from './core/reconstruction';
   import ScoreImport from './components/ScoreImport.svelte';
   import CommandReference from './components/CommandReference.svelte';
   import About from './components/About.svelte';
@@ -209,6 +213,8 @@
   let replayHint = $state.raw<{track: Track; run: NonNullable<ReturnType<typeof changedRun>>}>();
   let rewindVersion = $state(0);
 
+  let interpretationPanel = $state<InterpretationPanel>();
+  let enhancementPanel = $state<EnhancementPanel>();
   let slapPanel = $state<SlapPreview>();
   let slapPending = $state(false);
   let selectedId = $state(initialProject.tracks[0].id);
@@ -283,6 +289,54 @@
   let toastNotice = $state.raw<Notice | null>(null);
   let toastSequence = 0;
   let scoreImportOpen = $state(false);
+  let rebuild=$state.raw<{label:string;ids?:ReadonlyMap<string,ReadonlySet<string>>}>();
+  let human=$state.raw<{label:string;ids?:ReadonlyMap<string,ReadonlySet<string>>}>();
+  function openHumanize(label='Instrument',ids?:ReadonlyMap<string,ReadonlySet<string>>){
+    if(busy||catalogLoading)return;
+    closeNoteActions();
+    closeMobileSettings();
+    arrangementActionsOpen=false;
+    engine?.stopPreview();
+    human={label,ids};
+  }
+  let balanceTab=$state<'mix'|'presets'>();
+  function openRebuild(label='Instrument',ids?:ReadonlyMap<string,ReadonlySet<string>>){
+    if(busy)return;
+    closeMobileSettings();
+    closeNoteActions();
+    arrangementActionsOpen=false;
+    engine?.stopPreview();
+    rebuild={label,ids};
+  }
+  function reevaluateSelected(){
+    openHumanize('Selected notes',new Map([[selected.id,new Set(selection)]]));
+  }
+  function openBalance(tab:'mix'|'presets'){
+    if(busy)return;
+    closeMobileSettings();
+    arrangementActionsOpen=false;
+    engine?.stopPreview();
+    balanceTab=tab;
+  }
+  function applyReviewed(next:Project){
+    engine?.stopPreview();
+    let applied=0,restored=0;
+    if(rebuild||human)for(const track of next.tracks){
+      const previous=project.tracks.find(t=>t.id===track.id);
+      if(!previous||previous.notes===track.notes)continue;
+      const before=new Map(previous.notes.map(n=>[n.id,n.rebuilt]));
+      for(const n of track.notes) {
+        const old=before.get(n.id);
+        if(n.rebuilt&&n.rebuilt!==old)applied++;
+        else if(old&&!n.rebuilt)restored++;
+      }
+    }
+    if(!commit(next,false,false,!!rebuild||!!human))return false;
+    const changed=applied||restored;
+    notify(changed?(applied?'Performance applied to ':'Restored ')+changed+(changed===1?' note':' notes')+
+      ' · Undo to reverse this change.':'Changes applied · Undo to reverse this change.','hint');
+    return true;
+  }
   let commandReferenceOpen = $state(false);
   let aboutOpen = $state(false);
   let theoryOpen = $state(false);
@@ -941,6 +995,7 @@
       ...(selection.length > 1 && familyOf(selected)==='bass'
         ? [{ label: 'Play as slap', disabled: busy, run: () => { closeNoteActions(); slapPanel?.open(); } }] : []),
       ...(selection.length > 1 ? [{ label: 'Close gaps (backward)', disabled: !canCloseNoteGaps(selectedNotes), run: () => { adjustSelection({ kind: 'close-gaps' }); } }] : []),
+      { label:'Humanize',disabled:busy||!selectedNotes.length,run:reevaluateSelected },
       { label: 'Set indicator here', disabled: transportLocked, run: () => seekSource(at) },
       { label: 'Select all', shortcut: 'Ctrl+A', disabled: !selected.notes.length, run: selectAll },
       { label: 'Clear selection', disabled: !selectedNotes.length, run: () => setSelection([]) }
@@ -1190,7 +1245,7 @@
   // needed by Web Audio, measure at 48 kHz. A different live rate replaces
   // that cache entry on the track and immediately disqualifies it for audio.
   const measurementDevice=$derived.by(():InstrumentDevice|undefined=>{
-    if(!loaded||busy||catalogLoading||profileController||scoreImportOpen||soundboardOpen||
+    if(!loaded||busy||catalogLoading||profileController||scoreImportOpen||human||rebuild||balanceTab||soundboardOpen||
       enhancing||performanceOpen||recorderOpen||slapPending||recoveryBusy)return;
     if(ready)return engine;
     if(!catalogDigest||!bundledBytes)return;
@@ -1917,7 +1972,12 @@
     if (notes.some((note, i) => note !== selected.notes[i]))
       commit(updateTrack(project, id, track => ({ ...track, notes })), true);
     // Restore the committed values if a gesture was rejected.
-    if (playing) engine?.setVelocities(id, new Map(selected.notes.map(note => [note.id, note.velocity])));
+    if (playing) {
+      // A fader gesture edits only its own source notes. Reinstating every
+      // written attack here would silence the other approved dynamics.
+      const rows=playbackSound==='bare'?undefined:applicable(selected,project);
+      engine?.setVelocities(id,new Map(selected.notes.map(n=>[n.id,rows?.get(n.id)?.velocity??n.velocity])));
+    }
   }
 
   function changeNotes(proposed: Note[]) {
@@ -1960,20 +2020,32 @@
     }
   }
 
+  const noteReview=$derived<NoteReview>({
+    project,digest:engine?.generalDigest??(catalogDigest||undefined),rate:engine?.voiceContext.sampleRate??48000,
+    change:next=>{
+      if(busy||next.id!==selected.id)return false;
+      engine?.stopPreview();
+      return changeTrack(next.id,()=>next);
+    },
+    hear:async(track,note)=>{
+      if(!ready)await initialize();
+      if(!engine||!ready||busy||destroyed||track.id!==selected.id)return;
+      engine.setMaster(project.masterVolume);
+      // The inspector already resolved the written, approved or proposed note.
+      // Re-running live inference here would lose look-ahead or replace a draft.
+      engine.preview(track,note.key,note.velocity,note.articulation,note.fingering?.string,
+        false,note.actions,project,note);
+    },
+    stop:()=>engine?.stopPreview()
+  });
+
   function changeNoteProperties(edited: Note[]) {
     if (busy || !edited.length) return;
     // String assignment is a performance choice. Never trim neighbouring
     // notes as a side effect of choosing another fingering.
     const byId = new Map(edited.map(note => [note.id, note]));
     if (changeTrack(selected.id, track => {
-      const family=familyOf(track);
-      let next=beginStrings(track);
-      // A new per-note gesture and its first model activation share one undo.
-      // An explicitly disabled profile stays disabled.
-      if(edited.some(n=>n.actions?.expression?.family===family)) {
-        if(isSustained(family) && !track.modelling?.sustained?.[family]) next=withSustained(track,defaultSustained(family));
-        if(isStruck(family) && !activeImpact(track)) next=withImpact(track,{...defaultStruck(family),enabled:true});
-      }
+      const next=beginStrings(track);
       return {...next,notes:track.notes.map(note=>byId.get(note.id) ?? note)};
     })
         && edited.length === 1 && selection.length === 1) {
@@ -2212,8 +2284,17 @@
           articulation=note.articulation??articulation;
         }
       }
+      if(note && sound!=='bare' && selected.reconstruction && key===note.key && velocity===note.velocity){
+        const row=applicable(selected,project)?.get(note.id);
+        if(row && row.base[1]===note.start && row.base[2]===note.duration){
+          note=performedNote(note,row);
+          velocity=note.velocity;
+          articulation=note.articulation??articulation;
+          stringIndex=note.fingering?.string??stringIndex;
+        }
+      }
       engine.preview(voice, key, velocity, decision?.articulation ?? articulation,
-        decision?.fingering?.string ?? stringIndex, false, decision?.actions ?? actions, project, note, sound!=='tuned',sound==='bare');
+        decision?.fingering?.string ?? stringIndex, false, decision?.actions ?? note?.actions ?? actions, project, note, sound!=='tuned',sound==='bare');
     } catch (cause) {
       error = message(cause);
     }
@@ -2497,7 +2578,7 @@
     }
   }
 
-  async function commitScoreImport(placement: ScorePlacement, replaceProject: boolean): Promise<boolean> {
+  async function commitScoreImport(placement: ScorePlacement, replaceProject: boolean,review=false): Promise<boolean> {
     // Embedded restores take the separate onRestore path. Only freshly imported
     // parts opt in. Inserting a phrase never changes an existing track policy.
     const existing=new Set(project.tracks.map(t=>t.id));
@@ -2518,6 +2599,14 @@
     const visibleTrack = placement.project.tracks.find(track => track.id === placement.trackIds[0]);
 
     setSelection(visibleTrack?.notes.filter(note => inserted.has(note.id)).map(note => note.id) ?? []);
+    if(review){
+      const ids=new Map<string,Set<string>>();
+      for(const t of project.tracks){
+        const part=new Set(t.notes.filter(n=>inserted.has(n.id)).map(n=>n.id));
+        if(part.size)ids.set(t.id,part);
+      }
+      if(ids.size)openHumanize('Imported notes',ids);
+    }
     if (placement.trimmed || placement.skipped) notify(`Imported ${placement.insertedIds.length} notes · ${placement.trimmed} trimmed · ${placement.skipped} skipped`, 'warning');
     error = '';
 
@@ -3193,25 +3282,18 @@
   <button class="mini" aria-label="Remove selected track" title="Remove selected track" disabled={busy || project.tracks.length <= 1} onclick={() => deleteTrack()}><ActionIcon name="remove" /></button>
 {/snippet}
 
+{#snippet arrangementReview()}
+  <button class="composition-trigger" disabled={busy || catalogLoading} aria-haspopup="dialog" onclick={()=>openHumanize('Arrangement')}>Humanize</button>
+{/snippet}
+
 {#snippet autoPanel()}
-  {#key viewKey}
-    <InterpretationPanel {project} track={selected} {selection} digest={engine?.generalDigest??(catalogDigest||undefined)} rate={engine?.voiceContext.sampleRate??48000}
-      status={analysisMessage} disabled={busy || catalogLoading} {ready} onInitialize={initialize}
-      onRetry={()=>{unavailable=new Set();}}
-      onChange={next=>{engine?.stopPreview();changeTrack(selected.id,()=>next);}}
-      onAll={mode=>{engine?.stopPreview();commit({...project,tracks:project.tracks.map(t=>withInterpretation(t,mode))});}}
-      onHear={n=>preview(n.key,n.velocity,n.articulation,n.fingering?.string,n.actions,n,'tuned')}/>
-  {/key}
-  {#if !selected.instrument.isDrum}
-    {#key viewKey}
-      <EnhancementPanel {engine} {project} onActivity={value=>enhancing=value} track={selected} bank={banks.find(b=>b.id===(selected.instrument.bankId??'generaluser'))}
-        digest={selected.instrument.bankId??engine?.generalDigest??''} {ready}
-        disabled={busy || catalogLoading || !!profileController} {initialize} source={analysisSource}
-        onChange={(next,keepPreview)=>{if(!keepPreview)engine?.stopPreview();return changeTrack(selected.id,()=>next);}}
-        onHear={()=>preview(profilePitch,profileVelocity,profileNote?.articulation,profileNote?.fingering?.string,profileNote?.actions,profileNote,'tuned')}
-        onAdvanced={openSoundboard}/>
-    {/key}
-  {/if}
+  <button class="composition-trigger" disabled={busy || catalogLoading} aria-haspopup="dialog" aria-label="Humanize"
+    title="Review phrasing, dynamics, instrument tone and balance"
+    onclick={()=>selection.length?reevaluateSelected():openHumanize()}>
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+      stroke-linecap="round" stroke-width="1.5"><path d="M1 7v2m3-5v8m3-10v12m3-9v6m3-5v4"/></svg>
+    Humanize
+  </button>
   {#if familyOf(selected)==='bass'}
     {#if selection.length > 1 || slapPending}
       <button class={slapPending ? 'engaged' : ''} aria-haspopup="dialog" disabled={busy || catalogLoading}
@@ -3254,7 +3336,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.63.3">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.64.3">Schreger</div>
 
       <input
         class="project-name"
@@ -3361,7 +3443,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.63.3">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.64.3">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3641,6 +3723,7 @@
       {#if workspaceView === 'arrangement'}
         {#key arrangementView}
           <ArrangementEditor
+            onReview={ids=>openHumanize(ids.size?'Selected sections':'Arrangement',ids.size?ids:undefined)}
             {project} {compact} tools={touchTools} touchDrag={arrangementDrag && !busy} bind:sectionMenuOpen={arrangementActionsOpen} tool={editorTool} selectedId={selected.id} zoom={preferences.arrangementZoom} resetVersion={rewindVersion} memory={arrangementView}
             position={positionTick} {loop} {loopStart} {loopEnd} {colors}
             disabled={busy} seekDisabled={transportLocked} onZoom={zoomArrangement}
@@ -3714,7 +3797,7 @@
               onSelection={setSelection}
               onChange={changeNotes}
               onEditSelection={changeSelectedNotes}
-              onNoteProperties={changeNoteProperties}
+              {noteReview} onNoteProperties={changeNoteProperties}
               velocityLocked={transportLocked || (playing && !engine?.liveVelocities)}
               onVelocityPreview={(id, values) => engine?.setVelocities(id, values)}
               onVelocityCommit={commitVelocities}
@@ -3747,7 +3830,7 @@
               onSignature={(keySignature) => commit({ ...project, keySignature })}
               onChange={changeNotes}
               onEditSelection={changeSelectedNotes}
-              onNoteProperties={changeNoteProperties}
+              {noteReview} onNoteProperties={changeNoteProperties}
               onPreview={preview}
               onContext={showNoteActions}
             />
@@ -3866,7 +3949,7 @@
       actions={noteContextActions(noteContext.tick)} onClose={closeNoteActions} />
   {/key}
 {:else if noteActionsOpen}
-  <NoteActions {project} track={selected} engine={ready ? engine : undefined} {initialize} disabled={busy || catalogLoading}
+  <NoteActions {project} onReevaluate={reevaluateSelected} track={selected} engine={ready ? engine : undefined} {initialize} disabled={busy || catalogLoading}
     onBalanced={(snapshot,notes)=>snapshot===project && changeTrack(selected.id,track=>({...track, notes}))}
     instrument={selected.instrument} notes={selectedNotes} marker={sourceCursorTick} canPaste={Boolean(clipboard)}
     onCopy={copySelection} onCut={cutSelection} onPaste={() => clipboard && pastePattern(clipboard)}
@@ -3898,6 +3981,7 @@
     {:else if mobileCategory === 'arrangement'}
       {@render transportFields('arrangement')}
       <small>Playback position: {formatDuration(elapsed)}</small>
+      {@render arrangementReview()}
       <button onclick={event => void showArrangementActions(event)}>Section actions</button>
       {@render selectionToggle()}
     {:else if mobileCategory === 'instrument'}
@@ -3914,7 +3998,7 @@
         <SelectionVelocity notes={selected.notes} {selection} disabled={busy} onEditSelection={changeSelectedNotes} />
       </label>
       {@render autoPanel()}
-      <SelectionArticulation track={selected} {selection} disabled={busy} onNoteProperties={changeNoteProperties} />
+      <SelectionArticulation track={selected} {selection} disabled={busy} {noteReview} onNoteProperties={changeNoteProperties} />
       {#if editorMode === 'simplified'}
         <label>Snap
           <select bind:value={gridStep} disabled={busy}>
@@ -4007,6 +4091,44 @@
     onChange={changeSound} onClose={closeSoundboard} />
 {/if}
 
+
+<!-- These dialogs stay mounted in Arrangement and when the phone settings close. -->
+  {#key viewKey}
+    <InterpretationPanel bind:this={interpretationPanel} {project} track={selected} {selection} digest={engine?.generalDigest??(catalogDigest||undefined)} rate={engine?.voiceContext.sampleRate??48000}
+      status={analysisMessage} disabled={busy || catalogLoading} {ready} onInitialize={initialize}
+      onRetry={()=>{unavailable=new Set();}}
+      onChange={next=>{engine?.stopPreview();changeTrack(selected.id,()=>next);}}
+      onAll={mode=>{engine?.stopPreview();commit({...project,tracks:project.tracks.map(t=>withInterpretation(t,mode))});}}
+      onHear={n=>noteReview.hear(automaticVoice(selected,noteReview.digest,noteReview.rate),n)}/>
+  {/key}
+  {#if !selected.instrument.isDrum}
+    {#key viewKey}
+      <EnhancementPanel bind:this={enhancementPanel} {engine} {project} onActivity={value=>enhancing=value} track={selected} bank={banks.find(b=>b.id===(selected.instrument.bankId??'generaluser'))}
+        digest={selected.instrument.bankId??engine?.generalDigest??''} {ready}
+        disabled={busy || catalogLoading || !!profileController} {initialize} source={analysisSource}
+        onChange={(next,keepPreview)=>{if(!keepPreview)engine?.stopPreview();return changeTrack(selected.id,()=>next);}}
+        onHear={()=>preview(profilePitch,profileVelocity,profileNote?.articulation,profileNote?.fingering?.string,profileNote?.actions,profileNote,'tuned')}
+        onAdvanced={openSoundboard}/>
+    {/key}
+  {/if}
+{#if human}
+  <HumanizePanel {project} track={selected} initial={human} {selection} {banks} device={healthDevice}
+    position={selected.sections?positionTick:sourceCursorTick}
+    locked={lockedForMatch} onApply={applyReviewed} onClose={()=>human=undefined}
+    enhancement={enhancementPanel?.menuState()} onReview={openRebuild}
+    onCompare={()=>openBalance('presets')} onBalance={()=>openBalance('mix')}
+    onInterpret={()=>interpretationPanel?.open()} onEnhance={()=>enhancementPanel?.open()} />
+{/if}
+{#if rebuild}
+  <Reevaluate {project} track={selected} initial={rebuild} device={healthDevice}
+    digest={engine?.generalDigest??catalogDigest} rate={engine?.voiceContext.sampleRate??48000}
+    locked={lockedForMatch} onApply={applyReviewed} onClose={()=>rebuild=undefined}/>
+{/if}
+{#if balanceTab}
+  <BalancePanel {project} track={selected} {selection} {banks} device={healthDevice} tab={balanceTab}
+    position={positionTick} voiceActive={!!voiceTake?.enabled}
+    onApply={applyReviewed} onClose={()=>balanceTab=undefined}/>
+{/if}
 
 {#if performanceOpen}
   <PerformanceEditor {project} track={selected} octave={performanceOctave} onOctaveChange={value => performanceOctave = value} marker={performanceMarker} arrangementMarker={performanceArrangementMarker}

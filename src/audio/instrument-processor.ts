@@ -55,8 +55,8 @@ class StudioCore extends BasicSynthesizerCore {
       const partner=shape?.companion;
       const companion=partner?.parent.settings.physical?.companion;
       const offsetFrames=partner&&companion?Math.round(sampleRate*(companion.offset+partner.index*.45)/1000):0;
-      return drums || t?.contour || t?.excitation || t?.fingerprint
-        ? {key:activeKey,velocity:activeVelocity,settings:t?.contour,excitation:t?.excitation,fingerprint:t?.fingerprint,drums,offsetFrames} : undefined;
+      return drums || t?.gesture || t?.contour || t?.excitation || t?.fingerprint
+        ? {gesture:t?.gesture,key:activeKey,velocity:activeVelocity,settings:t?.contour,excitation:t?.excitation,fingerprint:t?.fingerprint,drums,offsetFrames} : undefined;
     });
     if (get) synth.getVoices = (channel, key, velocity) => {
       const voices = get(channel, key, velocity);

@@ -2,6 +2,7 @@ import { appendMidiProject } from '../core/embedded-project';
 import { AUTOMATION_PARAMETERS, baseValue, soundControlParameters, controlMessage, ccFromValue, exportMidiVolume, hasAutomation, DEFAULT_VOLUME_CONTROL, sampledAutomation, wheelFromPitch, MAX_AUTOMATION_EVENTS } from '../core/automation';
 import { PPQ, songTicks, ticksForBars, audibleTracks, type Note, type Project, type Track } from '../core/project';
 import { TempoMap } from '../core/tempo';
+import { reconstructionTrack } from '../core/reconstruction';
 import { midiPerformance } from '../audio/musicians';
 import { renderTrackSections } from '../core/arrangement-render';
 
@@ -205,7 +206,7 @@ export function exportMidi(project: Project, includeProject = false, bake = fals
   const audibleIds = new Set(audibleTracks(project).map(track => track.id));
 
   for (const source of project.tracks) {
-    for (const { track } of runs(source)) {
+    for (const { track } of runs(bake?reconstructionTrack(source,project):source)) {
     for (const lane of splitOverlaps(track.notes)) {
       const { port, channel } = allocateMidiChannel(ports, track.instrument.isDrum);
       const events = instrumentEvents(track, lane.notes, port, channel, audibleIds.has(source.id), tempo, end);

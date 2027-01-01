@@ -15,6 +15,7 @@ import { performanceId, random01 } from './feel';
 // Only this value object crosses the worklet boundary. Do not retain source
 // notes, projects, controller curves or presets in a resonating string.
 export interface Stroke {
+  inferred?: true;
   // Positive permission from the planner. Never infer this from a resolved
   // normal stroke alone, which can also represent a protected note.
   presetEligible?: true;
@@ -97,10 +98,13 @@ export function supportedLink(s:Stroke) {
   return !!(s.phraseLink && s.electric && s.from!==undefined &&
     (s.kind==='hammer'||s.kind==='pull') && p?.enabled && p.presetFirst &&
     !p.companion.enabled && !s.sustained && !s.struck && !s.mute &&
-    !s.strike && !s.expression && !s.transition && s.settings.blend<100);
+    (s.inferred || (!s.strike && !s.expression && !s.transition)) && s.settings.blend<100);
 }
 
 export function replacesSample(stroke: Stroke) {
+  // A moving sample oscillator follows generated gestures. Keep the
+  // requested blend. Only a deliberately model-only setting replaces it.
+  if(stroke.inferred) return (stroke.sustained??stroke.struck??stroke.settings).blend===100;
   // A sampled attack cannot follow a moving string or stop partway
   // through a held key. Use one model voice for these gestures.
   if(stroke.sustained) return stroke.sustained.blend===100 || stroke.from!==undefined || stroke.transition==='bend' || !!stroke.expression?.delay;
@@ -134,9 +138,9 @@ function unmarked(note: Note) {
 export function presetFirst(s: Stroke) {
   const p = s.settings.physical;
   return !!(s.presetEligible && p?.presetFirst && p.enabled && s.electric && !p.companion.enabled &&
-    !s.struck && !s.sustained && s.kind === 'normal' && s.from === undefined &&
-    !s.strike && !s.mute && !s.expression && !s.transition && !s.companionSample &&
-    s.bend === undefined && activeStroke(s) && !replacesSample(s));
+    !s.struck && !s.sustained && s.from === undefined && !s.companionSample &&
+    (s.inferred || (s.kind==='normal' && !s.strike && !s.mute && !s.expression && !s.transition &&
+      s.bend===undefined)) && activeStroke(s) && !replacesSample(s));
 }
 
 // Share the same model amplitude with the complementary sampler trim.
@@ -154,8 +158,10 @@ export function strokeFor(track: Track, note: Note, voice: number, position: Str
   const a = note.actions?.expression?.family ? undefined : note.actions;
   const kind = strokeKind(note);
   return {
-    kind, settings, open, fret, neighbour, duration,
-    ...(allowPreset && !from && unmarked(note) && { presetEligible:true }),
+    kind:allowPreset && note.inferredAction && kind==='finger' ? 'normal' : kind,
+    settings, open, fret, neighbour, duration,
+    ...(note.inferredAction && {inferred:true}),
+    ...(allowPreset && !from && (unmarked(note)||note.inferredAction) && { presetEligible:true }),
     electric:family==='bass' || family==='electric',
     ...(a && { strike: a.strike }),
     ...(a?.expression && {expression:a.expression}),
@@ -171,7 +177,7 @@ export function strokeFor(track: Track, note: Note, voice: number, position: Str
 
 export function sustainedStroke(track:Track,note:Note,voice:number,sustained:Sustained,seed:number,duration:number,from?:Note):Stroke {
   const a=note.actions?.expression?.family===sustained.family ? note.actions : undefined;
-  return { kind:'normal', sustained, duration, settings:DEFAULT_ARTICULATION, open:note.key,fret:0,
+  return { kind:'normal', ...(note.inferredAction && {inferred:true}), sustained, duration, settings:DEFAULT_ARTICULATION, open:note.key,fret:0,
     stringId:track.id+'/'+voice, expression:a?.expression,
     ...(a?.transition==='bend' && {transition:'bend',bend:a.bend}),
     ...(a?.transition==='slide' && {transition:'slide'}),
@@ -181,32 +187,32 @@ export function sustainedStroke(track:Track,note:Note,voice:number,sustained:Sus
 
 export function impactStroke(track:Track, note:Note, voice:number, struck:StruckSettings, seed:number, duration:number):Stroke {
   const expression=note.actions?.expression;
-  return { kind:'normal', struck, ...(expression?.family===struck.family && {expression}), duration, settings:DEFAULT_ARTICULATION, open:note.key, fret:0,
+  return { kind:'normal', ...(note.inferredAction && {inferred:true}), struck, ...(expression?.family===struck.family && {expression}), duration, settings:DEFAULT_ARTICULATION, open:note.key, fret:0,
     stringId:track.id + '/' + voice,
     seed:Math.floor(random01(seed,performanceId(track,note),voice)*4294967296) };
 }
 
 export function auditionStroke(track: Track, key: number, velocity: number, kind?: Articulation, index?: number, actions?: NoteActions, written?: Note) {
   const family=familyOf(track);
-  const target={id:'preview',key,velocity,start:0,duration:1,actions};
+  const target={inferredAction:written?.inferredAction,id:'preview',key,velocity,start:0,duration:1,actions};
   if(isSustained(family)) {
     const s=track.modelling?.sustained?.[family];
     if (s?.enabled && s.blend) return sustainedStroke(track,target,0,s,0,.35);
   }
   const struck = activeImpact(track);
   if (struck?.enabled && struck.blend) return impactStroke(track,target,0,struck,0,.35);
-  if (actions?.expression?.family) return;
+  if (actions?.expression?.family || (written?.inferredAction && !track.articulation?.physical?.enabled)) return;
   if ((track.modelling ? !isFretted(familyOf(track)) : track.instrument.isDrum) || ((!kind || kind === 'normal') && !actions && !track.articulation?.physical?.enabled)) return;
   const strings = modelTuning(track);
   const first = strings.findIndex(open => key >= open && key <= open + 24);
   const string = index !== undefined && strings[index] !== undefined ? index : Math.max(0, first);
   const open = strings[string];
-  const note = { id: 'preview', key, velocity, duration: 1, start: 0,
+  const note = { inferredAction:written?.inferredAction, id: 'preview', key, velocity, duration: 1, start: 0,
     articulation: kind === 'normal' && !written ? undefined : kind, actions };
   // Grid previews have no resolved string layout. Preserve an ambiguous
   // launch if a connected gesture could follow it in the source.
   const allowPreset = !!track.articulation?.physical?.presetFirst && supportsPresetFirst(track) &&
-    (!written || (unmarked(written) && !track.autoPerformance?.enabled && !track.sections?.length &&
+    (!written || !!written.inferredAction || (unmarked(written) && !track.autoPerformance?.enabled && !track.sections?.length &&
       !track.notes.some(other => other.start > written.start &&
         other.start <= written.start + written.duration + 960 &&
         (other.actions?.expression?.legato ||

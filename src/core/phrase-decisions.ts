@@ -1,3 +1,4 @@
+import { readInferred } from './phrase-actions';
 import type { Contour } from './contour';
 import { readNoteColour } from './note-colour';
 import type { Note, Track } from './project';
@@ -7,6 +8,8 @@ import { familyOf } from './modelling';
 export interface PhraseDecision {
   id:string;
   confidence:number;
+  actions?:Note['actions'];
+  swell?:number;
   reason:string;
   contour?:Contour;
   noteColour?:Note['noteColour'];
@@ -53,7 +56,14 @@ function decode(raw:unknown):StoredDecision|undefined{
     decision.articulation=articulation;
     decision.from=from;
   }
-  if(contour||sample||noteColour||articulation)return {id,choice:'keep',context:x.context,decision};
+  if(x.decision.actions){
+    const actions=readInferred(x.decision.actions);
+    if(!actions)return;
+    decision.actions=actions;
+  }
+  const swell=x.decision.swell;
+  if(typeof swell==='number'&&swell>0&&swell<=3)decision.swell=swell;
+  if(contour||sample||noteColour||articulation||decision.actions||decision.swell)return {id,choice:'keep',context:x.context,decision};
 }
 export function readDecisions(raw:unknown):StoredDecision[]|undefined{
   if(!Array.isArray(raw)||!raw.length||raw.length>100000)return;
@@ -68,7 +78,7 @@ export function readDecisions(raw:unknown):StoredDecision[]|undefined{
 }
 
 export function eligibleNote(n:Note) {
-  return n.velocity>0&&!n.protected&&!n.autoHold&&!n.autoKept&&n.articulation===undefined&&
+  return n.velocity>0&&!n.rebuilt&&!n.swell&&!n.protected&&!n.autoHold&&!n.autoKept&&n.articulation===undefined&&
     !n.actions&&!n.fingering&&!n.notation?.articulation&&!n.pianoBalance&&!n.contour&&
     !n.noteColour&&!n.fingerprint&&!n.excitation;
 }
@@ -78,5 +88,7 @@ export function applyPhraseDecision(n:Note,d?:PhraseDecision):Note {
   if(d.contour||d.sample)out.contour={...d.contour,...d.sample};
   if(d.noteColour)out.noteColour={profile:d.noteColour.profile,offsets:{...d.noteColour.offsets}};
   if(d.articulation)out.articulation=d.articulation;
+  if(d.actions){out.actions=d.actions;out.inferredAction=d.reason;}
+  if(d.swell)out.swell=d.swell;
   return out;
 }

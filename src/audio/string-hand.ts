@@ -1,3 +1,4 @@
+import { gestureDepth, gesturePhase, type Gesture } from './gesture-voice';
 import {curveAt, type Expression} from '../core/expression';
 import type { Stroke } from './articulation';
 
@@ -30,7 +31,7 @@ export class StringHand {
   readonly rateAtLift: number;
   modulation = 1;
 
-  constructor(private e:Expression, muted:Stroke['mute'], private rate:number, releaseVariation:number) {
+  constructor(private e:Expression, muted:Stroke['mute'], private rate:number, releaseVariation:number, private gesture?:Gesture) {
     const delay=e.delay ?? 0;
     this.start=rate*delay/1000;
     this.rise=rate*(e.fade ?? 0)/1000;
@@ -63,8 +64,8 @@ export class StringHand {
     const ramp=Math.max(1,Math.min(.008*this.rate,this.span/3 || Infinity));
     const on=this.before ? 0 : curveAt(this.elapsed/ramp,this.e.curve);
     const off=this.span ? curveAt((this.span-this.elapsed)/ramp,this.e.curve) : 1;
-    this.strength=on*off;
-    this.phase=this.strength*Math.sin(this.period*this.elapsed);
+    this.strength=this.gesture?gestureDepth(this.gesture,age/this.rate):on*off;
+    this.phase=this.strength*(this.gesture?gesturePhase(this.gesture,age/this.rate):Math.sin(this.period*this.elapsed));
     this.modulation=1-this.amount*(this.strength-this.phase)*.5;
     if (!this.base || !this.point) return;
     const pressure=age<this.start ? 0 : this.pressure*(this.rise?curveAt((age-this.start)/this.rise,this.e.curve):1);

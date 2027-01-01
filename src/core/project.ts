@@ -1,3 +1,6 @@
+import { readHumanHistory, type HumanHistory } from './humanize-history';
+import { readBalanceState, type BalanceState } from './balance-mix';
+import { readRebuiltSource, type RebuiltSource, pruneApprovals, readReconstruction, type Reconstruction } from './reconstruction';
 import { readIntelligence, type InstrumentIntelligence } from './intelligence';
 import { readDecisions, readStringTiming, type StringTiming, type StringDecision } from './string-timing';
 import { readPianoTrim, type PianoTrim } from './piano-trim';
@@ -45,6 +48,15 @@ export interface Fingering {
 }
 
 export interface Note {
+  /** A direct Apply remains a normal editable note, with a reversible source. */
+  rebuilt?:RebuiltSource;
+  /** Existing action, with a reason and a preset-first playback request. */
+  inferredAction?:string;
+  /** Distinguish imported musical evidence from placeholder velocities. */
+  writtenDynamic?: boolean;
+  writtenControl?: boolean;
+  /** A baked or temporary per-note swell, independent of channel expression. */
+  swell?: number;
   pianoBalance?: PianoTrim;
   // Temporary audition seed coordinate. Never restored from project data.
   performanceStart?: number;
@@ -124,6 +136,9 @@ export interface Variation {
 export const DEFAULT_DRUM_CLARITY = 65;
 
 export interface Track {
+  humanized?: HumanHistory;
+  reconstruction?: Reconstruction;
+  balance?: BalanceState;
   intelligence?: InstrumentIntelligence;
   stringTiming?: StringTiming;
   stringTimings?: StringDecision[];
@@ -459,6 +474,10 @@ export function duplicateTrack(source: Track): Track {
     newIds.set(note.id,id);
     note.id = id;
   }
+  if(copy.reconstruction)copy.reconstruction.notes=copy.reconstruction.notes.flatMap(d=>{
+    const id=newIds.get(d.id);
+    return id?[{...d,id}]:[];
+  });
   if(copy.intelligence?.decisions)copy.intelligence.decisions=copy.intelligence.decisions.flatMap<import('./phrase-decisions').StoredDecision>(d=>{
     const id=newIds.get(d.id);
     if(!id)return [];
@@ -535,17 +554,40 @@ export function editorNote(key: number, start: number, duration: number): Note {
 // Preserve manual intent even when a later edit restores the exact entry value.
 // A preview approval is tracked separately in autoKept and is reversible.
 export function rememberEntryEdits(previous: Track, next: Track, approval = false): Track {
+  if(next.reconstruction&&(previous.notes!==next.notes||previous.instrument!==next.instrument))
+    next=pruneApprovals(next);
   if (previous.notes === next.notes) return next;
   const old = new Map(previous.notes.map(n => [n.id, n]));
   let changed = false;
   const notes = next.notes.map(note => {
     const before = old.get(note.id);
     if (!before) return note;
+    if(!approval&&before.rebuilt&&note.rebuilt&&!note.rebuilt.edited&&before!==note){
+      // A manual edit owns the result. Subsequent whole-part reviews leave
+      // it alone. Explicit per-note restore can still recover the source.
+      if(before.key!==note.key||before.start!==note.start||before.duration!==note.duration||
+        before.velocity!==note.velocity||before.articulation!==note.articulation||before.swell!==note.swell||
+        before.inferredAction!==note.inferredAction||
+        JSON.stringify([before.actions,before.contour,before.noteColour,before.fingering,before.notation])!==
+        JSON.stringify([note.actions,note.contour,note.noteColour,note.fingering,note.notation])){
+        changed=true;
+        const r={...note.rebuilt,edited:true as const};
+        if(before.start!==note.start)r.offset=0;
+        if(before.duration!==note.duration)r.extension=0;
+        note={...note,rebuilt:r};
+      }
+    }
+    if(before.rebuilt&&!note.rebuilt&&note.velocity===before.rebuilt.velocity&&
+      note.start===before.start+before.rebuilt.offset&&note.duration===before.duration+before.rebuilt.extension)return note;
     const velocity = before.velocity !== note.velocity && note.entryVelocity !== 'authored';
     const duration = !approval && before.duration !== note.duration && note.entryDuration !== 'authored';
-    if (!velocity && !duration) return note;
+    // Importers also mark entryVelocity as authored. Record an explicit
+    // editor decision separately so uniform MIDI remains reviewable.
+    const manual = !approval && before.velocity!==note.velocity && !note.pianoBalance &&
+      !before.pianoBalance && !note.autoKept && !before.autoKept && !note.rebuilt && !before.rebuilt;
+    if (!velocity && !duration && !manual) return note;
     changed = true;
-    return { ...note, ...(velocity && {entryVelocity:'authored' as const}),
+    return { ...note, ...(manual&&{writtenDynamic:true}), ...(velocity && {entryVelocity:'authored' as const}),
       ...(duration && {entryDuration:'authored' as const}) };
   });
   return changed ? { ...next, notes } : next;
@@ -727,6 +769,9 @@ export function parseProject(text: string): Project {
       velocity: readNumber(noteData.velocity, 0, 127, true)
     };
 
+    if(noteData.writtenDynamic===true)note.writtenDynamic=true;
+    if(noteData.writtenControl===true)note.writtenControl=true;
+    if(typeof noteData.swell==='number' && noteData.swell>0 && noteData.swell<=3)note.swell=noteData.swell;
     if (noteData.entryVelocity === 'authored' || noteData.entryVelocity === 'default')
       note.entryVelocity = note.velocity === DEFAULT_NOTE_VELOCITY ? noteData.entryVelocity : 'authored';
     if (noteData.entryDuration !== undefined)
@@ -740,6 +785,10 @@ export function parseProject(text: string): Project {
     }
 
     if (noteData.actions !== undefined) note.actions = readActions(noteData.actions);
+    if(note.actions&&typeof noteData.inferredAction==='string'&&noteData.inferredAction.length)
+      note.inferredAction=noteData.inferredAction.slice(0,180);
+    const rebuilt=readRebuiltSource(noteData.rebuilt,note,end);
+    if(rebuilt)note.rebuilt=rebuilt;
     if (noteData.excitation !== undefined) note.excitation=readExcitation(noteData.excitation,true);
     if (noteData.fingerprint !== undefined) note.fingerprint=readFingerprint(noteData.fingerprint);
     if (noteData.pianoBalance !== undefined) {
@@ -984,6 +1033,12 @@ export function parseProject(text: string): Project {
       }
     }
 
+    const reconstruction=readReconstruction(trackData.reconstruction,track);
+    if(reconstruction)track.reconstruction=reconstruction;
+    const balance=readBalanceState(trackData.balance);
+    if(balance)track.balance=balance;
+    const history=readHumanHistory(trackData.humanized,track);
+    if(history)track.humanized=history;
     noteCount += track.notes.length;
 
     if (noteCount > 20000)

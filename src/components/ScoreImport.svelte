@@ -23,7 +23,7 @@
     draggingFile?: boolean;
     onClose: () => void;
     onRestore: (copy: Project) => Promise<boolean>;
-    onImport: (placement: ScorePlacement, replaceProject: boolean) => Promise<boolean>;
+    onImport: (placement: ScorePlacement, replaceProject: boolean, review:boolean) => Promise<boolean>;
   } = $props();
 
   const recognitionAllowed = import.meta.env.VITE_PUBLIC_RELEASE !== '1';
@@ -31,6 +31,18 @@
   let dialog!: HTMLDialogElement;
   let input: HTMLInputElement;
   let score = $state.raw<ImportedScore | null>(null);
+  let review=$state(false);
+  const reviewHint=$derived.by(()=>{
+    if(!score)return '';
+    for(const part of score.parts){
+      if(part.percussion||part.notes.length<5)continue;
+      const v=part.notes[0].velocity;
+      if(v&&part.notes.every(n=>n.velocity===v&&!n.writtenDynamic))
+        return part.name+' uses velocity '+v+' throughout. '+(part.notes.some(n=>n.writtenControl)?
+          'Review the attacks while keeping controller data.':'You can compare a more varied performance.');
+    }
+    return 'Review a proposal after import. Your notes stay as written until you apply a recommendation.';
+  });
   let assignments = $state.raw<ImportChoice[]>([]);
   let filename = $state('');
   let progress = $state('');
@@ -109,6 +121,7 @@
 
     controller = operation;
     filename = file.name;
+    review=false;
     reading = true;
     error = '';
     if (mode === 'restore') mode = 'new';
@@ -161,6 +174,7 @@
         return note;
 
       const changed = { ...note, [field]: rawValue };
+      if(field==='velocity')changed.writtenDynamic=true;
 
       if (field === 'key') {
         changed.notation = undefined;
@@ -225,7 +239,7 @@
         ? openImportedScore(score, requested)
         : importParts(project, requested, marker);
 
-      if (await onImport(placement, replaceProject))
+      if (await onImport(placement, replaceProject, review))
         onClose();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
@@ -328,6 +342,8 @@
       <div class="score-import-summary">
         {#if embedded}<small>Standard score only. The embedded Schreger settings will be ignored.</small>{/if}
         <strong>{score.title}</strong>
+        <label class="review-import"><input type="checkbox" bind:checked={review}/> Humanize after import</label>
+        <small>{reviewHint}</small>
         <small>{filename} · {score.parts.length} parts · {formatNumber(score.duration / PPQ)} quarter-note beats</small>
         <small>Source: {formatNumber(sourceTempo)} BPM · {sourceMeter.join('/')} · {score.keySignature ?? 'C (default)'} key signature · {score.tempos.filter(change => change.tick > 0).length} later tempo marks · {score.meterChanges?.length ?? 0} meter changes</small>
         {#if selectedCount}
@@ -468,3 +484,6 @@
     </button>
   </div>
 </dialog>
+<style>
+  .review-import {display:flex;align-items:center;gap:8px;cursor:pointer;min-height:36px;}
+</style>

@@ -1,3 +1,4 @@
+import { fitsGesture, gestureAt, gestureTimeline, type Gesture } from './gesture-voice';
 import { activeInterpretation } from '../core/intelligence';
 import { realizePhrase } from '../core/phrase-performance';
 import { supportedSource } from '../core/turn-support';
@@ -62,6 +63,7 @@ export interface Event {
   stem?:Stem;
   attack?: Attack;
   touch?: Touch;
+  sampleTail?: number;
   // Transport only. A plain attack shares a queue with a shaped repeat.
   reserveShape?: true;
   stroke?: Stroke;
@@ -127,7 +129,7 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
     if (audioSolo && !written.solo) continue;
     // Interpret in source order. Later placements can reuse a written note ID.
     // Once scheduled, a stroke belongs to this plan, never the live editor.
-    const performed = activeInterpretation(written)
+    const performed = (activeInterpretation(written) || (written.reconstruction && !written.autoPerformance?.enabled))
       ? realizePhrase(project,written,bundledDigest,rate)
       : performanceSnapshot(written,project);
     const source = supportedSource(project, written, performed, bundledDigest);
@@ -141,13 +143,15 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
     if (struck) impacts.set(source.id,struck);
     const strings = isFretted(family);
     const articulated = strings && (source.articulation?.physical?.enabled ||
-      source.notes.some(note => (note.actions && !note.actions.expression?.family) || (note.articulation && note.articulation !== 'normal')));
+      source.notes.some(note => !note.inferredAction && ((note.actions && !note.actions.expression?.family) || (note.articulation && note.articulation !== 'normal'))));
     // Keep an editable settings cell, separate from immutable project history.
     // Time windows, monitor isolation and loop cursors share the same cell.
     const settings = { ...(source.articulation ?? DEFAULT_ARTICULATION) };
     const colourProfile = family + (sustained?.blend ? ':sustained' : struck?.blend ? ':impact' :
       strings && settings.enabled && settings.blend && settings.physical?.enabled ? ':material' : ':sound');
     const positions = articulated ? stringLayout(source, runs.flatMap(r => r.track.notes), tempo) : undefined;
+    const gestures=source.notes.some(n=>fitsGesture(n,family))
+      ? gestureTimeline(runs.flatMap(r=>r.track.notes),family,tempo,positions) : undefined;
     const decisions = written.stringTiming && activeTimings(project,written,bundledDigest);
     const presetAttack = !!settings.physical?.presetFirst && supportsPresetFirst(source);
     // Only a new, automatic voice can authorise a hybrid hammer or pull.
@@ -165,6 +169,7 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
       for(let i=0;i<timeline.length;i++) {
         const n=timeline[i];
         if(i && timeline[i-1].start<n.start) prev=i-1;
+        if(n.inferredAction && gestures?.get(n)?.from===undefined)continue;
         if(prev<0 || n.actions?.expression?.family!==family ||
           !(n.actions.expression.legato || n.actions.transition==='slide')) continue;
         let best:Note|undefined;
@@ -208,7 +213,7 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
       // Shapes are queued per channel and pitch. If a later strike has a
       // private filter change, earlier plain strikes need a neutral entry
       // so they cannot consume its shape during scheduler lookahead.
-      const contourKeys = new Set(track.notes.filter(n=>n.contour||n.excitation||n.fingerprint).map(n=>n.key));
+      const contourKeys = new Set(track.notes.filter(n=>n.swell||n.contour||n.excitation||n.fingerprint).map(n=>n.key));
       const toneKeys = new Set<number>();
       if (colourProfile.endsWith(':sound') && !hasAutomation(track, 'tone')) {
         for (const note of track.notes)
@@ -234,15 +239,32 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
         })
           .sort((left, right) => left.start - right.start || left.note.id.localeCompare(right.note.id));
 
+        let previousMotion:Gesture|undefined;
         for (const [i,{ note, start, finish, touch: performance }] of notes.entries()) {
-          const position = positions?.get(note);
+          const planned=gestures?.get(note), prev=notes[i-1];
+          // Humanize, ensemble response and doubled players can move attacks
+          // after the score-level decision. Advance each actual player's clock.
+          const motion=planned && (planned.from!==undefined && prev?.note.key===planned.from && start>prev.start
+            ? gestureAt(note,finish-start,planned.from,previousMotion,start-prev.start)
+            : {...planned,seconds:finish-start});
+          previousMotion=motion;
+          const position = note.inferredAction&&!settings.physical?.enabled ? undefined : positions?.get(note);
           const stroke = sustained?.enabled ? sustainedStroke(source,note,voice,sustained,project.seed,finish-start,links.get(note)) : struck ? impactStroke(source,note,voice,struck,project.seed,finish-start) : position && strokeFor(
             source, note, voice, position, settings, project.seed, finish - start, tempo,
             // A hammer, pull or slide needs the original launch as well as
             // the destination. Compare occurrences rather than reused IDs.
             presetAttack && (automaticStrings || !position.next || positions?.get(position.next)?.from !== note));
-          if(automaticStrings && stroke?.from!==undefined && (stroke.kind==='hammer'||stroke.kind==='pull'))
+          if(automaticStrings && stroke?.from!==undefined && (stroke.kind==='hammer'||stroke.kind==='pull')) {
+            // A plain link on the measured voice has its own authorisation.
+            // Retain that routing and its explicit fallback if the link is
+            // invalidated. The sample still receives the evolving gesture.
+            if(stroke.inferred && stroke.strike==='finger' && !stroke.expression && !stroke.mute) {
+              delete stroke.strike;
+              delete stroke.transition;
+              delete stroke.inferred;
+            }
             stroke.phraseLink=true;
+          }
           const timing=decisions?.get(note.id);
           if (timing && stroke?.presetEligible && !performance &&
               stroke.duration>=.8 && stroke.duration<=3 && !position?.from) {
@@ -255,21 +277,25 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
           const baseTouch = toneKeys.has(note.key)
             ? { ...(performance ?? { ...straight, seed: 0 }), noteTone: offsets?.tone ?? 0 } : performance;
           const touchFor = (sounding: Track) => {
-            if (note.pianoBalance && family==='piano' && !stroke && !project.ensemble?.enabled && !source.variation && !source.sections) {
+            if (!motion && note.pianoBalance && family==='piano' && !stroke && !project.ensemble?.enabled && !source.variation && !source.sections) {
               const contour=pianoTrim(note,sounding,patchId(sounding.instrument),bundledDigest);
               if(contour) return voiceTouch(baseTouch,source,{...note,contour});
             }
             const gesture = strokeTone(sounding,stroke,note);
             const auto=sounding.enhancement && enhancementFor(sounding,note,gesture?.contour,
               random01(project.seed,note.id,voice)*2-1,bundledDigest,stroke);
-            return auto || gesture || source.contour || source.excitation || source.fingerprint || contourKeys.has(note.key)
-              ? voiceTouch(baseTouch,source,note,gesture,auto) : baseTouch;
+            const touch=motion || auto || gesture || source.contour || source.excitation || source.fingerprint || contourKeys.has(note.key)
+              ? voiceTouch(baseTouch,source,note,gesture,auto,finish-start) : baseTouch;
+            if(touch&&motion)touch.gesture=motion;
+            return touch;
           };
           // A separately sampled course has its own preset too. Keep the
           // note offsets even when the main string's gesture does not apply.
           const partner = stroke?.settings.physical?.companion?.alternate;
           if (stroke && partner && (source.gestureTones||source.enhancement))
             partnerTouches.set(stroke, touchFor({ ...track, instrument: { ...track.instrument, ...partner } }));
+          const release=motion?.actions.expression;
+          const tail=release?.release==='gradual'?(release.releaseMs??420)/1000:release?.release==='ring'?2.4:0;
           const offs: Event[] = [];
           if (position) {
             const voices = timings.get(note) ?? [];
@@ -324,6 +350,7 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
               key: note.key,
               velocity: 0,
               on: false,
+              ...(tail && {sampleTail:tail}),
               ...(stroke && { stroke })
             });
             observeAttack?.(events[events.length - 2], note, position?.from, voice);
@@ -403,6 +430,7 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
 export function expressionTail(plan:PlaybackPlan) {
   let extra=0;
   for(const event of plan.events) {
+    if(!event.on && event.sampleTail)extra=Math.max(extra,event.time+event.sampleTail-plan.end);
     if(event.on || !event.stroke?.expression || !activeStroke(event.stroke)) continue;
     const e=event.stroke.expression;
     const seconds=e.release==='ring' ? (event.stroke.sustained?3.5:7) : e.release==='gradual' ? (e.releaseMs??420)/1000 : 0;

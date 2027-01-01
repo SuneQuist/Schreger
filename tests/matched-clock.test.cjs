@@ -121,3 +121,24 @@ test('the worklet split and sender clocks agree at 64, 128 and 256 frames, inclu
     assert.deepEqual(observed,expected);
   }
 });
+test('Only a denied trial frame gets a same-document retry, and the next probe remembers it',async()=>{
+  const probe=coordinator(),origin=global.document,context=global.OfflineAudioContext;
+  class Local{} class Frame{}
+  const calls=[];let removed=0;
+  global.OfflineAudioContext=Local;
+  global.document={body:{append(){}},createElement:()=>({dataset:{},setAttribute(){},
+    contentWindow:{OfflineAudioContext:Frame},remove(){removed++}})};
+  try{
+    const c=new AbortController();
+    const trial=()=>probe.renderWav({},c.signal,()=>{},undefined,undefined,2);
+    probe.renderOffline=async ctx=>{calls.push(ctx);throw Error('bank error');};
+    await assert.rejects(trial(),/bank error/);
+    probe.renderOffline=async ctx=>{calls.push(ctx);if(ctx===Frame)await probe.offlineModule({audioWorklet:{addModule:async()=>{throw Error('Importing a module script failed.');}}},true);
+      return 42;};
+    assert.equal(await trial(),42);assert.equal(await trial(),42);
+    assert.deepEqual(calls,[Frame,Frame,Local,Local]);assert.equal(removed,2);
+  }finally{
+    if(origin===undefined)delete global.document;else global.document=origin;
+    if(context===undefined)delete global.OfflineAudioContext;else global.OfflineAudioContext=context;
+  }
+});

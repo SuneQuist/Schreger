@@ -52,7 +52,7 @@
     onSeek,
     onSelection,
     onChange,
-    onEditSelection, onNoteProperties,
+    onEditSelection, onNoteProperties, noteReview,
     loop = false,
     loopRegions = [],
     onLoop = () => {},
@@ -90,6 +90,7 @@
     onChange: (notes: Note[]) => void;
     onEditSelection: (notes: Note[]) => void;
     onNoteProperties: (changes: Note[]) => void;
+    noteReview: import('../ui/note-review').NoteReview;
     loop?: boolean;
     loopRegions?: readonly { start: number; end: number }[];
     onLoop?: (start: number, end: number) => void;
@@ -1095,7 +1096,14 @@
       return noteWidth(note) >= 12+(pitch.length+label.length)*8 ? pitch+' '+label : pitch;
     }
     if (!technique) return pitch;
-    if (!pitch) return technique;
+    if (!pitch) {
+      // A compound label must fit the note, even in a dense piano roll.
+      const available=noteWidth(note)-(noteWidth(note)<20?2:8);
+      const capacity=Math.max(1,Math.floor(available/(compact?8:6)));
+      if(technique.length<=capacity)return technique;
+      const first=technique.split('·')[0];
+      return first.slice(0,capacity);
+    }
     return noteWidth(note) >= 12 + (pitch.length + technique.length) * (compact ? 8 : 7)
       ? pitch + ' ' + technique : pitch;
   }
@@ -1136,7 +1144,7 @@
       onEditSelection={changes => onVelocityCommit(track.id, new Map(changes.map(n => [n.id, n.velocity])))} />
   </label>
 
-  <SelectionArticulation {track} {selection} {disabled} {onNoteProperties} />
+  <SelectionArticulation {track} {selection} {disabled} {noteReview} {onNoteProperties} />
 
   {#if stringGrid}
     <label>
@@ -1364,10 +1372,17 @@
             {#if autoDecisions?.has(note.id)}
               {@const d=autoDecisions.get(note.id)!}
               <title>{noteName(note.key)} · Auto · {techniqueLabels.get(d.articulation)?.label} · {d.reason}</title>
-            {:else if note.articulation}<title>{noteName(note.key)} · {note.actions ? actionLabel(note.actions) : techniqueLabels.get(note.articulation)?.label}</title>{/if}
+            {:else if note.actions || note.articulation || note.rebuilt}
+              <title>{noteName(note.key)}{note.rebuilt?' · '+note.velocity:''}{note.actions ? ' · '+actionLabel(note.actions) : note.articulation?' · '+techniqueLabels.get(note.articulation)?.label:''}{note.inferredAction||note.rebuilt?' · '+(note.inferredAction??note.rebuilt?.reason):''}</title>
+            {/if}
           </rect>
 
-          {#if note.duration * pixelsPerTick > 19 || ((note.articulation || autoDecisions?.has(note.id)) && !stringGrid && noteWidth(note) >= 10)}
+          {#if note.rebuilt && noteWidth(note)>7}
+            <line x1={noteLeft(note)+3} y1={HEADER_HEIGHT + rowIndex*rowHeight + rowHeight - 5}
+              x2={noteLeft(note)+noteWidth(note)-3} y2={HEADER_HEIGHT + rowIndex*rowHeight + rowHeight - 5}
+              stroke-width="2" stroke="var(--note-text)" opacity=".8" pointer-events="none" aria-hidden="true"/>
+          {/if}
+          {#if note.duration * pixelsPerTick > 19 || ((note.articulation || note.actions || autoDecisions?.has(note.id)) && !stringGrid && noteWidth(note) >= 10)}
             <text
               x={noteLeft(note) + (noteWidth(note) < 20 ? 1 : 5)}
               y={HEADER_HEIGHT + rowIndex * rowHeight + rowHeight / 2 + 4}

@@ -1,5 +1,6 @@
 // Production UI + AudioWorklet. The WAV reference was rendered independently
 // by the study using the same installed bank and the aligned comparison path.
+const {openAdvanced}=require('./humanize-launcher.cjs');
 const {chromium}=require('playwright-core');
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const [url,folder]=process.argv.slice(2),key='music-studio-v1-project';
@@ -16,7 +17,7 @@ const project=read('GU-V.music.json').toString();
  const changed=async yes=>p.waitForFunction(({key,yes})=>!!JSON.parse(localStorage.getItem(key)).tracks[0].stringTiming===yes,{key,yes});
  const open=async()=>{
     await p.locator('[title="Ctrl+Right"]').click();
-    await p.getByRole('button',{name:'Automatic SoundFont Enhancement'}).click();
+    await openAdvanced(p,'Automatic SoundFont Enhancement');
  };
  try{
   await p.addInitScript(({key,project})=>{

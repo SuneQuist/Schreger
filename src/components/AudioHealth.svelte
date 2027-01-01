@@ -22,7 +22,7 @@
     const ctx=engine?.voiceContext, levels=engine?.healthMeters, budget=engine?.budget;
     const latency=ctx?.outputLatency;
     return {
-      release:'RC63.3',build:document.querySelector<HTMLMetaElement>('meta[name="schreger-build"]')?.content??'development',
+      release:'RC64.3',build:document.querySelector<HTMLMetaElement>('meta[name="schreger-build"]')?.content??'development',
       worker,capabilities:capabilities(),
       state:loading?'loading':status??(ready?(playing||engine?.live?'playing':'ready'):'off'),
       context:ctx?.state??'none',rate:ctx?.sampleRate,clock:ctx?.currentTime,
@@ -96,7 +96,7 @@
     try{await navigator.clipboard.writeText(report());feedback='Report copied.';}
     catch{feedback='Clipboard unavailable. Download the report instead.';}
   }
-  function download(){downloadFile(new Blob([report()],{type:'application/json'}),'Schreger-RC63-3-audio','json');}
+  function download(){downloadFile(new Blob([report()],{type:'application/json'}),'Schreger-RC64.3-audio','json');}
   const db=(v?:number)=>v===undefined?'—':Number.isFinite(v)?v.toFixed(1):'−∞';
 </script>
 
@@ -146,7 +146,7 @@
           <dt>Secure context</dt><dd>{info.capabilities.secure?'Yes':'No'}</dd>
           <dt>Web Audio / Worklet</dt><dd>{info.capabilities.audio?'Yes':'No'} / {info.capabilities.worklets?'Yes':'No'}</dd>
           <dt>Audio session</dt><dd>{info.capabilities.audioSession}</dd>
-          <dt>Build</dt><dd>RC63.3 · {info.build}</dd>
+          <dt>Build</dt><dd>RC64.3 · {info.build}</dd>
           <dt>Offline worker</dt><dd>{worker}</dd>
         </dl>
         <small>Frame and timer gaps cover the latest playback. A note batch counts as overdue when the first event is over 5 ms late. These readings cannot measure speaker delay.</small>

@@ -363,11 +363,17 @@
     if(!ready){await initialize();await tick();}
     if(dialog?.open && instrument===track.instrument && ready && !disabled)onHear();
   }
+  export function menuState(){
+    return {disabled:disabled&&!request, status:request?'Analyzing…':enabled?amount+'%':'Off'};
+  }
+
+  export function open(){
+    if(menuState().disabled||dialog.open)return;
+    visible=true;
+    dialog.showModal();
+  }
 </script>
 
-<button class="enhance-trigger" disabled={disabled&&!request} aria-label="Automatic SoundFont Enhancement"
-  aria-haspopup="dialog" title="Check how this instrument responds and compare small changes in tone"
-  onclick={()=>{visible=true;dialog.showModal();}}>Enhance{request?'…':enabled?' · '+amount+'%':''}</button>
 <dialog class="enhance" bind:this={dialog} onclose={()=>{visible=false;starting=undefined;forget();if(!request)engine?.stopPreview();}} aria-labelledby="enhancement-title"
   onkeydowncapture={e=>{if(e.key==='Escape')e.stopPropagation();}}>
   <header>
@@ -533,7 +539,6 @@
   .verified {font-size: .86rem; line-height: 1.55}
   .verified summary {cursor: pointer}
   .verified small {display: block; font-size: inherit; margin-left: 1rem}
-  .enhance-trigger{white-space:nowrap}
   dialog.enhance{width:min(480px,calc(100vw - 20px));max-height:calc(100dvh - 24px);
     background:var(--panel);color:var(--text);border:1px solid var(--control-line);border-radius:8px;
     padding:0;box-shadow:0 12px 56px #0005;text-align:left;overflow:hidden;white-space:normal}

@@ -11,7 +11,7 @@
   import { PPQ, type Note, type Patch, type Track, type Project } from '../core/project';
   import { canSplitNote, canTransposeOctave, canCloseNoteGaps, type NoteAdjustment, type AdjustmentResult } from '../core/composition';
 
-  let { project, track, engine, initialize, disabled, onBalanced, notes, instrument, marker, canPaste, onCopy, onCut, onPaste, onDuplicate, onSplit,
+  let { project, onReevaluate, track, engine, initialize, disabled, onBalanced, notes, instrument, marker, canPaste, onCopy, onCut, onPaste, onDuplicate, onSplit,
     onDelete, onClear, onAll, defaultStep, onAdjust, previewAdjustment, onClose }: {
     project: Project;
     track: Track;
@@ -34,6 +34,7 @@
     defaultStep: number;
     previewAdjustment: (adjustment: NoteAdjustment) => AdjustmentResult;
     onAdjust: (adjustment: NoteAdjustment) => boolean;
+    onReevaluate:()=>void;
     onClose: () => void;
   } = $props();
 
@@ -196,6 +197,7 @@
   <div class="action-body">
   <div class="note-action-buttons">
     {#if notes.length}
+      <button {disabled} onclick={onReevaluate}>Humanize</button>
       <button onclick={() => run(onCut)}>Cut</button>
       <button onclick={() => run(onCopy)}>Copy</button>
       <button onclick={() => run(onDuplicate)}>Duplicate</button>
@@ -229,7 +231,7 @@
           <option value="set-velocity">Set velocity</option>
           <option value="adjust-velocity">Adjust velocity</option>
           <option value="quantize">Quantize</option>
-          <option value="humanize">Humanize</option>
+          <option value="humanize">Manual humanize</option>
         </select>
       </label>
       {#if editMode === 'set-velocity'}

@@ -1,3 +1,4 @@
+import { gestureDepth, gesturePhase, type Gesture } from './gesture-voice';
 import { excitationLoad, StrikePulse } from './excitation';
 import { drumHit } from './drum-clarity';
 import { ContourVoice } from './contour-voice';
@@ -142,6 +143,7 @@ class ImpactVoice {
   private repeat = false;
   private muteAt = Infinity;
   private gesture?:Expression;
+  private motion?:Gesture;
   private level=1;
   private liftGain=1;
 
@@ -150,6 +152,7 @@ class ImpactVoice {
     if (touch?.contour || touch?.fingerprint) this.contour=new ContourVoice(rate,key,touch.contour,touch.fingerprint,velocity);
     this.id = stroke.stringId;
     this.family = s.family;
+    this.motion=touch?.gesture;
     const e=this.gesture=stroke.expression;
     this.gain = replacesSample(stroke) ? 1 : s.blend / 100;
     const hit = impactFor(s, key);
@@ -348,8 +351,8 @@ class ImpactVoice {
         const e=this.gesture;
         if(e && (e.vibrato||e.tremolo)) {
           const time=this.age/this.rate-(e.onset??0)/1000;
-          const weight=clip(time*75,0,1)*(e.span?clip((e.span/1000-time)*75,0,1):1);
-          const phase=Math.sin(TAU*(e.rate??5.4)*time);
+          const weight=this.motion?gestureDepth(this.motion,this.age/this.rate):clip(time*75,0,1)*(e.span?clip((e.span/1000-time)*75,0,1):1);
+          const phase=this.motion?gesturePhase(this.motion,this.age/this.rate):Math.sin(TAU*(e.rate??5.4)*time);
           movement=weight*phase*(e.vibrato??0)*.00057762;
           this.level=1-weight*(1-phase)*(e.tremolo??0)/200;
         }

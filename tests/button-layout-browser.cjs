@@ -1,5 +1,6 @@
 // node tests/button-layout-browser.cjs url bass.music.json [output.csv] [before]
 // Pass "before" only to measure older builds without applying RC61 expectations.
+const {advancedTools}=require('./humanize-launcher.cjs');
 const {chromium}=require('playwright-core');
 const fs=require('node:fs'),assert=require('node:assert/strict');
 const [url,project,csv,mode]=process.argv.slice(2);
@@ -90,8 +91,15 @@ async function inspect(p,width,theme,group,selector){
           }else{
             await scan('Toolbar','.toolbar-actions>button,.toolbar-actions details>summary,.history-controls button,.workspace-switch button,.command-reference-button');
             await scan('Playback','.transport>button');
-            await scan('Editor','.instrument-soundboard,.desktop-note-actions,.editor-mode-switch button,.editor-tools button:not(.mini),.enhance-trigger,.auto-trigger');
+            await scan('Editor','.instrument-soundboard,.desktop-note-actions,.editor-mode-switch button,.editor-tools button:not(.mini),.composition-trigger,button[aria-label="Humanize"],.enhance-trigger,.auto-trigger');
             await scan('Track icons','.track-reorder,.track-actions button');
+          }
+          if(!before){
+            await advancedTools(p);
+            await scan('Humanize','details.composition-tools .tools button');
+          }else if(await p.locator('.composition-trigger').isVisible()){
+            await click('Composition');
+            await scan('Composition','dialog.composition-tools button');
           }
           await click('Automatic SoundFont Enhancement');
           await scan('Enhance','dialog.enhance .content button');
@@ -104,6 +112,11 @@ async function inspect(p,width,theme,group,selector){
             assert(aligned,'compare strings should have three equal-width options on a dedicated row at '+width);
           }
           await click('Close enhancement');
+          if(compact&&!before){
+            // Opening Humanize closes the phone's settings dialog.
+            await click('Settings');
+            await p.locator('dialog.mobile-settings .settings-category').filter({hasText:'Instrument'}).first().click();
+          }
           await click('Auto Performance');
           await scan('Auto','dialog.bass-auto footer button,dialog.bass-auto .actions button');
           await click('Close Auto Performance');
