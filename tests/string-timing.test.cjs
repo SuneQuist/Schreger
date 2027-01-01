@@ -180,9 +180,42 @@ test('Abort terminates an outstanding spectrum worker and rejects a stale result
  const old=global.Worker;let stopped=0;
  try{
   global.Worker=class{postMessage(){} terminate(){stopped++}};
-  const job=new AbortController(),reader=zoneReader('check');
+  const job=new AbortController(),reader=zoneReader('zones.js','pcm.js');
   const check=reader.check({type:'probes'},job.signal);
   job.abort();await assert.rejects(check,{name:'AbortError'});
   assert.equal(stopped,1);
+ }finally{global.Worker=old;}
+});
+
+test('String timing creates only the worker each job needs and closes it after use',async()=>{
+ const old=global.Worker,started=[],closed=[];
+ try{
+  global.Worker=class{
+   constructor(url,options){
+    assert.equal(options.type,'module');
+    this.url=url;started.push(url);
+   }
+   terminate(){closed.push(this.url);}
+   postMessage(data){
+    const reply=data.type==='zones'?data.notes.map(()=>({low:1,high:127})):{type:data.type,results:[]};
+    queueMicrotask(()=>this.onmessage({data:reply}));
+   }
+  };
+  const reader=zoneReader('zones.js','pcm.js'),signal=new AbortController().signal;
+  assert.deepEqual(started,[]);
+  for(const type of ['probes','phrase'])
+   assert.deepEqual(await reader.check({type},signal),{type,results:[]});
+  assert.deepEqual(started,['pcm.js','pcm.js']);
+  const point={key:43,velocity:100};
+  assert.deepEqual(await reader(point,signal),{low:1,high:127});
+  assert.equal((await reader.many({notes:[point,point]},signal)).length,2);
+  assert.deepEqual(started,['pcm.js','pcm.js','zones.js','zones.js']);
+  assert.deepEqual(closed,started);
+  const cancel=new AbortController();
+  const lookup=reader(point,cancel.signal);
+  cancel.abort();
+  await assert.rejects(lookup,{name:'AbortError'});
+  assert.equal(closed.length,5);
+  assert.deepEqual(closed,started);
  }finally{global.Worker=old;}
 });

@@ -24,12 +24,19 @@ type LoadZone=((data:Request&Point,signal:AbortSignal)=>Promise<Zone|undefined>)
   many?:(data:Request&{notes:Point[]},signal:AbortSignal)=>Promise<(Zone|undefined)[]>;
   check?:(data:CheckJob,signal:AbortSignal)=>Promise<CheckResult>;
 };
-export function zoneReader(url:string):LoadZone {
-  function run<T>(data:unknown,signal:AbortSignal):Promise<T>{
+export function zoneReader(zoneUrl:string,checkUrl:string):LoadZone {
+  function run<T>(url:string,data:unknown,signal:AbortSignal):Promise<T>{
     return new Promise((resolve,reject)=>{
       signal.throwIfAborted();
       const worker=new Worker(url,{type:'module'});
-      function close(){signal.removeEventListener('abort',cancel);worker.terminate();}
+      // A reply may already be queued when the user cancels.
+      let closed=false;
+      function close(){
+        if(closed)return;
+        closed=true;
+        signal.removeEventListener('abort',cancel);
+        worker.terminate();
+      }
       function cancel(){close();reject(signal.reason);}
       function fail(){close();reject(Error('Could not verify the strings. Your track is unchanged.'));}
       signal.addEventListener('abort',cancel,{once:true});
@@ -39,11 +46,11 @@ export function zoneReader(url:string):LoadZone {
     });
   }
   const many=(data:Request&{notes:Point[]},signal:AbortSignal)=>
-    run<(Zone|undefined)[]>({...data,type:'zones'},signal);
+    run<(Zone|undefined)[]>(zoneUrl,{...data,type:'zones'},signal);
   const load:LoadZone=async({key,velocity,...data},signal)=>
     (await many({...data,notes:[{key,velocity}]},signal))[0];
   load.many=many;
-  load.check=(data,signal)=>run<CheckResult>(data,signal);
+  load.check=(data,signal)=>run<CheckResult>(checkUrl,data,signal);
   return load;
 }
 

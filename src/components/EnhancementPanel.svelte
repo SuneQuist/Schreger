@@ -22,6 +22,7 @@
   import { checkStringTiming, zoneReader } from '../audio/check-string-timing';
   import { activeTimings, timingContext, withTimings } from '../core/string-timing';
   import zoneUrl from '../audio/string-zone-worker.ts?worker&url';
+  import checkUrl from '../audio/string-check-worker.ts?worker&url';
   import { renderRemembered } from '../audio/phrase-reuse';
   import type { BankSource } from '../audio/preset-profile';
 
@@ -175,7 +176,7 @@
       const wasTiming=!!timing;
       timing=undefined;timingMessage='';
       if(which==='strings' && three && savedChoice===2){
-        const fit=await checkStringTiming(scene,source,active,job.signal,zoneReader(zoneUrl),()=>!!locks().length,
+        const fit=await checkStringTiming(scene,source,active,job.signal,zoneReader(zoneUrl,checkUrl),()=>!!locks().length,
           value=>{if(jobController===job)timingMessage=value;});
         job.signal.throwIfAborted();
         if(scene!==project||source!==track||active!==engine||disabled||!dialog.open)return;
