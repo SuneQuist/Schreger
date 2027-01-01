@@ -221,7 +221,7 @@ export function auditionSource(track:Track,path:AuditionPath='current'):Track {
   if(path==='current')return track;
   if(path==='modelStem'||path==='sampleStem')return isolate(track,path);
   const family=familyOf(track);
-  if(path==='sample')return {...track,articulation:undefined,modelling:{override:family}};
+  if(path==='sample')return {...track,intelligence:undefined,articulation:undefined,modelling:{override:family}};
   if(!isFretted(family)&&!isStruck(family)&&!isSustained(family))throw Error('Choose an instrument model first.');
   if(isFretted(family)){
     const a=track.articulation??DEFAULT_ARTICULATION;

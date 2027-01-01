@@ -46,7 +46,7 @@
     try {
       testing=true;phase=1;message='';
       active.stopPreview();
-      await active.voiceContext.resume();
+      await active.activate();
       job.signal.throwIfAborted();
       const banks=active.profileBanks;
       if(cache?.engine!==active||cache.excerpt!==range||cache.source!==source||cache.digest!==active.generalDigest||

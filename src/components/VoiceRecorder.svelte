@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { audioLease, watchProcessor, retireProcessor, audioDeadline } from '../audio/audio-readiness';
+  let releaseSession:(()=>void)|undefined;
+  let releasePlayer:(()=>void)|undefined;
+  function endPlayback(){releasePlayer?.();releasePlayer=undefined;}
   import ActionIcon from './ActionIcon.svelte';
   import { onMount } from 'svelte';
   import { MAX_VOICE_SECONDS, voiceTime, voiceWav, type VoiceTake } from '../audio/voice';
@@ -49,18 +53,22 @@
   function releaseMic() {
     stream?.getTracks().forEach(track => track.stop());
     stream = undefined;
+    releaseSession?.();releaseSession=undefined;
     if (accompaniment) engine?.stop();
     accompaniment = false;
   }
 
   function cleanup() {
     generation++;
+    endPlayback();player?.pause();
     window.clearTimeout(timer);
     window.clearTimeout(stopTimer);
     releaseMic();
     source?.disconnect();
     source = undefined;
     if (input) {
+      retireProcessor(input);
+      input.onprocessorerror=null;
       input.port.close();
       input.disconnect();
       input = undefined;
@@ -116,11 +124,14 @@
     try {
       if (!navigator.mediaDevices?.getUserMedia)
         throw Error('Microphone access requires HTTPS or localhost and a supported browser.');
-      await context.resume();
+      releaseSession=audioLease(true);
+      await engine.activate();
       if (id !== generation) return;
-      const mic = await navigator.mediaDevices.getUserMedia({ audio: {
+      const request = navigator.mediaDevices.getUserMedia({ audio: {
         channelCount: 1, autoGainControl: false, echoCancellation: false, noiseSuppression: false
       }});
+      void request.then(late=>{if(id!==generation)late.getTracks().forEach(track=>track.stop());},()=>{});
+      const mic=await audioDeadline(request,'Microphone permission',60000);
       if (id !== generation) { mic.getTracks().forEach(track => track.stop()); return; }
       stream = mic;
       mic.getAudioTracks()[0].onended = () => {
@@ -133,6 +144,7 @@
       input = new AudioWorkletNode(context, 'schreger-voice-input', {
         channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1]
       });
+      watchProcessor(input,'Microphone input');
       // This worklet emits silence to the speakers, so there is no live mic feedback.
       source.connect(input).connect(context.destination);
       input.onprocessorerror = () => {
@@ -257,7 +269,7 @@
       <div class="row"><strong>Dry take · {formatDuration(take.buffer.duration)}</strong>
         <button onclick={() => take && onTake({ ...take, tick: marker })}>Move to marker</button>
       </div>
-      <audio controls bind:this={player} src={url} aria-label="Preview dry take"></audio>
+      <audio controls onplay={()=>releasePlayer??=audioLease()} onpause={endPlayback} onended={endPlayback} bind:this={player} src={url} aria-label="Preview dry take"></audio>
       <button class="primary" onclick={add}>Add to arrangement</button>
       <label><input type="checkbox" checked={take.enabled} onchange={e => take && onTake({ ...take, enabled: e.currentTarget.checked })} />
         Include in All playback and WAV mix</label>

@@ -1,4 +1,6 @@
-import { GeneratorTypes, BasicSoundBank, SoundBankLoader, SpessaSynthProcessor, type BasicPreset } from 'spessasynth_core';
+import { GeneratorTypes, Modulator, BasicSoundBank, SoundBankLoader, SpessaSynthProcessor, type BasicPreset } from 'spessasynth_core';
+import { installSampleContours } from './sample-contour';
+import type { Contour } from '../core/contour';
 import type { Patch } from '../core/project';
 import { validateSoundFont } from '../core/soundfont';
 
@@ -82,7 +84,9 @@ export async function openPresetSampler(buffer: ArrayBuffer, rate: number) {
     return {voices:voices.length,loops:loops.length,adjacent,changes,zones};
   }
 
-  function render(patch: Patch, key: number, velocity: number, durationMs: number, releaseMs?:number) {
+  let active:{key:number;velocity:number;settings:Contour}|undefined;
+  let installed=false;
+  function render(patch: Patch, key: number, velocity: number, durationMs: number, releaseMs?:number, settings?:Contour) {
     if (closed) throw Error('Preset sampler is closed.');
     const frames = Math.round(rate * durationMs / 1000);
     if (!midi(key) || !midi(velocity) || !velocity || !Number.isSafeInteger(frames) ||
@@ -109,6 +113,13 @@ export async function openPresetSampler(buffer: ArrayBuffer, rate: number) {
       throw Error('Cannot reset the preset analysis clock.');
 
     try {
+      if(settings) {
+        if(!installed) {
+          installSampleContours(synth,rate,()=>active);
+          installed=true;
+        }
+        active={key,velocity,settings};
+      }
       synth.noteOn(channel, key, velocity);
       for(let offset=0;offset<frames;){
         if(offset===off)synth.noteOff(channel,key);
@@ -119,6 +130,7 @@ export async function openPresetSampler(buffer: ArrayBuffer, rate: number) {
     } finally {
       // Silencing the voice instead of releasing it excludes release tails
       // from the next measurement. No effect or controller state is shared.
+      active=undefined;
       part.stopAllNotes(true);
     }
     return { left, right };
@@ -141,5 +153,40 @@ export async function openPresetSampler(buffer: ArrayBuffer, rate: number) {
     while(high<127&&same(high+1))high++;
     return {low,high};
   }
-  return { render, regions, velocityZone, close };
+  // The velocity interval in a neighboring key may contain another
+  // layer, even with identical endpoints. Verify its entire local rectangle.
+  function zoneAt(patch:Patch,key:number,velocity:number) {
+    const preset=patches.get(address(patch));
+    if(closed||!preset||!midi(key)||!midi(velocity)||!velocity)return;
+    const at=preset.getVoiceParameters(key,velocity);
+    if(!at.length)return;
+    const same=(k:number,v:number)=>{
+      const other=preset.getVoiceParameters(k,v);
+      return other.length===at.length&&at.every((a,i)=>{
+        const b=other[i];
+        return a.sample===b.sample&&a.generators.every((x,j)=>x===b.generators[j])&&
+          a.modulators.length===b.modulators.length&&a.modulators.every((m,j)=>Modulator.isIdentical(m,b.modulators[j],true));
+      });
+    };
+    let low=velocity,high=velocity,firstKey=key,lastKey=key;
+    while(low>1&&same(key,low-1))low--;
+    while(high<127&&same(key,high+1))high++;
+    function covered(k:number) {
+      if(!midi(k)||patch.isDrum||!same(k,velocity))return false;
+      for(let v=low;v<=high;v++)if(v!==velocity&&!same(k,v))return false;
+      return true;
+    }
+    while(firstKey>key-4&&covered(firstKey-1))firstKey--;
+    while(lastKey<key+4&&covered(lastKey+1))lastKey++;
+    const roots=at.map(p=>{
+      const override=p.generators[GeneratorTypes.overridingRootKey];
+      const root=override<0?p.sample.originalKey:override;
+      return midi(root)?root:-1;
+    });
+    const root=roots.every(v=>v===roots[0])?roots[0]:-1;
+    const stretch=Math.max(...roots.map(v=>v<0?0:Math.abs(key-v)));
+    const loops=at.filter(p=>[1,3,4].includes(p.generators[GeneratorTypes.sampleModes])).length;
+    return {key,firstKey,lastKey,velocity,low,high,voices:at.length,loops,root,stretch};
+  }
+  return { render, regions, velocityZone, zoneAt, close };
 }

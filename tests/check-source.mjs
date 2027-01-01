@@ -8,6 +8,12 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const sourceDirectory = join(root, 'src');
 
 const requiredFiles = [
+  'src/core/live-phrase.ts','tests/interpretation-browser.cjs','scripts/serve-local.mjs',
+  'scripts/prepare-rc63-1.mjs','src/components/Interpretation.svelte','src/core/intelligence.ts',
+  'src/core/phrase-performance.ts','src/core/phrase-decisions.ts','src/core/family-touch.ts',
+  'src/core/instrument-profile.ts','src/audio/instrument-analysis.ts','src/audio/instrument-probes.ts',
+  'src/audio/instrument-worker.ts','src/core/reference-guidance.ts','src/audio/reference-intelligence.ts',
+  'tests/phrase-performance.test.cjs','tests/instrument-profile.test.cjs','tests/reference-intelligence.test.cjs','tests/intelligence.test.cjs',
   'scripts/prepare-rc63.mjs','tests/string-phrase-browser.cjs','scripts/pcm-recorder.js','src/audio/string-harmonics.ts','src/audio/string-checks.ts','src/core/turn-support.ts',
   'scripts/prepare-rc62.mjs','src/audio/string-readout.ts','src/audio/check-string-timing.ts','src/audio/string-support.ts',
   'src/core/string-timing.ts','src/audio/string-zone-worker.ts','tests/matched-clock.test.cjs','tests/string-timing.test.cjs','tests/string-timing-browser.cjs',

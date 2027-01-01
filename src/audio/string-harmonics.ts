@@ -35,7 +35,7 @@ function clear(ref:number[][],base:number[][],next:number[][]) {
       if(!Number.isFinite(s+v+x))return false;
       if(s<=threshold)continue;
       valid++;
-      if(x<s-4 && x<v-3)return false;
+      if((x<s-4 && x<v-3)||(x>s+4 && x>v+3))return false;
     }
     if(!valid)return false;
   }

@@ -52,11 +52,13 @@ function liftShape(clip:Clip,lift:number) {
   }
   // Use contiguous, non-overlapping bins on the same clock as the
   // sensitivity check. Remove a common dB offset on each side below.
-  const bins=(start:number,end:number)=>Array.from({length:(end-start)/5},(_,i)=>{
-    const from=start+5*i,p=power(from,from+5);
+  const bins=(start:number,end:number,step=5)=>Array.from({length:(end-start)/step},(_,i)=>{
+    const from=start+step*i,p=power(from,from+step);
     return p>=10**(-72/10)?10*Math.log10(p):null;
   });
-  return [bins(-40,0),bins(5,40)];
+  // A short shift can land almost exactly one period away. A second,
+  // finer scale reveals attacks or rebounds that cancel in the long bins.
+  return [bins(-40,0),bins(5,40),bins(-40,0,1),bins(5,40,1)];
 }
 
 type Alignment={correlation:number;lagMs:number};
@@ -68,10 +70,17 @@ function shapeDifference(local:ReturnType<typeof liftShape>,shape:LiftAnchor['sh
   if(!shape)return;
   let difference=0;
   for(const [side,bins] of local.entries()){
+    // A sub-millisecond change of phase alone can have a large local
+    // effect. Only consult the fine scale if there is already a 1.5 dB
+    // disagreement on the coarse scale.
+    if(!shape[side]||(side>=2&&difference<1.5))continue;
     let min=Infinity,max=-Infinity;
     for(const [i,value] of bins.entries()){
       const target=shape[side][i];
-      if(value===null||target===null)return;
+      if(value===null||target===null){
+        if(side<2)return;
+        continue;
+      }
       const delta=value-target;
       min=Math.min(min,delta);max=Math.max(max,delta);
     }
@@ -111,12 +120,15 @@ export function measureLift(clip:Clip,anchor:LiftAnchor,markerMs?:number) {
   const differenceDb=db===undefined?undefined:shapeDifference(liftShape(clip,liftMs/1000),shape);
   // A twofold discrepancy in local power ratios warrants caution.
   // This is a shape warning, not a prediction of the true release time.
+  const earlierDb=db===undefined?undefined:contrast(liftMs-5);
+  const laterDb=db===undefined?undefined:contrast(liftMs+5);
+  // Report instability separately from agreement. A matched pair of
+  // fast decays can be highly sensitive to the same small timing error.
+  const sensitive=db!==undefined&&[earlierDb,laterDb].some(x=>x!==undefined&&Math.abs(x-db)>3);
   const confidence=db===undefined?'unavailable':
     differenceDb===undefined||differenceDb>10*Math.log10(2)?'uncertain':
     markerMs===undefined?'assumed':'marked';
-  return {anchor,markerMs,db,differenceDb,confidence,
-    earlierDb:db===undefined?undefined:contrast(liftMs-5),
-    laterDb:db===undefined?undefined:contrast(liftMs+5)};
+  return {anchor,markerMs,db,differenceDb,confidence,earlierDb,laterDb,sensitive};
 }
 
 export function referenceRelease(clip:Clip,times:ReturnType<typeof stringTimes>,wave?:Alignment) {

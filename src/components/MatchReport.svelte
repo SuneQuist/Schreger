@@ -17,6 +17,7 @@
   const terms=Object.keys(penaltyNames) as (keyof typeof penaltyNames)[];
   const repeated=$derived(Object.entries(data.attemptedLimits).filter(([,n])=>n>1));
   const training=$derived(data.examples.filter(e=>!e.validation));
+  const aural=$derived(training.filter(r=>r.after.auditoryWeight));
   const lost=$derived(data.examples.filter(e=>e.after.error-e.before.error>=displayThreshold).length);
   const changes=$derived.by(()=>{
     const a=result.initialComponents, b=result.components;
@@ -113,6 +114,16 @@
   </div>
   <small>Measured error {points(data.before)} → {points(data.after)} &nbsp; + &nbsp; naturalness penalty {points(data.initialCost.total)} → {points(data.cost.total)}. Lower is closer. Listen to judge the result.</small>
   <small>{data.coordinated} coordinated {data.coordinated===1?'trial':'trials'} · Changes in mean training error of at least {points(displayThreshold)} points are highlighted.</small>
+  {#if aural.length}
+    <details>
+      <summary>Auditory bands · {aural.length} {aural.length===1?'take':'takes'}</summary>
+      <small>Short windows trace the attack, then longer ones compare sustained colour. Nearby strong frequencies reduce the influence of quiet ones. These scores estimate differences in the recording.</small>
+      {#each aural as {label,before,after}}
+        <small>{label} · acoustic {points(before.classic)} → {points(after.classic)}
+          · auditory {points(before.auditoryError!)} → {points(after.auditoryError!)} · weight {points(after.auditoryWeight)}%</small>
+      {/each}
+    </details>
+  {/if}
   {#if data.presetSearch}
     {@const search=data.presetSearch}
     <div data-deep-presets class="preset-fits">
@@ -122,6 +133,9 @@
           {#if search.pendingChecks}Check-only takes have not been evaluated.{/if}</small>
       {/if}
       <small>{search.screened} playable presets · {result.trials} of {search.budget} refinement trials · {search.verificationRenders} extra screening renders</small>
+      {#if search.screening}
+        <small>Confidence before refinement · {search.screening.confidence}. {search.screening.reason} Deep can favour another preset after fitting.</small>
+      {/if}
       {#if search.profiles}<small>SoundFont probes · {search.profiles.cached} reused · {search.profiles.rendered} measured</small>{/if}
       {#each search.runs as run}
         {#if run.limit}

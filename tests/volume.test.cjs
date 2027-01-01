@@ -126,8 +126,8 @@ function engineHarness(overrides = {}) {
     ? { WorkletSynthesizer: class {} }
     : require(path.resolve(build, 'audio', `${request}.js`))), module, module.exports);
   const node = () => ({ gain: { value: 1 }, connect() {}, disconnect() {} });
-  const engine = new module.exports.AudioEngine({ currentTime: 0, resume: async () => {},
-    createGain: node, createAnalyser: node, destination: node() }, {});
+  const engine = new module.exports.AudioEngine({ currentTime: 0, state: 'running', async resume(){this.currentTime+=.003;},
+    createGain: node, createAnalyser: node, destination: node() }, node());
   const commands = [];
   const synth = {
     midiChannels: [{ setSystemParameter: (key, value) => commands.push(['system', key, value]), setDrums: () => {} }],
@@ -136,7 +136,7 @@ function engineHarness(overrides = {}) {
     noteOn: () => {}, noteOff: () => {}
   };
   const { track } = fixture();
-  const bank = { synth, presets: [track.instrument] };
+  const bank = { id:'generaluser', synth, presets: [track.instrument] };
   engine.banks.set('generaluser', bank);
   return { engine, bank, commands, track };
 }
@@ -235,6 +235,7 @@ test('closing a preparing analyzer handles both rejected bank and decoder readin
     isReady = new Promise((_, reject) => this.rejectReady = reject);
     soundBankManager = { addSoundBank: () => new Promise((_, reject) => this.rejectBank = reject) };
     constructor() { created(); }
+    connect() {}
     destroy() {
       destroyed++;
       const error = Error('The synthesizer has been destroyed.');

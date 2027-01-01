@@ -18,6 +18,9 @@ export interface Stroke {
   // Positive permission from the planner. Never infer this from a resolved
   // normal stroke alone, which can also represent a protected note.
   presetEligible?: true;
+  // Only for links inferred on a temporary, measured Preset first voice.
+  // Never loaded from a project or inferred from the technique alone.
+  phraseLink?: true;
   // Only the score planner can authorise a measured, known gate.
   supportDelay48?: number;
   supportRate?: number;
@@ -89,13 +92,21 @@ export function strokeTone(track:Track,stroke?:Stroke,note?:Note) {
   return correction.contour ? {...correction,tone:undefined} : undefined;
 }
 
+export function supportedLink(s:Stroke) {
+  const p=s.settings.physical;
+  return !!(s.phraseLink && s.electric && s.from!==undefined &&
+    (s.kind==='hammer'||s.kind==='pull') && p?.enabled && p.presetFirst &&
+    !p.companion.enabled && !s.sustained && !s.struck && !s.mute &&
+    !s.strike && !s.expression && !s.transition && s.settings.blend<100);
+}
+
 export function replacesSample(stroke: Stroke) {
   // A sampled attack cannot follow a moving string or stop partway
   // through a held key. Use one model voice for these gestures.
   if(stroke.sustained) return stroke.sustained.blend===100 || stroke.from!==undefined || stroke.transition==='bend' || !!stroke.expression?.delay;
   if(stroke.expression?.delay || stroke.expression?.fade || (stroke.struck && stroke.expression?.release==='choke')) return true;
   if (stroke.struck) return stroke.struck.blend === 100;
-  return stroke.settings.blend === 100 || stroke.kind === 'dead' || stroke.mute === 'dead' || stroke.transition === 'bend' || stroke.from !== undefined;
+  return stroke.settings.blend === 100 || stroke.kind === 'dead' || stroke.mute === 'dead' || stroke.transition === 'bend' || (stroke.from !== undefined && !supportedLink(stroke));
 }
 
 // Legacy string settings can force a bass model onto an unrelated instrument.

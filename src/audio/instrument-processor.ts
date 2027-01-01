@@ -27,6 +27,7 @@ type Route = ProbeRequest | { type: 'instrumentOutput'; channel: number; slot: n
   | { type: 'stringBoundary'; time: number };
 
 class StudioCore extends BasicSynthesizerCore {
+  private readonly synthFrames: number;
   private slots = new Map<number, number>();
   private active = new Set<number>();
   private targets: Float32Array[][] = [];
@@ -116,6 +117,10 @@ class StudioCore extends BasicSynthesizerCore {
 
   constructor(config: SynthCoreConfig, port: MessagePort) {
     super(config, (messages, transfer) => port.postMessage(messages, transfer ?? []));
+    // The pinned synth has 128 frames of scratch space by default. Also
+    // respect smaller explicit buffers without growing the normal DSP step.
+    const limit = config.processorConfig?.maxBufferSize;
+    this.synthFrames = limit && Number.isInteger(limit) && limit > 0 ? Math.min(128, limit) : 128;
     void this.synthesizer.ready.then(() => {
       this.installTouch();
       port.onmessage = ({ data }: MessageEvent<BasicSynthesizerMessage | Route>) => {
@@ -180,15 +185,17 @@ class StudioCore extends BasicSynthesizerCore {
         this.targets[channel] = slot ? outputs[slot] : this.discard;
       }
     }
-    // A synth event is dispatched at the start of process(). Subdivide only
-    // blocks that cross an articulation, at the first sample on or after its
-    // exact scheduled time. No recalculation from a rounded note length.
+    // The host can deliver a larger quantum than the synth can consume.
+    // Keep the original buffers and offsets for inserts, models and taps.
+    // An articulation may split a step early. Return to the same step
+    // boundary afterwards, just as in two consecutive 128-frame callbacks.
     for (let start = 0; start < frames;) {
       const now = this.synthesizer.currentTime;
       while (this.boundaries.length && this.boundaries[0] <= now) this.boundaries.shift();
+      const step = Math.min(frames - start, this.synthFrames - start % this.synthFrames);
       const count = this.boundaries.length
-        ? Math.min(frames - start, Math.max(1, Math.ceil((this.boundaries[0] - now) * sampleRate)))
-        : frames - start;
+        ? Math.min(step, Math.max(1, Math.ceil((this.boundaries[0] - now) * sampleRate)))
+        : step;
       this.synthesizer.process(left, right, start, count, this.slots.size ? this.targets : undefined);
       this.trace?.soundfont(outputs[0],currentFrame,start,count);
       // The bank output already includes the dry signals. Remove each routed
@@ -224,7 +231,14 @@ class StudioProcessor extends AudioWorkletProcessor {
   private core: StudioCore;
   constructor(options: { processorOptions: SynthCoreConfig }) {
     super();
-    this.core = new StudioCore(options.processorOptions, this.port);
+    // AudioContext.currentTime on the main thread may predate creation by
+    // several render quanta. Start every bank on its actual render clock.
+    // Offline contexts start at zero. Retain the supplied time for hosts
+    // without an AudioWorkletGlobalScope frame counter.
+    const config = options.processorOptions;
+    const initialTime = typeof currentFrame === 'number' && Number.isFinite(currentFrame)
+      ? currentFrame / sampleRate : config.initialTime;
+    this.core = new StudioCore({ ...config, initialTime }, this.port);
   }
   process(_inputs: Float32Array[][], outputs: Float32Array[][]) {
     return this.core.render(outputs);
@@ -269,6 +283,7 @@ import type { ProcessingMessage, FlushRequest } from './processing-stage';
 class ProcessingBus extends AudioWorkletProcessor {
   private probe?:{request:ProbeRequest;data:DynamicsProbe};
   private processor = new StereoProcessor(sampleRate);
+  private relaxed=false;
   private tick = 0;
   private resetAt = Infinity;
   private closed = false;
@@ -281,6 +296,7 @@ class ProcessingBus extends AudioWorkletProcessor {
         case 'inspect': this.probe={request:data,data:{eq:pair(data.end),compressor:pair(data.end)}}; break;
         case 'close': this.closed = true; break;
         case 'settings': this.processor.set(data.value); break;
+        case 'relaxed': this.relaxed=data.value; break;
         case 'monitor': this.processor.monitoring = data.value; break;
         case 'compare': this.processor.compare(data.value); break;
         case 'start': this.resetAt = data.frame; break;
@@ -302,7 +318,15 @@ class ProcessingBus extends AudioWorkletProcessor {
       finishProbe(this.probe.request,this.probe.data);
       this.probe=undefined;
     }
-    if (this.processor.monitoring && (this.tick += l.length) >= sampleRate / 10) {
+    // Catch invalid output within the offending quantum, before it can
+    // reach the device or poison a later meter/inspection report.
+    for(let i=0;i<l.length;i++) {
+      if(!(Math.abs(l[i])<=8 && Math.abs(r[i])<=8)) {
+        l.fill(0);r.fill(0);
+        throw Error('Invalid processing output');
+      }
+    }
+    if (this.processor.monitoring && (this.tick += l.length) >= sampleRate / (this.relaxed?3:10)) {
       this.tick = 0;
       this.port.postMessage(this.processor.meters());
     }

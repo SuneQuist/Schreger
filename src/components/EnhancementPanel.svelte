@@ -25,7 +25,7 @@
   import { renderRemembered } from '../audio/phrase-reuse';
   import type { BankSource } from '../audio/preset-profile';
 
-  let { project, track, bank, engine, digest, ready, disabled, initialize, source, onChange, onHear, onAdvanced }:{
+  let { project, track, bank, engine, digest, ready, disabled, initialize, source, onChange, onHear, onAdvanced, onActivity }:{
     project:Project;
     track:Track;
     bank?:CatalogBank;
@@ -38,9 +38,16 @@
     onChange:(next:Track,keepPreview?:boolean)=>boolean;
     onHear:()=>void;
     onAdvanced:()=>void;
+    onActivity?:(active:boolean)=>void;
   }=$props();
 
   let dialog:HTMLDialogElement;
+  let visible=$state(false);
+  $effect(()=>{
+    const active=visible||!!request;
+    untrack(()=>onActivity?.(active));
+  });
+  onDestroy(()=>onActivity?.(false));
   let progress=$state(''), details=$state(''), failure=$state('');
   let sliding=$state<number>();
   const patch=$derived(patchId(track.instrument));
@@ -163,7 +170,7 @@
     try{
       preparing=true;failure='';chart=undefined;ending=undefined;clips=undefined;impact='';
       active.stopPreview();
-      await active.voiceContext.resume();
+      await active.activate();
       job.signal.throwIfAborted();
       const wasTiming=!!timing;
       timing=undefined;timingMessage='';
@@ -359,8 +366,8 @@
 
 <button class="enhance-trigger" disabled={disabled&&!request} aria-label="Automatic SoundFont Enhancement"
   aria-haspopup="dialog" title="Check how this instrument responds and compare small changes in tone"
-  onclick={()=>dialog.showModal()}>Enhance{request?'…':enabled?' · '+amount+'%':''}</button>
-<dialog class="enhance" bind:this={dialog} onclose={()=>{starting=undefined;forget();if(!request)engine?.stopPreview();}} aria-labelledby="enhancement-title"
+  onclick={()=>{visible=true;dialog.showModal();}}>Enhance{request?'…':enabled?' · '+amount+'%':''}</button>
+<dialog class="enhance" bind:this={dialog} onclose={()=>{visible=false;starting=undefined;forget();if(!request)engine?.stopPreview();}} aria-labelledby="enhancement-title"
   onkeydowncapture={e=>{if(e.key==='Escape')e.stopPropagation();}}>
   <header>
     <div><h2 id="enhancement-title">Enhance this instrument</h2>

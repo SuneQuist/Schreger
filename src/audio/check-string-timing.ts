@@ -98,7 +98,7 @@ export function timingCacheSize(device:Device){return recent.get(device)?.previe
 export async function checkStringTiming(project:Project,track:Track,device:Device,signal:AbortSignal,
   load:LoadZone,locked:()=>boolean,progress:(message:string)=>void=()=>{}):Promise<Preview|undefined>{
   signal.throwIfAborted();
-  const t=withTimings({...track,muted:false,solo:false},[]);
+  const t=withTimings({...track,intelligence:undefined,muted:false,solo:false},[]);
   const targets=[...timingTargets(project,t,locked(),device.voiceContext.sampleRate)];
   if(!targets.length)return;
   const {seconds}=targets[0];

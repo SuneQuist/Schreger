@@ -96,7 +96,7 @@
     checking=true;
     try {
       audio.stopPreview();
-      await audio.voiceContext.resume();
+      await audio.activate();
       current.signal.throwIfAborted();
       const test=await checkPiano(phrase,audio,current.signal,text=>status=text,true);
       if(job===current && request===phrase && engine===audio && !disabled && test.current()){

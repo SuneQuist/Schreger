@@ -15,7 +15,7 @@ export function instrumentProbe(t:Track):Gesture|undefined {
 }
 
 export function single(t:Track):Track{
-  return {...t,muted:false,solo:false,sections:undefined,automation:undefined,notes:[]};
+  return {...t,intelligence:undefined,muted:false,solo:false,sections:undefined,automation:undefined,notes:[]};
 }
 export function example(tracks:Track[]):Project{
   return {version:2,name:'Preset audition',tracks,bpm:120,timeSignature:[4,4],bars:3,masterVolume:65,seed:12345};

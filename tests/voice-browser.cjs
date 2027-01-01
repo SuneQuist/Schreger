@@ -11,7 +11,7 @@ const fs = require('node:fs/promises');
     const errors=[];
     page.on('pageerror', e => { errors.push(e.message); console.error(e.message); });
     page.setDefaultTimeout(9000);
-    await page.goto(process.argv[2] || 'http://127.0.0.1:5173');
+    await page.goto(process.argv[2] || 'http://127.0.0.1:5173',{timeout:120000});
     await page.locator('[title="Ctrl+Right"]').waitFor();
     await page.evaluate(async () => {
       const { createProject, PPQ } = await import('/src/core/project.ts');

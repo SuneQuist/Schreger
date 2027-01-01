@@ -157,7 +157,7 @@
       if(!active||!ready)throw Error('Enable audio and load this SoundFont first.');
       activeDevice=active;
       active.stopPreview();
-      await active.voiceContext.resume();
+      await active.activate();
       job.signal.throwIfAborted();
       let pair=await cache.compare(active,before,after,track.id,part,job.signal,
         i=>status=i===1?'Rendering original…':'Rendering preview…');

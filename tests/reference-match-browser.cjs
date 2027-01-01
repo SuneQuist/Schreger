@@ -163,7 +163,8 @@ function fixture(target) {
       await button(label).tap();
       assert.equal(await button(label).getAttribute('aria-pressed'), 'true');
       assert.ok(await button('Audition note').isDisabled());
-      await click('Stop comparison');
+      await button('Stop comparison').press('Enter');
+      await button('Stop comparison').waitFor({state:'hidden'});
     }
     await page.setViewportSize(desktop);
     assert.deepEqual(await snapshot(), original);

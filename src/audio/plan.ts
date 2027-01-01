@@ -1,3 +1,5 @@
+import { activeInterpretation } from '../core/intelligence';
+import { realizePhrase } from '../core/phrase-performance';
 import { supportedSource } from '../core/turn-support';
 import { activeTimings } from '../core/string-timing';
 import { pianoTrim } from '../core/piano-trim';
@@ -104,7 +106,7 @@ export interface PlaybackPlan {
 type AttackObserver = (event: Event, note: Note, from: Note | undefined, voice: number) => void;
 
 export function buildPlan(project: Project, editable = false, bundledDigest?:string,
-    observeAttack?: AttackObserver): PlaybackPlan {
+    observeAttack?: AttackObserver, rate?:number): PlaybackPlan {
   const attacks = editable ? new Map<string, Map<string, Attack>>() : undefined;
   const lanes: Lane[] = [];
   const events: Event[] = [];
@@ -125,7 +127,10 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
     if (audioSolo && !written.solo) continue;
     // Interpret in source order. Later placements can reuse a written note ID.
     // Once scheduled, a stroke belongs to this plan, never the live editor.
-    const source = supportedSource(project, written, performanceSnapshot(written, project), bundledDigest);
+    const performed = activeInterpretation(written)
+      ? realizePhrase(project,written,bundledDigest,rate)
+      : performanceSnapshot(written,project);
+    const source = supportedSource(project, written, performed, bundledDigest);
     const runs = renderTrackSections(source);
     const family=familyOf(source);
     const profile=activeSustained(source);
@@ -145,6 +150,10 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
     const positions = articulated ? stringLayout(source, runs.flatMap(r => r.track.notes), tempo) : undefined;
     const decisions = written.stringTiming && activeTimings(project,written,bundledDigest);
     const presetAttack = !!settings.physical?.presetFirst && supportsPresetFirst(source);
+    // Only a new, automatic voice can authorise a hybrid hammer or pull.
+    // Authored and legacy physical gestures retain their original routing.
+    const automaticStrings=presetAttack && !written.articulation &&
+      activeInterpretation(written) && !!performed.articulation?.physical?.presetFirst;
     const part=perform?.(source,runs,positions);
     const timingGate=timingGates(project.ensemble,source);
     // Link to the closest sounding predecessor of a distinct attack group.
@@ -231,7 +240,9 @@ export function buildPlan(project: Project, editable = false, bundledDigest?:str
             source, note, voice, position, settings, project.seed, finish - start, tempo,
             // A hammer, pull or slide needs the original launch as well as
             // the destination. Compare occurrences rather than reused IDs.
-            presetAttack && (!position.next || positions?.get(position.next)?.from !== note));
+            presetAttack && (automaticStrings || !position.next || positions?.get(position.next)?.from !== note));
+          if(automaticStrings && stroke?.from!==undefined && (stroke.kind==='hammer'||stroke.kind==='pull'))
+            stroke.phraseLink=true;
           const timing=decisions?.get(note.id);
           if (timing && stroke?.presetEligible && !performance &&
               stroke.duration>=.8 && stroke.duration<=3 && !position?.from) {

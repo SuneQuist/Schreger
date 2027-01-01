@@ -1,13 +1,54 @@
+import { retireProcessor } from './audio-readiness';
 import { flushWorklet } from './processing-stage';
 import { MasterEffects } from './master-effects';
 import { drumClarity } from './drum-clarity';
 import type { AttackShape } from './voice-touch';
 import { resolveNoteColour } from './articulation';
 import { hasEffects, type MixEffects } from '../core/mix';
+import { audibleTracks, type Project } from '../core/project';
+import type { Lane } from './plan';
 
 // One stereo return per project instrument, plus live and overdub sources.
 // The complete mix stays on output zero and remains untouched when bypassed.
 export const INSTRUMENT_OUTPUTS = 67;
+
+// Output zero carries the mix. Keep two extra returns for live input and
+// overdubbing. The isolated meter has its own two-output synth. An insert
+// can be enabled *during* playback, so even dry tracks need a potential slot.
+export function liveInstrumentOutputs(owners: number, current = 0): number {
+  if (!Number.isSafeInteger(owners) || owners < 0 || owners >= INSTRUMENT_OUTPUTS)
+    throw Error('Too many simultaneous instrument routes for one SoundFont.');
+  const required = Math.min(INSTRUMENT_OUTPUTS, 3 + Math.max(1, owners));
+  // Worklet output counts are immutable. Reuse modest spare capacity and
+  // avoid decoding the SoundFont again for each single track added. Reclaim
+  // very large graphs when returning to a much smaller arrangement.
+  if (current >= required) return current > 4 * required ? required : current;
+  return Math.min(INSTRUMENT_OUTPUTS, Math.max(required, Math.floor(current * 1.25)));
+}
+
+// Avoid a second decode at first play without building a performance plan
+// during audio activation. The actual plan is authoritative at every Play.
+export function initialInstrumentOutputs(bank: string, project?: Project): number {
+  if (!project) return liveInstrumentOutputs(1);
+  const solo = project.audioTracks?.some(track => track.solo && !track.muted);
+  const owners = audibleTracks(project).filter(track =>
+    (!solo || track.solo) && (track.instrument.bankId ?? 'generaluser') === bank &&
+    track.sections?.length !== 0 && track.notes.some(note => note.velocity > 0));
+  return liveInstrumentOutputs(owners.length);
+}
+
+// Repetition, velocity splits and overlapping notes use separate channels.
+// They share the original track's return, but only within the same bank.
+export function instrumentRouteCounts(lanes: readonly Lane[]): Map<string, number> {
+  const owners = new Map<string, Set<string>>();
+  for (const { track, sourceTrackId } of lanes) {
+    const bank = track.instrument.bankId ?? 'generaluser';
+    let ids = owners.get(bank);
+    if (!ids) owners.set(bank, ids = new Set());
+    ids.add(sourceTrackId ?? track.id);
+  }
+  return new Map([...owners].map(([id, tracks]) => [id, tracks.size]));
+}
 
 interface Insert {
   slot: number;
@@ -23,6 +64,29 @@ export class InstrumentRoutes {
 
   private comparing = new Set<string>();
   constructor(private node: AudioWorkletNode, private destination: AudioNode, private monitor = false) {}
+
+  get outputs() { return this.node.numberOfOutputs; }
+
+  get counts() {
+    return { outputs: this.outputs, routes: new Set(this.owners.values()).size,
+      channels: this.owners.size, inserts: this.inserts.size };
+  }
+
+  inheritComparisons(previous: InstrumentRoutes) {
+    this.comparing = new Set(previous.comparing);
+  }
+
+  // Channel zero can share the backing track's insert. Once the backing
+  // room is disconnected a held performance must still reach the master.
+  restoreLiveReturn() {
+    const id = this.owners.get(0);
+    const insert = id === undefined ? undefined : this.inserts.get(id);
+    if (insert && insert.destination !== this.destination) {
+      insert.returnNode.disconnect();
+      insert.returnNode.connect(this.destination);
+      insert.destination = this.destination;
+    }
+  }
 
   inspectionNodes(id:string){
     const insert=this.inserts.get(id);
@@ -140,6 +204,7 @@ export class InstrumentRoutes {
   }
 
   close() {
+    retireProcessor(this.node);
     for (const channel of this.owners.keys()) this.release(channel);
   }
 }

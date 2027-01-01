@@ -1,3 +1,6 @@
+import { AudioGuard, LiveBudget, audioDeadline, audioLease, capabilities, resumeAudio, watchProcessor, retireProcessor, type DeviceEvent } from './audio-readiness';
+import { audioAssetUrl, fetchAudioAsset } from '../storage/audio-assets';
+import { livePhrase } from '../core/live-phrase';
 import { enhancementFor } from '../core/enhancement';
 import { RenderInspection, type TraceRequest } from './inspect-render';
 import { SpaceBus } from './space';
@@ -11,7 +14,7 @@ import { DEFAULT_ARTICULATION, type Articulation, type ArticulationSettings } fr
 import { DEFAULT_DRUM_CLARITY, MEDIA } from '../core/project';
 import { audibleAudio } from '../core/audio-clips';
 import { MAX_VOLUME, type MixEffects } from '../core/mix';
-import { INSTRUMENT_OUTPUTS, InstrumentRoutes } from './instrument-routes';
+import { INSTRUMENT_OUTPUTS, InstrumentRoutes, initialInstrumentOutputs, instrumentRouteCounts, liveInstrumentOutputs } from './instrument-routes';
 import { VoicePlayer, type VoiceTake, voiceSlice, voiceTime } from './voice';
 import { MasterEffects } from './master-effects';
 import { alternateTrack, chooseAlternate } from './variation';
@@ -103,6 +106,7 @@ function outputLimiter(context: BaseAudioContext) {
 export class AudioEngine {
   private banks = new Map<string, Bank>();
   private performanceVoice: PerformanceVoice | undefined;
+  private performanceBank?: Bank;
   private previewBank: Bank | undefined;
   private previewTrack: Track | undefined;
   private monitorTarget: MonitorTarget | undefined;
@@ -147,6 +151,21 @@ export class AudioEngine {
   private bundledDigest='';
   get generalDigest(){return this.bundledDigest;}
 
+  // A held keyboard voice must finish on its original synth even if a larger
+  // accompaniment needs a new one. Do not duplicate the bank in the library.
+  private *liveBanks() {
+    yield* this.banks.values();
+    const held = this.performanceBank;
+    if (held && this.banks.get(held.id) !== held) yield held;
+  }
+
+  get routingHealth() {
+    return [...this.liveBanks()].map(({ id, name, synth, routes }) => ({
+      id, name, voices: synth.voiceCount,
+      ...(routes?.counts ?? { outputs: 0, routes: 0, channels: 0, inserts: 0 })
+    }));
+  }
+
   get profileBanks() {
     return this.library.map(bank=>({...bank,data:this.banks.get(bank.id)!.data}));
   }
@@ -160,38 +179,67 @@ export class AudioEngine {
     }));
   }
 
-  static async create(): Promise<AudioEngine> {
-    const context = new AudioContext();
-    const limiter = outputLimiter(context);
-    const engine = new AudioEngine(context, limiter);
+  private guard?:AudioGuard;
+  private releaseDevice?:()=>void;
+  private previewRequest=0;
+  readonly budget=new LiveBudget();
+  get healthMeters(){return this.effects?.stage.reading;}
+  get live(){return Boolean(this.session);}
+  onDeviceEvent?:(event:DeviceEvent,reason:string)=>void;
 
+  private deviceEvent=(event:DeviceEvent,reason:string)=>{
+    this.limiter.gain.value=0;
+    try { this.onDeviceEvent?.(event,reason); }
+    finally {
+      if(event==='failed')this.dispose();
+      else {
+        try{this.panic();}
+        catch{this.guard?.fail('Audio could not pause safely. Restart in Audio Health.');}
+      }
+    }
+  };
+
+  async activate(){
+    await resumeAudio(this.voiceContext);
+    if(this.closed)throw Error('Audio closed during activation.');
+    this.limiter.gain.value=1;
+  }
+
+  static async create(project?: Project): Promise<AudioEngine> {
+    const support=capabilities();
+    if(!support.secure)throw Error('Audio needs HTTPS or localhost.');
+    if(!support.audio || !support.worklets)throw Error('This browser needs Web Audio and AudioWorklet support.');
+    const release=audioLease();
+    let context:AudioContext|undefined, engine:AudioEngine|undefined;
     try {
-      await context.resume();
-
-      const base = import.meta.env.BASE_URL;
-
-      await context.audioWorklet.addModule(`${base}audio/spessasynth_processor.min.js`);
-
-      const response = await fetch(`${base}soundfonts/generaluser.sf2`);
-
-      if (!response.ok)
-        throw Error(`SoundFont HTTP ${response.status}`);
-
-      engine.effects = new MasterEffects(context, limiter, 'master');
-
-      const data = await response.blob();
-
-      await engine.loadBank('generaluser', 'GeneralUser GS', data);
-
+      context=new AudioContext();
+      if(!context.audioWorklet?.addModule)throw Error('AudioWorklet is unavailable. Check HTTPS and browser permissions.');
+      engine=new AudioEngine(context,outputLimiter(context));
+      engine.releaseDevice=release;
+      engine.guard=new AudioGuard(context,engine.deviceEvent);
+      const signal=engine.guard.signal;
+      await engine.activate();
+      const base=import.meta.env.BASE_URL;
+      await audioDeadline(context.audioWorklet.addModule(audioAssetUrl(base,'audio/spessasynth_processor.min.js')),
+        'Audio processor load',30000,signal);
+      engine.effects=new MasterEffects(context,engine.limiter,'master');
+      const response=await audioDeadline(fetchAudioAsset(base,'soundfonts/generaluser.sf2',{signal}),
+        'Bundled SoundFont download',60000,signal);
+      if(!response.ok)throw Error('SoundFont HTTP '+response.status);
+      const data=await audioDeadline(response.blob(),'Bundled SoundFont read',60000,signal);
+      if(!data.size)throw Error('The bundled SoundFont is empty.');
+      await engine.loadBank('generaluser','GeneralUser GS',data,undefined,initialInstrumentOutputs('generaluser',project));
+      await engine.activate();
+      engine.guard.start();
       return engine;
     } catch (error) {
-      engine.dispose();
-
+      if(engine)engine.dispose();
+      else {release();void context?.close().catch(()=>{});}
       throw error;
     }
   }
 
-  private createSynth(destination: AudioNode, outputs = INSTRUMENT_OUTPUTS) {
+  private createSynth(destination: AudioNode, outputs = liveInstrumentOutputs(1)) {
     let routes: InstrumentRoutes | undefined;
     const synth = new WorkletSynthesizer(this.context, {
       convolverMode: false,
@@ -200,6 +248,7 @@ export class AudioEngine {
           const node = new AudioWorkletNode(context, 'schreger-synth', {
             ...options, numberOfOutputs: outputs, outputChannelCount: Array(outputs).fill(2)
           });
+          watchProcessor(node,outputs===2 ? 'Monitoring synthesizer' : 'SoundFont, contour or physical synthesizer');
           routes = new InstrumentRoutes(node, destination, outputs === 2);
           return node;
         }
@@ -208,28 +257,37 @@ export class AudioEngine {
     return { synth, routes };
   }
 
-  private async loadBank(id: string, name: string, data: Blob, validated?: ArrayBuffer, outputs = INSTRUMENT_OUTPUTS): Promise<void> {
+  private async loadBank(id: string, name: string, data: Blob, validated?: ArrayBuffer,
+    outputs = liveInstrumentOutputs(1), staged = false): Promise<Bank> {
     // Read the immutable Blob before constructing a worklet, so there is no
     // unattached readiness promise while the file read is still pending.
-    const buffer = validated ?? await data.arrayBuffer();
+    const buffer = validated ?? await audioDeadline(data.arrayBuffer(),'SoundFont read',45000,this.guard?.signal);
     // Start the digest before the sampler transfers the buffer. A failed
     // digest disables enhancement on this asset, never ordinary playback.
-    const fingerprint=id==='generaluser'&&globalThis.crypto?.subtle
+    const fingerprint=!staged&&id==='generaluser'&&globalThis.crypto?.subtle
       ? soundFontId(buffer).catch(()=>'') : undefined;
     const { synth, routes } = this.createSynth(this.effects?.input ?? this.limiter, outputs);
     const size = data.size;
 
     try {
       // Retain the original immutable Blob for optional isolated monitoring.
-      await Promise.all([synth.isReady, synth.soundBankManager.addSoundBank(buffer, id)]);
+      const live=!('startRendering' in this.context);
+      void synth.isReady.catch(()=>{}); // addSoundBank may throw synchronously
+      const ready=Promise.all([synth.isReady, synth.soundBankManager.addSoundBank(buffer,id)]);
+      void ready.catch(()=>{}); // connect itself can throw before the await
+      if(live)synth.connect(this.effects?.input ?? this.limiter);
+      await audioDeadline(ready,'SoundFont processor initialization',45000,this.guard?.signal);
 
       const reportedPresets = synth.presetList.length
         ? [...synth.presetList]
         : await new Promise<WorkletSynthesizer['presetList']>((resolve, reject) => {
           const listenerId = 'initial-presets';
+          const signal=this.guard?.signal;
+          const abort=()=>{cleanup();reject(signal?.reason);};
 
           function cleanup() {
             clearTimeout(timer);
+            signal?.removeEventListener('abort',abort);
             synth.eventHandler.removeEvent('presetListChange', listenerId);
           }
 
@@ -238,6 +296,8 @@ export class AudioEngine {
             reject(Error('Preset loading timed out'));
           }, 10000);
 
+          if(signal?.aborted)return abort();
+          signal?.addEventListener('abort',abort,{once:true});
           synth.eventHandler.addEvent('presetListChange', listenerId, list => {
             if (!list.length)
               return;
@@ -255,11 +315,12 @@ export class AudioEngine {
         bankId: id === 'generaluser' ? undefined : id
       }));
 
-      synth.connect(this.effects?.input ?? this.limiter);
+      if(!live)synth.connect(this.effects?.input ?? this.limiter);
       synth.setSystemParameter('gain', masterGain(this.masterVolume));
 
-      if(fingerprint)this.bundledDigest=await fingerprint;
-      this.banks.set(id, {
+      if(fingerprint)this.bundledDigest=await audioDeadline(fingerprint,'SoundFont analysis',30000,this.guard?.signal);
+      this.guard?.signal.throwIfAborted();
+      const bank = {
         id,
         name,
         size,
@@ -267,15 +328,65 @@ export class AudioEngine {
         synth, routes,
         data,
         pool: new ChannelPool(synth)
-      });
+      };
+      if (!staged) this.banks.set(id, bank);
+      return bank;
     } catch (error) {
+      routes?.close();
       synth.destroy();
 
       throw error;
     }
   }
 
-  async importSoundFont(file: SoundFontFile): Promise<void> {
+  private releaseBank(bank: Bank) {
+    bank.routes?.close();
+    bank.synth.destroy();
+  }
+
+  // An AudioWorkletNode cannot change its number of outputs. Resize one bank
+  // at a time between sessions, before assigning any MIDI channels. A failed
+  // or cancelled decode must not replace the last usable bank.
+  private async prepareRoutes(plan: PlaybackPlan, generation: number, signal?: AbortSignal) {
+    const interrupted = () => generation !== this.generation || this.closed;
+    for (const [id, owners] of instrumentRouteCounts(plan.lanes)) {
+      signal?.throwIfAborted();
+      if (interrupted()) return false;
+      const bank = this.banks.get(id);
+      if (!bank?.routes) throw Error('Instrument library or output routes unavailable.');
+      const current = bank.routes.outputs;
+      const outputs = liveInstrumentOutputs(owners, current);
+      if (outputs === current) continue;
+      // When overdubbing, the two reserved returns can already cover the
+      // held voice and the previous take. Avoid a decode under held notes.
+      if (this.performanceBank === bank && current >= owners + 2) continue;
+      const loading = this.loadBank(id, bank.name, bank.data, undefined, outputs, true);
+      let replacement: Bank;
+      try {
+        replacement = await abortable(loading, signal);
+      } catch (error) {
+        if (signal?.aborted) {
+          void loading.then(late => this.releaseBank(late), () => {});
+          throw error;
+        }
+        if (interrupted()) return false;
+        // Reclaiming a surplus is optional. Still play the smaller project.
+        if (outputs < current) continue;
+        throw error;
+      }
+      if (interrupted() || signal?.aborted || this.banks.get(id) !== bank) {
+        this.releaseBank(replacement);
+        signal?.throwIfAborted();
+        return false;
+      }
+      replacement.routes?.inheritComparisons(bank.routes);
+      this.banks.set(id, replacement);
+      if (this.performanceBank !== bank) this.releaseBank(bank);
+    }
+    return true;
+  }
+
+  async importSoundFont(file: SoundFontFile, project?: Project): Promise<void> {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before importing an instrument library.');
 
@@ -288,14 +399,14 @@ export class AudioEngine {
     this.stopPreview();
 
     try {
-      const buffer = await file.data.arrayBuffer();
+      const buffer = await audioDeadline(file.data.arrayBuffer(),'Library read',45000,this.guard?.signal);
 
       validateSoundFont(buffer);
 
-      if (await soundFontId(buffer) !== file.id)
+      if (await audioDeadline(soundFontId(buffer),'Library validation',30000,this.guard?.signal) !== file.id)
         throw Error('SoundFont contents do not match the saved library identity.');
 
-      await this.loadBank(file.id, file.name, file.data, buffer);
+      await this.loadBank(file.id, file.name, file.data, buffer, initialInstrumentOutputs(file.id,project));
     } finally {
       this.importing = false;
     }
@@ -332,7 +443,7 @@ export class AudioEngine {
     if (this.recording && dry) return;
     if (trackId === undefined) this.effects?.stage.compare(dry);
     else {
-      for (const bank of this.banks.values()) bank.routes?.compare(trackId, dry);
+      for (const bank of this.liveBanks()) bank.routes?.compare(trackId, dry);
       this.monitorTarget?.routes?.compare(trackId, dry);
     }
   }
@@ -403,7 +514,7 @@ export class AudioEngine {
     report('Preparing selected instrument…');
 
     void (async () => {
-      const buffer = await original.data.arrayBuffer();
+      const buffer = await audioDeadline(original.data.arrayBuffer(),'Monitor bank read',45000,this.guard?.signal);
 
       if (closed || this.closed)
         return;
@@ -415,14 +526,17 @@ export class AudioEngine {
       // Closing while preparation is pending rejects both operations. Attach
       // handlers to both immediately, rather than awaiting the bank first and
       // leaving readiness to reject without a handler on a rapid modal close.
-      await Promise.all([synth.isReady, synth.soundBankManager.addSoundBank(buffer, original.id)]);
+      void synth.isReady.catch(()=>{});
+      const pending=Promise.all([synth.isReady, synth.soundBankManager.addSoundBank(buffer, original.id)]);
+      void pending.catch(()=>{});
+      synth.connect(source);
+      await audioDeadline(pending,'Monitor initialization',45000,this.guard?.signal);
 
       if (closed || this.closed)
         return;
 
       const bank: Bank = { ...original, synth, routes, pool: new ChannelPool(synth) };
 
-      synth.connect(source);
       synth.setSystemParameter('gain', masterGain(this.masterVolume));
 
       const player = new TrackMonitor(track.id, {
@@ -521,6 +635,7 @@ export class AudioEngine {
   private closeRoom() {
     this.background?.close();
     this.background=undefined;
+    if (this.room) this.performanceBank?.routes?.restoreLiveReturn();
     this.room?.close();
     this.room=undefined;
   }
@@ -579,7 +694,7 @@ export class AudioEngine {
   setDrumClarity(id:string,value:number) {
     if(this.dryListening)return;
     if (this.recording || this.closed) return;
-    for (const bank of this.banks.values()) bank.routes?.setDrumClarity(id,value);
+    for (const bank of this.liveBanks()) bank.routes?.setDrumClarity(id,value);
     this.updateMonitor(target=>target.routes?.setDrumClarity(id,value));
   }
 
@@ -587,7 +702,7 @@ export class AudioEngine {
     const inserts = this.session?.liveSound.trackInserts;
     if (settings) inserts?.add(id);
     else inserts?.delete(id);
-    if (!this.dryListening) for (const bank of this.banks.values()) bank.routes?.set(id, settings);
+    if (!this.dryListening) for (const bank of this.liveBanks()) bank.routes?.set(id, settings);
     this.updateMonitor(target => {
       if (target.trackId !== id) return;
       target.mixEffects = settings;
@@ -608,7 +723,7 @@ export class AudioEngine {
     this.background?.level(this.masterVolume);
     this.session?.audio.forEach(player => player.level(this.masterVolume));
 
-    for (const bank of this.banks.values())
+    for (const bank of this.liveBanks())
       bank.synth.setSystemParameter('gain', masterGain(this.masterVolume));
 
     this.updateMonitor(target => target.synth?.setSystemParameter('gain', masterGain(this.masterVolume)));
@@ -826,17 +941,19 @@ export class AudioEngine {
 
   // Channel zero is reserved for interactive audition, never transport.
   // Realistic mode uses it for sustained and simultaneous held notes.
-  async openPerformance(track: Track): Promise<PerformanceVoice> {
+  async openPerformance(track: Track, scene?:Project): Promise<PerformanceVoice> {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before opening the instrument.');
 
     const generation = this.generation;
-    await this.context.resume();
+    await this.activate();
 
     if (this.closed || generation !== this.generation || this.preparing || this.session || this.importing || this.recording)
       throw Error('Instrument preparation was interrupted.');
 
     this.stopPreview();
+    const player=scene&&livePhrase(scene,track,this.bundledDigest,this.context.sampleRate);
+    if(player)track=player.voice;
     const bank = this.bankFor(track.instrument);
     const alternate = alternateTrack(track);
     if (track.variation) this.bankFor(alternate.instrument);
@@ -871,7 +988,9 @@ export class AudioEngine {
         const v = track.variation;
         index++;
         const performanceTouch = track.feel && performanceFor(track.feel, index, track.id, key);
+        const contact=player?.press(this.context.currentTime,key,velocity);
         const stroke = auditionStroke(track, key, velocity);
+        if(stroke&&contact?.noteColour)stroke.noteOffsets=contact.noteColour.offsets;
         if (stroke) {
           // A live key has no planned duration or fingering. Give each held
           // pitch a string of its own and let the actual key-up stop the pair.
@@ -888,8 +1007,8 @@ export class AudioEngine {
           if (!Number.isFinite(attenuation)) continue;
           const sounding=channel?alternate:track;
           const auto=enhancementFor(sounding,undefined,undefined,Math.sin(index*2.4),this.bundledDigest,stroke,key,velocity);
-          const touch = auto || track.contour || track.excitation || track.fingerprint
-            ? voiceTouch(performanceTouch,track,undefined,undefined,auto) : performanceTouch;
+          const touch = auto || contact?.contour || track.contour || track.excitation || track.fingerprint
+            ? voiceTouch(performanceTouch,track,contact,undefined,auto) : performanceTouch;
           if (touch || attenuation || stroke) bank.routes?.shape(channel, key, {
             touch, attenuation, stroke:stroke && pressed.length ? { ...stroke, sampleOnly:true } : stroke
           });
@@ -899,6 +1018,7 @@ export class AudioEngine {
         held.set(key, pressed);
       },
       key => {
+        player?.release(this.context.currentTime,key);
         for (const channel of held.get(key) ?? []) bank.synth.noteOff(channel, key);
         held.delete(key);
       },
@@ -908,7 +1028,11 @@ export class AudioEngine {
           bank.routes?.release(channel);
         }
         if (extra.length) bank.pool.release(extra, this.context.currentTime + .025);
-        if (this.performanceVoice === voice) this.performanceVoice = undefined;
+        if (this.performanceVoice === voice) {
+          this.performanceVoice = undefined;
+          this.performanceBank = undefined;
+          if (this.banks.get(bank.id) !== bank) this.releaseBank(bank);
+        }
       },
       (parameter, value) => {
         for (const channel of channels) this.sendControl(bank, channel, parameter, value);
@@ -916,6 +1040,7 @@ export class AudioEngine {
     );
 
     this.performanceVoice = voice;
+    this.performanceBank = bank;
 
     return voice;
   }
@@ -924,6 +1049,14 @@ export class AudioEngine {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       return;
 
+    if (velocity > 0 && this.context.state && this.context.state!=='running') {
+      const request=++this.previewRequest;
+      void this.activate().then(()=>{
+        if(request===this.previewRequest && !this.closed)
+          this.preview(track,key,velocity,kind,stringIndex,demonstrate,actions,scene,note,normal,bare);
+      }).catch(()=>this.guard?.fail('Note preview could not resume. Restart audio in Audio Health.'));
+      return;
+    }
     if (velocity <= 0) {
       this.stopPreview();
       return;
@@ -967,6 +1100,8 @@ export class AudioEngine {
 
     const performanceTouch = track.feel && performanceFor(track.feel, ++this.auditionIndex, track.id, key);
     const stroke = normal ? undefined : auditionStroke(sourceTrack, key, velocity, kind, stringIndex, actions, note);
+    if(stroke && note?.noteColour && note.noteColour.profile.endsWith(':material') &&
+      sourceTrack.articulation?.physical?.enabled)stroke.noteOffsets=note.noteColour.offsets;
     velocity = clamp(velocity + (performanceTouch?.velocity ?? 0), 1, 127);
     const press = (pitch: number, attack?: Stroke) => {
       if (normal) {
@@ -1016,6 +1151,7 @@ export class AudioEngine {
   }
 
   stopPreview(keepPerformance = false, reuseRoute = false) {
+    this.previewRequest++;
     if (this.normalPreview) {
       this.normalPreview=false;
       this.barePreview=false;
@@ -1062,7 +1198,7 @@ export class AudioEngine {
 
     try {
       options.signal?.throwIfAborted();
-      await abortable(this.context.resume(), options.signal);
+      await abortable(this.activate(), options.signal);
       if (generation !== this.generation || this.closed)
         return false;
 
@@ -1073,12 +1209,12 @@ export class AudioEngine {
       if (mode === 'bare') project=bareProject(project);
       let plan: PlaybackPlan;
       try {
-        plan = buildPlan(project, Boolean(options.editVelocities),this.bundledDigest);
+        plan = buildPlan(project, Boolean(options.editVelocities),this.bundledDigest,undefined,this.voiceContext.sampleRate);
       } catch (error) {
         // Never block a previously playable dense project just because live
         // split layers would exceed the channel or event budget.
         if (!options.editVelocities) throw error;
-        plan = buildPlan(project,false,this.bundledDigest);
+        plan = buildPlan(project,false,this.bundledDigest,undefined,this.voiceContext.sampleRate);
       }
       // Normal keeps the performed timing, split gates and same-string cuts.
       if (normal) {
@@ -1099,6 +1235,7 @@ export class AudioEngine {
       if (!plan.events.length && !clicks.length && !options.allowSilence && !options.voiceTake?.enabled && !audio.length)
         throw Error('Add notes to an audible track first.');
 
+      if (!await this.prepareRoutes(plan, generation, options.signal)) return false;
       const laneBanks = plan.lanes.map(lane => this.bankFor(lane.track.instrument));
 
       // Preserve plan order so event lane indices still address the right bank.
@@ -1176,6 +1313,7 @@ export class AudioEngine {
 
       onStart?.(start, region.end - region.start);
 
+      this.budget.reset();
       session.timer = window.setInterval(() => this.pump(session), SCHEDULER_INTERVAL_MS);
 
       this.pump(session);
@@ -1203,6 +1341,8 @@ export class AudioEngine {
       return;
 
     const now = this.context.currentTime;
+    this.budget.sample(performance.now(),SCHEDULER_INTERVAL_MS);
+    this.effects?.stage.relaxReporting(this.budget.reduced);
     // Sections are refreshed at their scheduled boundaries and on explicit
     // edits. Rechecking every lane every 30 ms used CPU even on static songs.
     // Recover if the boundary timer was delayed by a busy main thread.
@@ -1358,7 +1498,7 @@ export class AudioEngine {
     if (this.closed || this.preparing || this.session || this.importing || this.recording)
       throw Error('Stop playback before exporting audio.');
     signal.throwIfAborted();
-    const performancePlan = buildPlan(project,false,this.bundledDigest);
+    const performancePlan = buildPlan(project,false,this.bundledDigest,undefined,this.voiceContext.sampleRate);
     const plan = this.normalProbe ? normalSoundFont(performancePlan) : performancePlan;
     if(this.normalProbe)project=normalMix(project);
     const audio = audibleAudio(project);
@@ -1395,7 +1535,9 @@ export class AudioEngine {
     const stop = cancel.signal;
     try {
       this.stopPreview();
-      await abortable(context.audioWorklet.addModule(`${import.meta.env.BASE_URL}audio/spessasynth_processor.min.js`), stop);
+      renderer.guard=new AudioGuard(context,(_event,reason)=>cancel.abort(Error(reason)));
+      await audioDeadline(context.audioWorklet.addModule(audioAssetUrl(import.meta.env.BASE_URL,'audio/spessasynth_processor.min.js')),
+        'Offline processor load',30000,stop);
       renderer.effects = new MasterEffects(context, limiter, 'master');
       const banks = new Set(plan.lanes.map(lane => this.bankFor(lane.track.instrument)));
       // A reference trial only needs the main mix and one instrument return.
@@ -1440,7 +1582,10 @@ export class AudioEngine {
       for (const player of players) player.pump(0, start);
       let cursor = 0;
       let done: Promise<AudioBuffer> | undefined;
-      const batch = Math.ceil(rate / 256) * 128;
+      // Firefox can render offline without implementing scheduled suspensions.
+      // Queue the identical performance once on those hosts, with no DSP change.
+      const batch = typeof context.suspend==='function' && typeof context.resume==='function'
+        ? Math.ceil(rate / 256) * 128 : context.length;
       for (let frame = 0; frame < context.length; frame += batch) {
         stop.throwIfAborted();
         const until = frame + batch;
@@ -1461,7 +1606,7 @@ export class AudioEngine {
         ]), stop);
         const pause = until < context.length ? context.suspend((until + .5) / rate) : undefined;
         if (!done) done = context.startRendering();
-        else await context.resume();
+        else await audioDeadline(context.resume(),'Offline processor resume',30000,stop);
         if (pause) {
           await abortable(Promise.race([pause, done]), stop);
           progress(until / context.length);
@@ -1494,7 +1639,7 @@ export class AudioEngine {
       throw Error('Stop playback before exporting audio.');
 
     signal.throwIfAborted();
-    const plan = buildPlan(project,false,this.bundledDigest);
+    const plan = buildPlan(project,false,this.bundledDigest,undefined,this.voiceContext.sampleRate);
     const tailSeconds = Math.max(2,spaceTail(project.space)+expressionTail(plan));
     const duration = plan.end + tailSeconds;
 
@@ -1518,7 +1663,7 @@ export class AudioEngine {
     let rejectCapture: ((error: Error) => void) | undefined;
 
     try {
-      await abortable(this.context.resume(), signal);
+      await abortable(this.activate(), signal);
       signal.throwIfAborted();
 
       if (!this.recorderLoaded) {
@@ -1526,7 +1671,7 @@ export class AudioEngine {
 
         // A cancelled caller must not register the same worklet twice if
         // the first module load is still finishing in the audio context.
-        this.recorderLoading ??= this.context.audioWorklet.addModule(`${base}audio/pcm-recorder.js`)
+        this.recorderLoading ??= audioDeadline(this.context.audioWorklet.addModule(audioAssetUrl(base,'audio/pcm-recorder.js')), 'Recording processor load',30000,this.guard?.signal)
           .then(() => { this.recorderLoaded = true; })
           .finally(() => { this.recorderLoading = undefined; });
         await abortable(this.recorderLoading, signal);
@@ -1544,6 +1689,7 @@ export class AudioEngine {
 
       const chunks: ArrayBuffer[] = [];
       const sampleRate = this.context.sampleRate;
+      watchProcessor(recorder,'WAV recording processor');
       const activeRecorder = recorder;
       let startedAt = 0;
       let expectedFrames = 0;
@@ -1624,9 +1770,10 @@ export class AudioEngine {
       this.stop();
 
       if (recorder) {
+        retireProcessor(recorder);
         recorder.onprocessorerror = null;
         recorder.port.onmessage = null;
-        this.limiter.disconnect(recorder);
+        if(!this.closed)this.limiter.disconnect(recorder);
         recorder.disconnect();
         recorder.port.close();
       }
@@ -1638,6 +1785,7 @@ export class AudioEngine {
 
   stop(keepPerformance = false) {
     this.closeRoom();
+    this.effects?.stage.relaxReporting(false);
     this.effects?.stop();
     this.generation++;
     this.stopPreview(keepPerformance);
@@ -1693,19 +1841,26 @@ export class AudioEngine {
     if (this.closed)
       return;
 
-    this.recordingError?.(new DOMException('Audio engine closed.', 'AbortError'));
-    this.stop();
-
-    this.closed = true;
-    this.monitorTarget?.close();
-
-    for (const bank of this.banks.values()) {
-      bank.routes?.close();
-      bank.synth.destroy();
+    this.guard?.close();
+    try {
+      this.recordingError?.(new DOMException('Audio engine closed.', 'AbortError'));
+      this.stop();
+      this.monitorTarget?.close();
+      for (const bank of this.banks.values()) {
+        bank.routes?.close();
+        bank.synth.destroy();
+      }
+      this.effects?.close();
+    } catch(error) {
+      console.warn('Audio device cleanup',error);
+    } finally {
+      this.closed=true;
+      this.banks.clear();
+      if (!('startRendering' in this.context)) {
+        this.limiter.disconnect();
+        this.releaseDevice?.();
+        void this.context.close().catch(()=>{});
+      }
     }
-
-    this.banks.clear();
-    this.effects?.close();
-    if (!('startRendering' in this.context)) void this.context.close();
   }
 }

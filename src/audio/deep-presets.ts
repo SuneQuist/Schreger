@@ -3,7 +3,7 @@ import { matchReference, presetMeter as scorer, presetEntry as entry, applyMatch
 import { effectiveWeights } from './match-policy';
 import { defaultPriorities } from './match-objectives';
 import { strikeDecision } from './attack-fit';
-import { presetAllowed, withPreset } from './preset-selection';
+import { presetAllowed, withPreset, type PresetAdvice } from './preset-selection';
 import { balancePenalty } from './preset-attack';
 import { onRenderGrid } from './match-wave';
 import type { Clip } from './reference';
@@ -16,10 +16,17 @@ export type PresetSummary={
   waveformProtection:boolean;verificationRenders:number;
   firstPreviewTrial?:number;interim?:boolean;pendingChecks?:number;
   profiles?:{cached:number;rendered:number};
+  screening?:PresetAdvice;
 };
 const mean=(a:number[])=>a.reduce((x,y)=>x+y,0)/Math.max(1,a.length);
 type Evidence=Pick<ReturnType<typeof scorer>['baseline'],'scored'|'wave'|'motion'|'spectrum'|'target'>;
 const signed=(rows:Evidence[])=>mean(rows.filter(r=>r.scored).map(r=>r.wave!.correlation));
+
+export function transferRisk(after:number[],before:number[]) {
+  if(after.length<2||after.length!==before.length)return 0;
+  const losses=after.map((x,i)=>Math.max(0,x-before[i]-.002));
+  return .2*Math.max(...losses)+.3*mean(losses);
+}
 
 export function trainingExamples(o:MatchOptions):Example[]{
   const {session,before,reference,seconds}=o;
@@ -39,7 +46,7 @@ export function protectsWaveform(before:number[],after:number[]){
 }
 
 type ScanInfo={
-  screened:number;warnings:string[];verificationRenders:number;profiles?:PresetSummary['profiles'];references?:Clip[];
+  screened:number;warnings:string[];verificationRenders:number;advice?:PresetAdvice;profiles?:PresetSummary['profiles'];references?:Clip[];
 };
 export async function comparePresetBranches(o:MatchOptions,seeds:PresetSeed[],info:ScanInfo,
   deferred?:()=>Promise<{seeds:PresetSeed[];info:ScanInfo}>):Promise<MatchResult>{
@@ -55,7 +62,7 @@ export async function comparePresetBranches(o:MatchOptions,seeds:PresetSeed[],in
     throw Error('Choose a single strike in each training example.');
   const weights=effectiveWeights(o.priorities??defaultPriorities,false,1);
   const protect=weights.waveform>0;
-  const meters=train.map(e=>scorer(e,true,weights,false,false,o.eventAware));
+  const meters=train.map(e=>scorer(e,true,weights,false,false,o.eventAware,undefined,o.auditory));
   const bases=meters.map(m=>m.baseline);
   const anchors=train.map(t=>t.before);
   const budget=Number.isFinite(o.maxTrials)?Math.min(300,Math.max(1,Math.floor(o.maxTrials!))):120;
@@ -83,8 +90,19 @@ export async function comparePresetBranches(o:MatchOptions,seeds:PresetSeed[],in
   append(seeds);
   // Keep the incumbent, the best alternative on timbre and another on the
   // frozen Deep meter. Split a single trial budget, never one per library.
-  const ordered=all.slice(1).sort((a,b)=>a.run.raw-b.run.raw);
-  const choices=[all[0],all[1],ordered.find(s=>s!==all[1])].filter(s=>!!s).slice(0,budget);
+  // Reserve one slot for the best *different* verified waveform. The
+  // incumbent and a physical layer can mask duplicate sample addresses.
+  const rivals=()=>{
+    const [first,...rest]=all.slice(1);
+    if(!first)return [];
+    const same=(a:Clip[],b:Clip[])=>a.every((x,j)=>x===b[j]||(
+      x.rate===b[j].rate&&x.left.length===b[j].left.length&&
+      x.left.every((v,k)=>v===b[j].left[k]&&x.right[k]===b[j].right[k])));
+    const ordered=rest.sort((a,b)=>a.run.raw-b.run.raw);
+    const second=ordered.find(s=>!same(s.clips,first.clips)&&!same(s.clips,anchors))??ordered[0];
+    return second?[first,second]:[first];
+  };
+  const choices=[all[0],...rivals()].slice(0,budget);
   const lead=choices.slice().sort((a,b)=>a.run.raw-b.run.raw)[0];
   // Give short branches enough room to audition contact and sustain
   // together. At larger limits the best initial meter still gets more.
@@ -120,7 +138,7 @@ export async function comparePresetBranches(o:MatchOptions,seeds:PresetSeed[],in
       renders:renders+(interim?d.renders:0),
       examples:d.examples.map((e,i)=>({...e,before:base.diagnostics!.examples[i].before,phaseBefore:bases[i].phases})),
       presetSearch:{original,selected:run.patch,bank:run.bank,budget,screened:info.screened,warnings:[...warnings],
-        firstPreviewTrial,profiles:info.profiles,...(interim?{interim:true,pendingChecks:validation.length}:{}),
+        firstPreviewTrial,profiles:info.profiles,screening:info.advice,...(interim?{interim:true,pendingChecks:validation.length}:{}),
         runs:[...choices,...all.filter(s=>!choices.includes(s))].map(s=>({...s.run})),
         waveformProtection:protect,verificationRenders:info.verificationRenders}};
     return result;
@@ -149,7 +167,13 @@ export async function comparePresetBranches(o:MatchOptions,seeds:PresetSeed[],in
       // before combining them with signed alignment. At the default 50,
       // gaining 0.1 correlation can offset 2.5 cost points on a 100-point scale.
       const correlation=signed(scores);
-      const rank=candidate.error+(weights.waveform/100)*.5*(1-correlation)+penalty(scores);
+      // Penalise regressions on individual training takes even when a
+      // dominant example masks them in the mean. Marginal changes rarely
+      // justify switching a whole track to a different source.
+      const risk=o.auditory?transferRisk(scores.map(s=>s.error),bases.map(b=>b.error)):0;
+      const change=o.auditory&&!current&&o.strategy!=='closest'?.0015:0;
+      const rank=candidate.error+(weights.waveform/100)*.5*(1-correlation)+penalty(scores)+risk+change;
+      if((change||risk)&&rank>=base.initialError+(weights.waveform/100)*.5*(1-signed(bases))+penalty(bases))return;
       if(finalist&&rank>=finalist.rank)return;
       // Keep the selected preset's ungated finalist for immediate A/B
       // listening when the rise changes its attack. Validation is still
@@ -219,8 +243,7 @@ export async function comparePresetBranches(o:MatchOptions,seeds:PresetSeed[],in
       warnings.push(...info.warnings);
       renders+=info.verificationRenders;
       append(verified.seeds);
-      const pool=all.slice(1).sort((a,b)=>a.run.raw-b.run.raw);
-      const others=[all[1],pool.find(x=>x!==all[1])].filter(x=>!!x);
+      const others=rivals();
       run.limit=run.trials;
       const left=budget-trials;
       const best=others.slice().sort((a,b)=>a.run.raw-b.run.raw)[0];
@@ -264,7 +287,7 @@ export async function comparePresetBranches(o:MatchOptions,seeds:PresetSeed[],in
       x.left.every((v,j)=>v===y.left[j]&&x.right[j]===y.right[j]));
   });
   const distinct=winners.filter((x,i)=>!winners.slice(0,i).some(y=>sameAudio(x.candidate,y.candidate)));
-  const held=validation.map(e=>scorer(analysis(e),true,weights,false,false,o.eventAware));
+  const held=validation.map(e=>scorer(analysis(e),true,weights,false,false,o.eventAware,undefined,o.auditory));
   const completed:MatchResult[]=[];
   for(const {candidate,run} of distinct){
     const result=present(candidate,run,false);

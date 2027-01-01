@@ -1,6 +1,7 @@
+import { newInstrument } from '../core/intelligence';
 import { copyPatch,patchId,type Track,type Patch } from '../core/project';
 import { isFretted,suggestedFamily } from '../core/families';
-import { activeImpact,activeSustained,changeFamily,familyOf,modelTuning } from '../core/modelling';
+import { activeImpact,activeSustained,changeFamily,familyOf,isStruck,modelTuning } from '../core/modelling';
 import { matchBandwidth } from './match-wave';
 import { compareProfiles,profileSignal,type PresetProfile,type ProfileRow,type Signal } from './preset-profile';
 
@@ -51,7 +52,7 @@ export function withPreset(t:Track,p:Patch):Track{
     const old=modelTuning(t),fresh=modelTuning(next);
     if(old.length!==fresh.length||old.some((v,i)=>v!==fresh[i]))instrument.tuning=old.slice();
   }
-  return {...next,name:t.name===t.instrument.name?p.name:t.name};
+  return newInstrument({...next,name:t.name===t.instrument.name?p.name:t.name});
 }
 const mean=(x:number[])=>x.reduce((s,n)=>s+n,0)/x.length;
 export function scoreDry(row:ProfileRow,bank:string,targets:PresetProfile[],indices:number[]):RatedPatch|undefined{
@@ -67,7 +68,19 @@ export function scoreDry(row:ProfileRow,bank:string,targets:PresetProfile[],indi
 export function pickFinalists(rows:RatedPatch[],current:Patch,limit=4){
   const retained=rows.find(r=>patchId(r.patch)===patchId(current));
   const others=rows.filter(r=>r!==retained).sort((a,b)=>a.dry-b.dry||patchId(a.patch).localeCompare(patchId(b.patch)));
-  return [...(retained?[retained]:[]),...others.slice(0,limit)];
+  // Reserve the scarce verification slots for distinct acoustic profiles.
+  // Never eliminate a possible fallback when the library is very small.
+  const signature=(row:RatedPatch)=>JSON.stringify(row.profiles.map(p=>p&&[
+    p.attack,p.crest.toFixed(2),...p.frames.flatMap(f=>[f.level,f.width,...f.bands,...f.harmonics].map(v=>v.toFixed(4)))]));
+  const seen=new Set(retained?[signature(retained)]:[]);
+  const unique:RatedPatch[]=[],fallback:RatedPatch[]=[];
+  for(const row of others){
+    const value=signature(row);
+    if(seen.has(value))fallback.push(row);
+    else {seen.add(value);unique.push(row);}
+    if(unique.length>=limit)break;
+  }
+  return [...(retained?[retained]:[]),...[...unique,...fallback].slice(0,limit)];
 }
 export function orderFinalists(rows:VerifiedPatch[],current:Patch){
   const sorted=rows.slice().sort((a,b)=>a.score-b.score||a.dry-b.dry||patchId(a.patch).localeCompare(patchId(b.patch)));
@@ -103,4 +116,42 @@ export async function verifyFinalists(rows:RatedPatch[],t:Track,targets:PresetTa
   }
   if(!tested.length)throw Error('No verified presets. '+(errors[0]??'Choose a different family or note.'));
   return {choices:orderFinalists(tested,t.instrument),errors};
+}
+
+export type PresetAdvice={
+  confidence:'low'|'moderate'|'strong';
+  reason:string; next:string; support:number; total:number;
+};
+
+// Confidence here describes agreement among the rendered comparisons. It
+// cannot establish the identity of an instrument or separate a mixed source.
+export function presetAdvice(choices:VerifiedPatch[],targets:PresetProfile[],family:ReturnType<typeof familyOf>,
+  current:Patch,clean:boolean):PresetAdvice {
+  const [best,other]=choices;
+  const total=targets.length;
+  const weak=(reason:string):PresetAdvice=>({confidence:'low',reason,
+    next:'Keep the current sound and compare a second isolated note.',total,support:0});
+  if(!best||!other||!total)return weak('Only one preset could be verified.');
+  if(!clean)return weak('The source may contain other notes, room sound or a different pitch.');
+  if(!choices.some(r=>patchId(r.patch)===patchId(current)))return weak('The current sound could not be checked.');
+  const gap=other.score-best.score;
+  if(gap<Math.max(.5,best.score*.05))return weak('The closest sounds are nearly tied.');
+  if(best.score>30)return weak('Even the closest rendered sound differs substantially.');
+  const support=best.nativeScores.filter((v,i)=>v+.05<other.nativeScores[i]).length;
+  if(support*2<=total)return weak('The examples disagree about the closest sound.');
+  const a=compareProfiles(targets[0],best.first).parts,b=compareProfiles(targets[0],other.first).parts;
+  const names:Record<keyof typeof a,string>={spectrum:'frequency balance',harmonics:'overtone levels',
+    brightness:'brightness',texture:'texture',space:'stereo width',decay:'decay',envelope:'level changes',attack:'attack'};
+  const key=(Object.keys(a) as (keyof typeof a)[]).sort((x,y)=>(b[y]-a[y])-(b[x]-a[x]))[0];
+  const reason=b[key]-a[key]>.01?'Closer '+names[key]+' on the first note than '+other.patch.name+'.':
+    'The average difference across the training notes is smaller.';
+  const immediate=targets[0].attack+10<best.first.attack;
+  const slow=targets[0].attack>best.first.attack+10;
+  const next=immediate?(isFretted(family)?'Try a firmer pluck before brightening the whole instrument.':
+    isStruck(family)?'Try a firmer strike before changing the EQ.':'Compare a quicker attack in Enhance.'):
+    slow?(family==='bowed'?'Try a gentler bow entrance.':'Compare a softer entrance in Enhance.'):
+    a.harmonics>.2?'Compare the sustain in Deep before changing the attack.':
+    a.texture>.15?'Check contact noise on a second take before adjusting the tone.':
+    'Compare the current sound with this preset before refining the tone.';
+  return {confidence:total>=3&&support===total&&gap>=3&&best.score<15?'strong':'moderate',support,total,reason,next};
 }

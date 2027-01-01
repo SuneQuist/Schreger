@@ -48,8 +48,8 @@ async function inspect(p,width,theme,group,selector){
     assert.equal(footer.length,2);
     if(!before){
       for(const field of ['font','weight','height','width'])if(Math.abs(footer[0][field]-footer[1][field])>1)failures.push(width+' footer mismatched '+field);
-      const ref=found.find(e=>e.name==='Compare strings'||e.name==='Audition phrase');
-      assert(ref,'missing comparison button');
+      const ref=found.find(e=>['Compare strings','Recheck phrase','Audition phrase'].includes(e.name));
+      assert(ref,'missing comparison button in '+found.map(e=>e.name).join(', '));
       for(const field of ['font','weight'])if(ref[field]!==footer[0][field])failures.push(width+' footer differs from phrase '+field);
       if(footer[0].height<ref.height)failures.push(width+' footer smaller than phrase button');
     }

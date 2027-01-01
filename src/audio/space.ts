@@ -1,3 +1,4 @@
+import { watchProcessor, retireProcessor } from './audio-readiness';
 import type { Track } from '../core/project';
 import { acousticPaths, acoustics, directKit, placementFor, spaceTail, usesSpace,
   type AcousticPath, type Placement, type Receiver, type RecordingSpace } from '../core/space';
@@ -50,6 +51,7 @@ class LateField extends Graph {
     this.processor=this.keep(new AudioWorkletNode(this.ctx,'schreger-space',{
       outputChannelCount:[2],channelCount:2,channelCountMode:'explicit',processorOptions:settings
     }));
+    watchProcessor(this.processor,'Recording space');
     this.input.connect(this.processor).connect(destination);
   }
   update(s:RecordingSpace,now:number) {
@@ -62,6 +64,7 @@ class LateField extends Graph {
     }
   }
   close() {
+    retireProcessor(this.processor);
     this.processor.port.postMessage(null);
     super.close();
   }

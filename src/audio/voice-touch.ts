@@ -1,4 +1,4 @@
-import { activeStroke, presetFirst, presetModelGain, type Stroke } from './articulation';
+import { activeStroke, presetFirst, presetModelGain, supportedLink, type Stroke } from './articulation';
 import { courseOffset } from '../core/physical';
 import type { SamplePartner } from './companion';
 import type { Touch } from './feel';
@@ -72,7 +72,7 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 
       }
     }
     // Sample-domain edits are private to the struck key. The string model
-    // owns linked attacks and dead strikes, which never reach this hook.
+    // owns explicitly linked attacks and dead strikes.
     if (activeStroke(shape.stroke) && (shape.stroke.struck || shape.stroke.sustained)) {
       // Share a single strike between the model and the sample. Taper the
       // sample onset as its weight decreases. Leave a zero blend untouched.
@@ -82,6 +82,12 @@ export function shapeVoices(voices: SourceVoice[], shape: AttackShape, toneCC = 
       // beater completely. Ease only the added taper, never the bank attack.
       const taper=shape.stroke.struck?.family==='drums' ? (1-clarity)**2 : 1;
       if (g[34] !== -32768 && taper) g[34] = Math.max(g[34],Math.round(1200*Math.log2((.001 + .006*wet)*taper)));
+    } else if (activeStroke(shape.stroke) && supportedLink(shape.stroke)) {
+      // The physical voice already carries the previous string's motion.
+      // Keep the destination's sampled body and soften its second contact.
+      const wet=shape.stroke.settings.blend/100;
+      g[48]=Math.min(1440,g[48]+Math.round(-100*Math.log10(Math.max(.01,1-wet*wet))));
+      if(g[34]!==-32768)g[34]=Math.max(g[34],Math.round(1200*Math.log2(.003)));
     } else if (activeStroke(shape.stroke) && presetFirst(shape.stroke) && !shape.companion) {
       // Preserve the preset envelope and filter. Keep touch and any
       // independent crossfade attenuation on this private copy.

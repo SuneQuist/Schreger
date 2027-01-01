@@ -1,5 +1,10 @@
 import { validProfile, type PresetProfile } from '../audio/preset-profile';
 
+import type { InstrumentProfile } from '../core/instrument-profile';
+
+let epoch=0;
+export const profileEpoch=()=>epoch;
+
 const DB='schreger-preset-profiles';
 const STORE='profiles';
 const LIMIT=6000;
@@ -48,9 +53,20 @@ export async function readProfiles(keys:string[]){
   });
   return found;
 }
-export async function storeProfiles(rows:ProfileRecord[]){
+export async function readInstrumentCache(id:string):Promise<unknown>{
+  let value:unknown;
+  await request('readonly',store=>{
+    const row=store.get(id);
+    row.onsuccess=()=>{if(row.result?.id===id)value=row.result.value;};
+  });
+  return value;
+}
+
+type InstrumentRow={id:string;bank:string;created:number;value:InstrumentProfile};
+export async function storeProfiles(rows:(ProfileRecord|InstrumentRow)[],expectedEpoch=epoch){
   if(!rows.length)return;
   await request('readwrite',store=>{
+    if(epoch!==expectedEpoch)return;
     for(const row of rows)store.put(row);
     const count=store.count();
     count.onsuccess=()=>{
@@ -65,6 +81,7 @@ export async function storeProfiles(rows:ProfileRecord[]){
   });
 }
 export async function clearProfiles(bank?:string){
+  epoch++;
   await request('readwrite',store=>{
     if(!bank){store.clear();return;}
     const keys=store.index('bank').openKeyCursor(IDBKeyRange.only(bank));

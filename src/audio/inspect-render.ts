@@ -1,3 +1,4 @@
+import { watchProcessor } from './audio-readiness';
 import type { Project } from '../core/project';
 import { hasProcessing } from '../core/processing';
 import { hasStudioFX, type MixEffects } from '../core/mix';
@@ -104,6 +105,7 @@ export class RenderInspection {
       numberOfInputs:taps.length,numberOfOutputs:1,outputChannelCount:[2],
       channelCountMode:'explicit',channelCount:2,processorOptions:{end,count:taps.length}
     });
+    watchProcessor(observer,'Signal inspection');
     const monitored=this.read<Pair[]>(observer.port);
     taps.forEach((tap,i)=>tap.connect(observer,0,i));
     observer.connect(ctx.destination);

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { phraseAvailable } from '../core/phrase-performance';
+  import { applyGuidance, describeGuidance, learnGuidance, recordedExample, type Learned, type RecordingKind } from '../audio/reference-intelligence';
   import { onDestroy, tick, untrack } from 'svelte';
   import { clamp, patchId, type Patch, type Track, type Project } from '../core/project';
   import { directKit } from '../core/space';
@@ -86,6 +88,10 @@
   let reviewFinalists=$state(false);
   let refinement=$state<'original'|'diverse'|'reserved'|'joint'>('original');
   let pairedBudget=$state(false);
+  let auditory=$state(true);
+  let recordingKind=$state<RecordingKind>('unknown');
+  let learned=$state.raw<Learned>();
+  let learnedPreview=$state.raw<Reading>();
   let naturalness=$state(40), live=$state(false), guard=$state(false);
   // Auto Performance interprets the full track before a selection is sliced.
   // Keep the original variation seed too, unless the listener opts out.
@@ -159,6 +165,7 @@
     catch { message='Locks will last until this panel closes.'; }
   }
   function changeDepth(next:MatchDepth){
+    resetLearning();
     resetPresets();
     depth=next;
     if(depth==='quick'&&matchScope==='combined')requestedScope='notes';
@@ -299,7 +306,12 @@
     testing=false;
   }
   onDestroy(stop);
+  function resetLearning(){
+    learned=undefined;
+    learnedPreview=undefined;
+  }
   function invalidate(clearRef=false){
+    resetLearning();
     resetPresets();
     stop();
     clearSongChecks();
@@ -382,6 +394,7 @@
         } catch { /* A missing or silent selection never blocks import. */ }
       }
       // Only replace the previous recording after the new one is ready.
+      recordingKind='unknown';
       reference = {
         buffer,
         name: value.name, takes: reference?.takes,
@@ -393,6 +406,7 @@
     }catch(e){report(e,job);}
   }
   function setTakes(next:ReferenceTake[]){
+    resetLearning();
     resetPresets();
     if(!reference)return;
     stop();
@@ -511,6 +525,57 @@
     onPerformance({...score,tracks:score.tracks.map(t=>t.id===source.id?{...source,notes}:t)});
   }
 
+  const savedTouch=$derived(source.intelligence?.reference);
+  const supportsTouch=$derived(phraseAvailable(score,{...source,intelligence:{
+    ...(source.intelligence??{version:1,mode:'natural'}),enabled:true,performance:true}}));
+  const canLearn=$derived(supportsTouch&&!!file&&!!engine&&!blocked&&!proposed&&!live&&!master&&!room&&
+    route==='current'&&!source.autoPerformance?.enabled&&!source.stringTiming&&!source.instrument.isDrum&&
+    (recordingKind==='phrase'&&mode!=='pitch'||recordingKind==='takes'&&multi));
+  async function learnTouch(){
+    const audio=engine;
+    if(!canLearn||!audio)return;
+    const job=begin('Checking notes against the recording…');
+    resetLearning();
+    try{
+      const primary=readRef();
+      // Re-evaluate against a neutral reference setting on every pass.
+      // This prevents a second analysis from fitting a residual on top
+      // of the listener's previously accepted reference adjustment.
+      const neutral=applyGuidance(score,source.id);
+      const track=neutral.tracks.find(t=>t.id===source.id)!;
+      const examples=[{q:excerpt(),clip:primary.clip}];
+      if(recordingKind==='takes'){
+        for(const take of takes.filter(t=>!t.validation)){
+          examples.push({q:{...excerpt(),mode:'notes',selection:[take.noteId],seconds:take.seconds},
+            clip:analysisClip(take.buffer,take.from,take.seconds)});
+        }
+      }
+      const recorded=[];
+      for(const {q,clip} of examples){
+        const part=auditionProject(neutral,track,q);
+        const initial=await renderClip(audio,part,job,()=>{},undefined,true,q.seconds);
+        job.signal.throwIfAborted();
+        recorded.push(recordedExample(part,clip,initial));
+      }
+      const result=learnGuidance(recordingKind,family,recorded);
+      if(result.guidance){
+        const next=applyGuidance(score,source.id,result.guidance);
+        const session=auditionProject(next,next.tracks.find(t=>t.id===source.id)!,excerpt());
+        const heard=await renderClip(audio,session,job,()=>{},undefined,true);
+        job.signal.throwIfAborted();
+        learnedPreview=analyse(heard);
+      }
+      learned=result;
+      stop();
+    }catch(error){report(error,job);}
+  }
+  function keepTouch(remove=false){
+    if(blocked||proposed||(!remove&&(!canLearn||!learned?.guidance)))return;
+    const next=applyGuidance(score,source.id,remove?undefined:learned?.guidance);
+    invalidate();
+    onPerformance(next);
+  }
+
   async function findMatch(){
     const audio=engine;
     if(!audio||!file||blocked||listenOnly||!available||noPriorities||proposed)return;
@@ -544,7 +609,7 @@
         examples.push({label,session:part,seconds:take.seconds,validation:take.validation,reference:clip,before:previous});
       }
       const options:MatchOptions={
-        examples,strategy,naturalness,live,guard,eventAware,refinement,reviewFinalists,
+        examples,strategy,naturalness,live,guard,eventAware,refinement,reviewFinalists,auditory,
         maxTrials:jointSearch?presetBudget:depth==='deep'&&eventAware&&!live&&pairedBudget&&session.tracks[0].notes.length===1?300:undefined,
         session,seconds:length,scope,depth,original,modelOnly:route==='model',
         locked:matchScope==='gesture'?[...locked,...controls.filter(f=>!fields.includes(f)).map(f=>f.id)]:locked,
@@ -720,6 +785,8 @@
     if(!audio||!choice||blocked||!reviewRequired)return;
     const job=begin('Rendering the original phrase…');
     try{
+      await audio.activate();
+      job.signal.throwIfAborted();
       const updated=gesture?gestureTrack:applyMatch(source,choice.patch);
       if(!updated)throw Error('Choose an available correction first.');
       const plan=matchPhrase(song,source,updated,excerpt());
@@ -728,7 +795,7 @@
         return renderClip(audio,part,job,()=>{},undefined,true,seconds);
       });
       const ctx=audio.voiceContext;
-      await ctx.resume();
+      await audio.activate();
       job.signal.throwIfAborted();
       const current=()=>audio===engine && song===score && choice===matched && gesture===gestureOnly;
       if(!current()){stop();return;}
@@ -810,7 +877,7 @@
     const job=begin('Preparing stage…');
     try{
       const ctx=engine.voiceContext;
-      await ctx.resume();
+      await engine.activate();
       if(job.signal.aborted)return;
       const node=ctx.createBufferSource();
       node.buffer=buffer;
@@ -853,7 +920,7 @@
     earlyError='';
     try{
       const ctx=engine.voiceContext;
-      await ctx.resume();
+      await engine.activate();
       if(job.signal.aborted)return;
       const row=analyse(result.clip);
       stopEarly();
@@ -890,7 +957,7 @@
           row={...row,clip:cut(buffer,take?.from??from,take?.seconds??length)};
       }
       const ctx=engine.voiceContext;
-      await ctx.resume();
+      await engine.activate();
       if(job.signal.aborted)return;
       const node=makePlayer(ctx,row,preview?[...rows,preview]:list,cycle);
       node.onended=()=>{if(play===node)stop();};
@@ -1093,6 +1160,49 @@
       </div>
     </details>
   {/if}
+  {#if file||savedTouch}
+    <details class="finder" data-reference-style>
+      <summary>Learn touch from a recording{savedTouch?' · saved':''}</summary>
+      <div class="matching">
+        {#if savedTouch}
+          <small>Saved for this part · {describeGuidance(savedTouch)}</small>
+          <button disabled={blocked||proposed} onclick={()=>keepTouch(true)}>Remove saved touch</button>
+        {/if}
+        {#if file}
+          <label>What’s in the recording?
+            <select disabled={blocked||proposed} bind:value={recordingKind} onchange={resetLearning}>
+              <option value="unknown">Unsure</option>
+              <option value="phrase">One instrument · solo phrase</option>
+              <option value="takes">One instrument · separate notes</option>
+              <option value="mixed">Mixed recording</option>
+            </select>
+          </label>
+          {#if recordingKind==='unknown'||recordingKind==='mixed'}
+            <small>Use a solo recording to learn touch. Schreger cannot separate players from a mix.</small>
+          {:else if !supportsTouch}
+            <small>Existing performance, layering or tone settings take priority. Try a separate plain part to hear an interpretation.</small>
+          {:else if live||master||room||route!=='current'||source.autoPerformance?.enabled||source.stringTiming||source.instrument.isDrum}
+            <small>Needs a pitched solo instrument on Current blend. Use direct audio without room or master processing, saved string timing or legacy Auto Performance.</small>
+          {:else}
+            {#if recordingKind==='phrase'}
+              <small>Choose Selected notes or Source passage. Match a solo line with at least three non-overlapping notes of 200 ms or longer. Trim to the first attack. The notes must follow the written timing.</small>
+            {:else}
+              <small>Choose Deep and Whole instrument. Add at least two training takes to one primary strike. Separate files teach attack only. Check-only takes stay independent.</small>
+            {/if}
+            <div class="row">
+              <button disabled={!canLearn} onclick={learnTouch}>Analyse touch</button>
+              {#if learnedPreview&&learned?.guidance}
+                <button disabled={!canLearn} onclick={()=>listen(2,learnedPreview)}>Hear interpretation</button>
+                <button disabled={!canLearn} onclick={()=>keepTouch()}>Use touch on this part</button>
+              {/if}
+            </div>
+            {#if learned}<small role="status">{learned.message}</small>{/if}
+            <small>Saving enables automatic performance on this part. Only relative settings transfer. Recording effects can also change these measurements. The written notes and recording stay intact.</small>
+          {/if}
+        {/if}
+      </div>
+    </details>
+  {/if}
   <FingerprintPanel track={source} reference={ref?.clip} before={before?.clip} pitch={info?.key??key}
     disabled={blocked||proposed} getBaseline={()=>renderFingerprint()} onPreview={previewFingerprint}
     selected={selectedProfiles[0]?.fingerprint} removable={selectedProfiles.some(n=>!n.protected)}
@@ -1175,6 +1285,8 @@
            'Fits the instrument before corrective effects and checks their interaction.'}
           Set Naturalness to zero to disable penalties for movement, extremes and sharp resonance changes.
         </small>
+        <label class="inline"><input type="checkbox" bind:checked={auditory} disabled={blocked||proposed||live} onchange={()=>winner=undefined}/>Compare auditory bands on isolated notes</label>
+        <small>Listen for changes from first contact through sustain. This adds a short-window comparison when Spectral balance and Band evolution are active. Direct recordings only.</small>
         <label class="inline"><input type="checkbox" bind:checked={eventAware} disabled={blocked||proposed} onchange={()=>winner=undefined}/>Separate the quiet lead-in from the strike · experimental</label>
         {#if eventAware}
           <p>For isolated notes, check the attack across several thresholds and compare individual harmonics and the gap between ringing peaks. With enough unlocked controls, Deep also refines several candidates.</p>
@@ -1397,6 +1509,9 @@
                   <small>Estimate only. A close attack match can still miss the key lift.</small>
                 {/if}
                 {#if measuredLift.db!==undefined}
+                  {#if measuredLift.sensitive}
+                    <small class="farther">Timing sensitive. Moving the lift by 5 ms changes this reading by more than 3 dB.</small>
+                  {/if}
                   <small>5 ms earlier · {measuredLift.earlierDb===undefined?'unavailable':fmt(measuredLift.earlierDb)+' dB'}
                     · 5 ms later · {measuredLift.laterDb===undefined?'unavailable':fmt(measuredLift.laterDb)+' dB'}</small>
                 {/if}

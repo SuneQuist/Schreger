@@ -45,7 +45,7 @@ async function fixture(callback) {
 }
 
 // Simulate the CacheStorage and worker lifecycle, with no network access.
-function workerHarness(source, failInstall = false) {
+function workerHarness(source, failInstall = false, jsMime = 'text/javascript') {
   const scope = 'https://studio.example/music/';
   const storage = new Map();
   const listeners = new Map();
@@ -68,7 +68,9 @@ function workerHarness(source, failInstall = false) {
 
         for (const request of requests) {
           integrityRequests.push({ url: request.url, integrity: request.integrity });
-          cache.set(request.url, `Cached ${request.url}`);
+          const mime = request.url.endsWith('.js') ? jsMime :
+            request.url.endsWith('.html') ? 'text/html' : 'application/octet-stream';
+          cache.set(request.url, new Response(`Cached ${request.url}`, {headers: {'content-type': mime}}));
         }
       },
       async put(request, response) { cache.set(typeof request === 'string' ? request : request.url, response); },
@@ -103,9 +105,8 @@ function workerHarness(source, failInstall = false) {
       addEventListener(name, callback) { listeners.set(name, callback); }
     },
     async fetch(request) {
-      network.push(request.url);
-
-      return `Network ${request.url}`;
+      network.push(request);
+      return new Response(`Network ${request.url}`, { headers: { 'content-type': 'text/javascript' } });
     }
   });
 
@@ -190,8 +191,8 @@ test('worker installation caches the complete scoped release, serves it without 
       request: new Request(`${worker.scope}soundfonts/generaluser.sf2`)
     });
 
-    assert.equal(navigation, `Cached ${worker.scope}index.html`);
-    assert.equal(audio, `Cached ${worker.scope}soundfonts/generaluser.sf2`);
+    assert.equal(await navigation.text(), `Cached ${worker.scope}index.html`);
+    assert.equal(await audio.text(), `Cached ${worker.scope}soundfonts/generaluser.sf2`);
     assert.deepEqual(worker.network, []);
     assert.equal(worker.dispatch('fetch', { request: new Request('https://elsewhere.example/data') }), undefined);
 
@@ -657,4 +658,73 @@ test('a controlling worker from a different build prompts reload, not a success 
   assert.equal(reports.at(-1).updated, false);
   assert.equal(client.saved.get('music-studio:last-opened-build:/music/'), 'old');
   stop();
+});
+
+test('worklet URLs, bank integrity and both entry modules are pinned to this build', async () => {
+  await fixture(async directory => {
+    await writeFile(join(directory, 'index.html'), '<head><script type="module" src="/sub/assets/app-A123.js"></script></head>');
+    await writeFile(join(directory, 'apple-audio-check.html'), '<head><script type="module" src="./apple-audio-check.js"></script></head>');
+    await assert.rejects(buildOffline(directory), /Missing audio diagnostics/);
+    await writeFile(join(directory, 'apple-audio-check.js'), 'test');
+    await writeFile(join(directory, 'apple-probe-processor.js'), 'probe');
+    const first = await buildOffline(directory);
+    const html = await readFile(join(directory, 'index.html'), 'utf8');
+    const diagnostic = await readFile(join(directory, 'apple-audio-check.html'), 'utf8');
+    const manifest = text => JSON.parse(text.match(/name="schreger-audio" content='([^']+)'/)[1]);
+    const audio = manifest(html);
+    assert.deepEqual(manifest(diagnostic), audio);
+    assert.match(html, /integrity="sha256-/);
+    assert.match(diagnostic, /integrity="sha256-/);
+    assert.equal(audio.bank, 'sha256-' + createHash('sha256').update('Fixture soundfonts/generaluser.sf2').digest('base64'));
+    assert.equal(Object.keys(audio.modules).length, 3);
+    for (const [original, pinned] of Object.entries(audio.modules)) {
+      const expected = await readFile(join(directory, original));
+      assert.ok(pinned.includes(createHash('sha256').update(expected).digest('hex')));
+      assert.deepEqual(await readFile(join(directory, pinned)), expected);
+      assert.ok(!first.files.includes('./' + pinned), 'only one offline copy');
+    }
+    assert.deepEqual(await buildOffline(directory), first);
+    await writeFile(join(directory, 'audio/pcm-recorder.js'), 'new recorder');
+    await buildOffline(directory);
+    const changed = manifest(await readFile(join(directory, 'index.html'), 'utf8'));
+    assert.notEqual(changed.modules['audio/pcm-recorder.js'], audio.modules['audio/pcm-recorder.js']);
+  });
+});
+
+test('scoped, pinned worklet and query navigation stay offline. Cache repairs demand the original digest', async () => {
+  await fixture(async directory => {
+    const build = await buildOffline(directory);
+    const worker = workerHarness(await readFile(join(directory, 'sw.js'), 'utf8'));
+    await worker.dispatch('install');
+    const html = await readFile(join(directory, 'index.html'), 'utf8');
+    const { modules } = JSON.parse(html.match(/name="schreger-audio" content='([^']+)'/)[1]);
+    const path = 'audio/spessasynth_processor.min.js';
+    const request = new Request(worker.scope + modules[path]);
+    const result = await worker.dispatch('fetch', { request });
+    assert.equal(await result.text(), 'Cached ' + worker.scope + path);
+    const launch = await worker.dispatch('fetch', { request: { url: worker.scope + '?launch=1', mode: 'navigate', method: 'GET' } });
+    assert.equal(await launch.text(), 'Cached ' + worker.scope + 'index.html');
+    assert.equal(worker.network.length, 0);
+    const cache = worker.storage.get(`music-studio:${worker.scope}:${build.version}`);
+    cache.delete(worker.scope + path);
+    const repaired = await worker.dispatch('fetch', {request});
+    assert.equal(await repaired.text(), 'Network ' + worker.scope + path);
+    const [download] = worker.network;
+    assert.equal(download.integrity, worker.integrityRequests.find(r => r.url === download.url).integrity);
+    assert.equal(download.redirect, 'error');
+    assert.equal(download.cache, 'reload');
+    assert.ok(cache.has(worker.scope + path));
+  });
+});
+
+test('worker discards a byte-correct module with an invalid JavaScript MIME type', async () => {
+  await fixture(async directory => {
+    const build = await buildOffline(directory);
+    const worker = workerHarness(await readFile(join(directory, 'sw.js'), 'utf8'), false, 'application/octet-stream');
+    const old = `music-studio:${worker.scope}:before`;
+    worker.storage.set(old, new Map());
+    await assert.rejects(worker.dispatch('install'), /Wrong content type/);
+    assert.ok(worker.storage.has(old));
+    assert.ok(!worker.storage.has(`music-studio:${worker.scope}:${build.version}`));
+  });
 });

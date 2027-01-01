@@ -1,11 +1,12 @@
 import { onRenderGrid } from './match-wave';
 import { comparePresetBranches,presetSession,trainingExamples } from './deep-presets';
-import { auditionInfo } from './reference';
+import { familyOf } from '../core/modelling';
+import { auditionInfo, analyse } from './reference';
 import type { MatchOptions } from './match-reference';
 
 import { patchId,type Track } from '../core/project';
 import { calibration,profileSignal,probeKey,type BankJob,type BankReply,type Probe,type BankSource } from './preset-profile';
-import { pickFinalists,presetAllowed,scoreDry,verifyFinalists,type PresetScope,type PresetTarget,type RatedPatch } from './preset-selection';
+import { presetAdvice,pickFinalists,presetAllowed,scoreDry,verifyFinalists,type PresetScope,type PresetTarget,type RatedPatch } from './preset-selection';
 import type { Signal } from './preset-profile';
 
 type Complete=Extract<BankReply,{kind:'complete'}>;
@@ -87,7 +88,13 @@ export async function findPreset({banks,track,scope,targets,signal,render,progre
   const verified=await verifyFinalists(finalists,track,targets,measured,signal,render,progress);
   if(!verified.choices.some(r=>patchId(r.patch)===patchId(track.instrument)))
     warnings.push('The current preset could not be verified. Compare the alternatives by ear.');
-  return {choices:verified.choices,warnings:[...warnings,...verified.errors],summaries,probes,measured,
+  const clean=!track.instrument.isDrum&&targets.every(({reference,key})=>{
+    const row=analyse(reference);
+    return row.confidence>.55&&row.frames[0].offGrid<.25&&row.width<55&&
+      Math.abs(1200*Math.log2(row.hz/(440*2**((key-69)/12))))<55;
+  });
+  const advice=presetAdvice(verified.choices,measured,familyOf(track),track.instrument,clean);
+  return {advice,choices:verified.choices,warnings:[...warnings,...verified.errors],summaries,probes,measured,
     screened:all.map(({bank,patch,dry,scores})=>({bank,patch,dry,scores})).sort((a,b)=>a.dry-b.dry)};
 }
 export type SearchResult=Awaited<ReturnType<typeof findPreset>>;
@@ -122,7 +129,7 @@ export async function matchWithPresets(options:MatchOptions,banks:BankSource[],s
     const profiles=result.summaries.reduce((totals,b)=>({
       cached:totals.cached+b.cached,rendered:totals.rendered+b.rendered
     }),{cached:0,rendered:0});
-    return {seeds,info:{screened:result.screened.length,warnings:result.warnings,verificationRenders,profiles,references}};
+    return {seeds,info:{screened:result.screened.length,warnings:result.warnings,verificationRenders,profiles,references,advice:result.advice}};
   };
   const activeFirst=(options.maxTrials??120)>=24&&Number.isFinite(options.maxTrials??120)&&
     banks.reduce((n,b)=>n+bankSubset(b,track,scope).presets.length,0)>=3;

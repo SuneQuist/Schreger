@@ -1,3 +1,5 @@
+import { auditoryMeter } from './auditory-match';
+import { familyOf } from '../core/modelling';
 import { stringTimes, stringReadout, referenceLift } from './string-readout';
 import { chooseStrings, matchableStrings, stringChoice, stringNames, stringWindows, type StringChoice } from './string-choice';
 import { upperBalance, improvesUpper } from './upper-balance';
@@ -272,6 +274,7 @@ export interface MatchOptions {
   before: Clip;
   signal: AbortSignal;
   eventAware?:boolean;
+  auditory?:boolean;
   // Opt in independently of the event meter. No mode opens a field.
   reviewFinalists?:boolean;
   refinement?:'original'|'diverse'|'reserved'|'joint';
@@ -293,7 +296,7 @@ function portion(clip:Clip,{start,end}:MatchWindow):Clip {
 
 // Each recording has its own pitch reliability, alignment and spectral
 // windows. Validation recordings never enter the search or residual fitting.
-function scorer(example:Example,deep:boolean,priorities:Priorities,live:boolean,independent=false,eventAware=false,anchor=example.before) {
+function scorer(example:Example,deep:boolean,priorities:Priorities,live:boolean,independent=false,eventAware=false,anchor=example.before,auditory=false) {
   const {reference:originalReference,before,seconds,session}=example;
   // Establish one grid *before* extracting events and freezing the active
   // objectives. This also covers direct callers and each extra/held take.
@@ -307,6 +310,12 @@ function scorer(example:Example,deep:boolean,priorities:Priorities,live:boolean,
   const ref=deep?describeObjectives(reference,segments,eventAware):undefined;
   const confidence=ref ? analyse(reference).confidence : 0;
   const weights=effectiveWeights(priorities,live,confidence);
+  // A fixed bank of short windows complements the long spectral meter.
+  // Never bring a disabled priority back via the supplementary measurement.
+  const part=segments[0];
+  const auditoryWeight=Math.min(weights.balance,weights.temporal)*.0024;
+  const early=deep&&auditory&&!live&&auditoryWeight>0&&segments.length===1&&part.notes.length===1
+    ?auditoryMeter(reference,familyOf(session.tracks[0]),part.start,part.release??part.end):undefined;
   // Freeze evidence and processing latency at the baseline. Validation
   // takes have independent masks and never contribute to the proposals.
   let required:MotionReport['errors']|undefined;
@@ -334,7 +343,11 @@ function scorer(example:Example,deep:boolean,priorities:Priorities,live:boolean,
     }
     if(input===anchor&&measured?.motion)fixedWindow=measured.motion.windows.audible;
     const scored=!deep || objectiveKeys.some(k=>weights[k]>0);
-    return {scored,error:measured?.error??tone.error, perWindow:measured?.perWindow??tone.perWindow,
+    const classic=measured?.error??tone.error;
+    const auditoryError=early?.(clip);
+    const error=auditoryError===undefined?classic:(1-auditoryWeight)*classic+auditoryWeight*auditoryError;
+    return {scored,error,classic,auditoryError,auditoryWeight:early?auditoryWeight:0,
+      perWindow:early?[error]:measured?.perWindow??tone.perWindow,
       motion:measured?.motion,latencyMs:measured?.latencyMs,correctedMs:measured?.correctedMs,
       components:measured?.components,phases:measured?.phases, wave,tone:tone.error, confidence,weights,
       silent:features.loudest<=1e-6, spectrum:description?.spectrum.features, target:ref?.spectrum.features,
@@ -394,9 +407,9 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
   if (!fields.length) throw Error('Unlock a knob or panel before matching.');
   const priorities=effectiveWeights(options.priorities??defaultPriorities,false,1);
   if(deep && !objectiveKeys.some(k=>priorities[k]>0)) throw Error('Raise at least one matching priority.');
-  const main=scorer({label:'Main reference',reference,before,session,seconds},deep,priorities,live,scope!=='instrument'&&track.notes.length>1,eventAware,options.presetPass?.anchors[0]);
+  const main=scorer({label:'Main reference',reference,before,session,seconds},deep,priorities,live,scope!=='instrument'&&track.notes.length>1,eventAware,options.presetPass?.anchors[0],options.auditory);
   const {segments,audible}=main;
-  const training=[main,...examples.filter(e=>!e.validation).map((e,i)=>scorer(e,true,priorities,live,false,eventAware,options.presetPass?.anchors[i+1]))];
+  const training=[main,...examples.filter(e=>!e.validation).map((e,i)=>scorer(e,true,priorities,live,false,eventAware,options.presetPass?.anchors[i+1],options.auditory))];
   const detailOnly=deep&&objectiveKeys.every(k=>!priorities[k]||k==='contact'||k==='body'||k==='peaks'||motionKeys.some(m=>m===k));
   if(detailOnly&&!training.some(t=>t.baseline.phases?.perWindow.some((w,i)=>
     t.audible[i]&&(hasDetailEvidence(w,t.baseline.weights)||motionKeys.some(k=>t.baseline.weights[k]>0))))) {
@@ -408,12 +421,15 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
       throw Error('Upper peaks requires a complete 40–80 or 80–180 ms interval with energy in the 2–5 kHz band. Choose a longer note or another priority.');
     throw Error('The selected priorities have no measurable intervals in the training takes. Try a longer isolated note or add another priority.');
   }
-  const validation=examples.filter(t=>t.validation).map(t=>scorer(t,true,priorities,live,false,eventAware));
+  const validation=examples.filter(t=>t.validation).map(t=>scorer(t,true,priorities,live,false,eventAware,undefined,options.auditory));
 
   const items=targets(session,fields,scope,segments,audible);
   const independent=scope!=='instrument' && segments.length>1;
   const improves=(a:number,b:number)=>a < b - (depth==='quick'? Math.max(.0005,b*.005) : Math.max(.00008,b*.0008));
   const attempts:Record<string,number>={};
+  // A no-op on one rendered voice says little about a different voice.
+  // Reuse only the *same* starting point with the *same* one-axis proposal.
+  const probed=new WeakMap<object,Map<string,Set<number>>>();
   function aggregate(values:Colour[],trial:Track,clips:Clip[],scores:ReadingScore[]) {
     // Keep unavailable takes in the audition and report at their original
     // indices. They cannot dilute a measured training error or penalty.
@@ -513,7 +529,7 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
     initialError:baseline.error, error:choice.error, trials, groups:segments.length,
     initialTone:baseline.tone,tone:choice.tone,waveBefore,waveAfter:choice.wave??(choice.clip===before?waveBefore:compareWave(reference,choice.clip)),
     auditions:deep?training.map((t,i)=>({reference:i?t.originalReference:sourceReference,before:t.example.before,after:choice.clips[i]})):undefined,
-    diagnostics:deep?{onsetRejected,onsetTrades,onsetFrontier:0,onsetReasons:{...onsetReasons},tradeOff:false,coordinated,renders,algorithm:eventAware?'Schreger 1.0.0-rc.58 Deep · sustained strike · '+refinement:'Schreger 1.0.0-rc.58 Deep · classic',strategy,live,scope,naturalness,guard,priorities,
+    diagnostics:deep?{onsetRejected,onsetTrades,onsetFrontier:0,onsetReasons:{...onsetReasons},tradeOff:false,coordinated,renders,algorithm:'Schreger Deep · '+(eventAware?'sustained strike · '+refinement:'classic')+(training.some(t=>t.baseline.auditoryWeight)?' · auditory bands':''),strategy,live,scope,naturalness,guard,priorities,
       before:baseline.raw,after:choice.raw,initialCost:baseline.cost,cost:choice.cost,profile:profile.id,
       edges:spectrumEdges,seed:session.seed,locked:[...locked],attemptedLimits:{...attempts},
       settings:items.map((item,i)=>({start:item.start,id:item.note?.id,from:{...item.initial},to:{...choice.values[i]}})),
@@ -1150,6 +1166,14 @@ export async function matchReference(options: MatchOptions): Promise<MatchResult
     const candidates=[current];
     const evaluate=async(values:Colour[])=>{
       if (candidates.some(c=>equal(c.values,values))) return;
+      if(options.auditory&&deep&&!live&&!pair&&!activateBand&&scope==='instrument'&&values.length===1){
+        const tested=probed.get(current)??new Map<string,Set<number>>();
+        const tried=tested.get(id)??new Set<number>();
+        if(tried.has(values[0][id]))return;
+        tried.add(values[0][id]);
+        tested.set(id,tried);
+        probed.set(current,tested);
+      }
       const trial=await evaluateTrial(values,field.label,current,pair?[field,pair.field]:[field]);
       if(trial && (independent || trial.raw<current.raw))candidates.push(trial);
     };

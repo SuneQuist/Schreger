@@ -14,15 +14,17 @@
   const cached=$derived(report.summaries.reduce((sum,b)=>sum+b.cached,0));
   const rendered=$derived(report.summaries.reduce((sum,b)=>sum+b.rendered,0));
   const first=$derived(report.probes[0]);
-  const close=$derived(report.choices.length>1&&Math.abs(report.choices[1].score-report.choices[0].score)<.5);
+  const advice=$derived(report.advice);
   const number=(x:number)=>x.toFixed(2);
 </script>
 <div class="found" aria-label="Preset matches">
   <small>{noteName(first.key)} · velocity {first.velocity} · {report.screened.length} playable of {total} presets · {cached} cached probes · {rendered} new</small>
   <div class="summary">
-    {#if initial===report.choices[0]}Keep the current sound
+    {#if advice.confidence==='low'}No clear recommendation
+    {:else if initial===report.choices[0]}Keep the current sound
     {:else}Best verified fit · {report.choices[0].patch.name}{/if}
-    {#if close}<small>Close result. Compare by ear. A strong physical layer can mask the sample.</small>{/if}
+    <small>Preset confidence · {advice.confidence}. {advice.reason} {advice.next}</small>
+    {#if advice.support}<small>The first choice beats the runner-up on {advice.support} of {advice.total} training notes.</small>{/if}
   </div>
   <div class="choices">
     {#each report.choices as c,i}
@@ -57,7 +59,7 @@
 </div>
 <style>
   .found,.choices,.summary,.choices span{display:grid;min-width:0;gap:8px;grid-template-columns:minmax(0,1fr)}
-  .summary{color:#92e0c8;font-size:15px;gap:3px}
+  .summary{color:inherit;font-size:15px;gap:3px}
   .choices{gap:4px}
   .choices button{display:flex;align-items:center;text-align:left;white-space:normal;gap:10px;justify-content:space-between;padding:8px 11px;height:auto}
   .choices span{gap:2px;overflow-wrap:anywhere}

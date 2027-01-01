@@ -1,7 +1,7 @@
 <script lang="ts">
   import ActionIcon from '../components/ActionIcon.svelte';
   import { formatNumber, readInteger } from '../ui/numbers';
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { onMount, onDestroy, tick, untrack } from 'svelte';
   import { limitValue, type AutomationParameter } from '../core/automation';
   import type { AudioEngine } from '../audio/engine';
   import type { PerformanceVoice } from '../audio/performance';
@@ -151,7 +151,7 @@
       if (!engine || disposed || request !== operation)
         return;
 
-      const next = await engine.openPerformance(track);
+      const next = await engine.openPerformance(track,project);
 
       if (disposed || request !== operation)
         next.close();
@@ -365,6 +365,21 @@
 
     window.addEventListener('beforeunload', protect);
     return () => window.removeEventListener('beforeunload', protect);
+  });
+
+  // The host can retire a failed audio graph while this dialog remains
+  // open. Retain the take and its overdubs, discard the closed voice.
+  $effect(()=>{
+    if(engine)return;
+    untrack(()=>{
+      if(!voice && !reviewing && !recordBusy)return;
+      stopRecording();
+      releaseAll();
+      operation++;
+      voice?.close();
+      voice=undefined;
+      reviewing=reviewStarting=opening=recordPending=false;
+    });
   });
 
   function visibilityChanged() {

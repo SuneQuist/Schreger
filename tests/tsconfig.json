@@ -15,6 +15,11 @@
     "noEmitOnError": true
   },
   "files": [
+    "../src/audio/audio-readiness.ts",
+    "../src/storage/audio-assets.ts",
+    "../src/core/live-phrase.ts",
+    "../src/audio/instrument-analysis.ts",
+    "../src/audio/instrument-probes.ts",
     "../src/audio/check-string-timing.ts",
     "../src/audio/phrase-reuse.ts", "../src/audio/soundfont-comparison.ts",
     "../src/core/ring-preview.ts",
@@ -32,7 +37,7 @@
     "../src/audio/sample-contour.ts",
     "../src/audio/bass-model.ts",
     "../src/audio/struck-model.ts",
-    "../src/audio/reference.ts",
+    "../src/audio/reference.ts", "../src/audio/reference-intelligence.ts",
     "../src/audio/preset-selection.ts",
     "../src/storage/preset-cache.ts",
     "../src/audio/match-reference.ts",

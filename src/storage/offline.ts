@@ -59,6 +59,17 @@ export function checkOffline(worker: ServiceWorker): Promise<OfflineStatus> {
 
 interface BuildInfo { version: string; updated: boolean }
 
+// Report the controller of this document. A newly installed waiting worker
+// may have a different version and is not serving this page yet.
+export async function activeWorkerVersion(): Promise<string | undefined> {
+  const worker = navigator.serviceWorker?.controller;
+  if (!worker) return;
+  try {
+    const info = await workerRequest<BuildInfo>(worker, 'build-info');
+    if (worker === navigator.serviceWorker.controller) return info.version;
+  } catch { /* Older workers may not implement the version message. */ }
+}
+
 // A build notice is distinct from a waiting-worker notice. Store only this
 // identifier, under its own key; never modify project or SoundFont storage.
 export function rememberBuild(storage: Pick<Storage, 'getItem' | 'setItem'>, key: string, version: string, previousCache = false): boolean {

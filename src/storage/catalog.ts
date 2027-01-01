@@ -1,3 +1,4 @@
+import { fetchAudioAsset } from './audio-assets';
 import { BasicSoundBank, SoundBankLoader } from 'spessasynth_core';
 import { MAX_BANK_BYTES, validateSoundFont, soundFontVersion, soundFontId, type SoundFontFile } from '../core/soundfont';
 import { readCatalogBank, type CatalogBank } from '../core/catalog';
@@ -25,11 +26,14 @@ export async function inspectImportedBank(file: SoundFontFile): Promise<CatalogB
   return inspectSoundFont(file.id, file.name, buffer);
 }
 
-export async function loadDefaultCatalog(base: string): Promise<CatalogBank> {
-  const response = await fetch(`${base}soundfonts/generaluser.sf2`);
+export async function loadDefaultCatalog(base: string, retain?:(bytes:Blob)=>void): Promise<CatalogBank> {
+  const response = await fetchAudioAsset(base, 'soundfonts/generaluser.sf2');
 
   if (!response.ok)
     throw Error(`SoundFont HTTP ${response.status}`);
 
-  return inspectSoundFont('generaluser', 'GeneralUser GS', await response.arrayBuffer());
+  const bytes=await response.blob();
+  const catalog=inspectSoundFont('generaluser', 'GeneralUser GS', await bytes.arrayBuffer());
+  retain?.(bytes);
+  return catalog;
 }

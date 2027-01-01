@@ -1,4 +1,13 @@
 <script lang="ts">
+  import InterpretationPanel from './components/Interpretation.svelte';
+  import { newComposition, newPart, newInstrument, withInterpretation, automaticVoice, activeInterpretation } from './core/intelligence';
+  import { profileFor } from './core/instrument-profile';
+  import { warmPhraseInBatches, immediateDecision, phraseAvailable } from './core/phrase-performance';
+  import { applyPhraseDecision } from './core/phrase-decisions';
+  import { soundFontId } from './core/soundfont';
+  import { analyzeInstrument, type InstrumentDevice } from './audio/instrument-analysis';
+  import instrumentWorker from './audio/instrument-worker.ts?worker&url';
+  import { colour } from './audio/reference';
   import ActionIcon from './components/ActionIcon.svelte';
   import type { RecordingSpace } from './core/space';
   import { stagePositions } from './core/stage';
@@ -123,6 +132,9 @@
   import PanelResize from './components/PanelResize.svelte';
   import ViewSettings from './components/ViewSettings.svelte';
   import RecoveryPanel from './components/RecoveryPanel.svelte';
+  import AudioHealth from './components/AudioHealth.svelte';
+  import { audioDeadline, type AudioMode, type DeviceEvent } from './audio/audio-readiness';
+  import { fetchAudioAsset } from './storage/audio-assets';
   import OfflinePanel from './components/OfflinePanel.svelte';
   import ScoreImport from './components/ScoreImport.svelte';
   import CommandReference from './components/CommandReference.svelte';
@@ -144,7 +156,7 @@
   import { makeNotice, quietNotices, type Notice, type NoticeTone } from './ui/notifications';
 
   // The project owns source notes and non-destructive arrangement placements.
-  const initialProject = createProject();
+  const initialProject = newComposition(createProject());
   const colors = ['#c4de86', '#db86ce', '#d6b87b', '#8cb4d8', '#df9d87', '#8dc8bc'];
   const unplacedSourceNotice = 'This source position is not placed in the arrangement.';
 
@@ -287,6 +299,9 @@
 
   let banks = $state.raw<CatalogBank[]>([]);
   let catalogLoading = $state(true);
+  let bundledBytes=$state.raw<Blob>();
+  let catalogDigest=$state('');
+  let enhancing=$state(false);
   const libraryFiles = new Map<string, SoundFontFile>();
   let libraryBusy = $state(false);
   let referencedBanks = $derived(project.tracks.flatMap(track =>
@@ -326,6 +341,8 @@
   let noteCount = $derived(project.tracks.reduce((count, track) => count + track.notes.length, 0));
   let error = $state('');
   let highQuality = $state(false);
+  let alignExport = $state<boolean|undefined>();
+  const alignedWav=$derived(alignExport??project.tracks.some(t=>!!t.intelligence));
   let exporting = $state(false);
   let offlineRender = $state(false);
   let includeProject = $state(false);
@@ -1083,7 +1100,13 @@
     const failures: string[] = [];
 
     try {
-      const defaultBank = await loadDefaultCatalog(import.meta.env.BASE_URL);
+      const defaultBank = await audioDeadline(loadDefaultCatalog(import.meta.env.BASE_URL,bytes=>{
+        if(destroyed)return;
+        bundledBytes=bytes;
+        void bytes.arrayBuffer().then(soundFontId).then(id=>{
+          if(!destroyed)catalogDigest=id;
+        }).catch(()=>{ /* The audio device will verify the bytes independently. */ });
+      }),'Instrument catalog',60000);
 
       if (!destroyed)
         banks = [defaultBank];
@@ -1092,7 +1115,7 @@
     }
 
     try {
-      const files = await loadSoundFonts();
+      const files = await audioDeadline(loadSoundFonts(),'Saved SoundFont catalog',30000);
 
       for (const file of files) {
         if (destroyed)
@@ -1100,7 +1123,7 @@
 
         try {
           checkSoundFontCapacity(banks, file.data.size);
-          const bank = await inspectImportedBank(file);
+          const bank = await audioDeadline(inspectImportedBank(file),'Saved SoundFont analysis',45000);
 
           if (destroyed)
             return;
@@ -1135,7 +1158,7 @@
         return;
 
       try {
-        await activeEngine.importSoundFont(file);
+        await activeEngine.importSoundFont(file,project);
       } catch (cause) {
         failures.push(`${file.name}: ${message(cause)}`);
       }
@@ -1150,6 +1173,82 @@
   const profileNote=$derived(selectedNotes.find(n=>n.velocity>0)??selected.notes.find(n=>n.velocity>0));
   const profilePitch=$derived(profileNote?.key??(familyOf(selected)==='bass'?36:60));
   const profileVelocity=$derived(profileNote?.velocity??100);
+  // One cancellable job at a time, prioritizing the current instrument.
+  // Key the effect by instrument identity, not by the changing note array.
+  let unavailable=$state.raw(new Set<string>());
+  let instrumentStatus=$state('');
+  // The catalog already has the source bytes. Before the user gesture
+  // needed by Web Audio, measure at 48 kHz. A different live rate replaces
+  // that cache entry on the track and immediately disqualifies it for audio.
+  const measurementDevice=$derived.by(():InstrumentDevice|undefined=>{
+    if(!loaded||busy||catalogLoading||profileController||scoreImportOpen||soundboardOpen||
+      enhancing||performanceOpen||recorderOpen||slapPending||recoveryBusy)return;
+    if(ready)return engine;
+    if(!catalogDigest||!bundledBytes)return;
+    const profileBanks=banks.flatMap(b=>{
+      const data=b.id==='generaluser'?bundledBytes:libraryFiles.get(b.id)?.data;
+      return data?[{id:b.id,data,presets:b.presets}]:[];
+    });
+    return {generalDigest:catalogDigest,voiceContext:{sampleRate:48000},profileBanks};
+  });
+  function measurementKey(t:Track){
+    return JSON.stringify([t.id,patchId(t.instrument),familyOf(t),engine?.generalDigest??catalogDigest,engine?.voiceContext.sampleRate??48000]);
+  }
+  function needsProfile(t:Track) {
+    return activeInterpretation(t) && t.intelligence?.enhancement!==false &&
+      !profileFor(t,engine?.generalDigest??catalogDigest,engine?.voiceContext.sampleRate??48000);
+  }
+  const taskKey=$derived.by(()=>{
+    if(!measurementDevice)return '';
+    for(const t of [selected,...project.tracks]){
+      if(!needsProfile(t))continue;
+      const key=measurementKey(t);
+      if(!unavailable.has(key))return key;
+    }
+    return '';
+  });
+  const analysisMessage=$derived(unavailable.has(measurementKey(selected))?
+    'Unavailable for this preset. Written notes are safe.':
+    taskKey===measurementKey(selected)?instrumentStatus:'');
+  function lockedForMatch(t:Track){
+    try{
+      const data=JSON.parse(sessionStorage.getItem('schreger.reference.locks.1.'+t.id+'.'+colour(t).id)??'[]');
+      return !Array.isArray(data)||data.length>0;
+    }catch{return true;}
+  }
+  $effect(()=>{
+    const key=taskKey,device=measurementDevice;
+    if(!key||!device)return;
+    const job=new AbortController();
+    const failed=()=>{if(!job.signal.aborted)unavailable=new Set([...unavailable,key].slice(-256));};
+    const timer=setTimeout(async()=>{
+      const current=()=>project.tracks.find(t=>measurementKey(t)===key&&needsProfile(t));
+      const target=current();
+      if(!target||job.signal.aborted)return;
+      if(lockedForMatch(target))return failed();
+      try{
+        const profile=await analyzeInstrument(target,device,instrumentWorker,job.signal,p=>{
+          if(!job.signal.aborted)instrumentStatus=p.stage==='cache'?'Checking saved measurements…':
+            p.stage==='complete'?'Ready':(p.stage==='refining'?'Checking changes':'Listening to the preset')+' · '+p.done+' / '+p.total;
+        });
+        if(job.signal.aborted||destroyed||measurementDevice!==device||taskKey!==key)return;
+        const latest=current();
+        if(!latest||!profile||lockedForMatch(latest))return failed();
+        // Install measured data without an undo entry, preserving any edits
+        // made while the worker was running. Never touch a scheduled voice.
+        const next={...latest,intelligence:{...latest.intelligence!,profile}};
+        if(!profileFor(next,device.generalDigest,device.voiceContext.sampleRate))return failed();
+        project=updateTrack(project,latest.id,()=>next);
+      }catch{failed();}
+    },260);
+    return ()=>{clearTimeout(timer);job.abort();instrumentStatus='';};
+  });
+  $effect(()=>{
+    const t=selected,p=project,device=measurementDevice;
+    if(!device||!activeInterpretation(t)||!t.notes.length)return;
+    return warmPhraseInBatches(p,t,device.generalDigest,device.voiceContext.sampleRate);
+  });
+
   function cancelProfiles(){
     if(!profileController)return;
     profileController.abort();
@@ -1162,9 +1261,10 @@
   // Never substitute the built-in bank for a missing import.
   async function analysisSource(bank:CatalogBank,signal:AbortSignal){
     signal.throwIfAborted();
-    let data=engine?.profileBanks.find(b=>b.id===bank.id)?.data??libraryFiles.get(bank.id)?.data;
+    let data=engine?.profileBanks.find(b=>b.id===bank.id)?.data??
+      (bank.id==='generaluser'?bundledBytes:libraryFiles.get(bank.id)?.data);
     if(!data&&bank.id==='generaluser'){
-      const response=await fetch(import.meta.env.BASE_URL+'soundfonts/generaluser.sf2',{signal});
+      const response=await fetchAudioAsset(import.meta.env.BASE_URL,'soundfonts/generaluser.sf2',{signal});
       if(!response.ok)throw Error('Built-in library unavailable.');
       data=await response.blob();
     }
@@ -1227,7 +1327,7 @@
       // Use the same byte identity and storage path for optional downloads
       // and local imports. Projects never depend on the download URL.
       if (engine && ready) {
-        await engine.importSoundFont(soundfont);
+        await engine.importSoundFont(soundfont,project);
 
         if (destroyed)
           return;
@@ -1467,37 +1567,89 @@
 
   const message = (cause: unknown) => cause instanceof Error ? cause.message : String(cause);
 
-  async function initialize() {
-    if (ready || loading || catalogLoading || libraryBusy)
-      return;
-
-    loading = true;
-    error = '';
-
+  let healthOpen=$state(false);
+  let deviceStatus=$state<DeviceEvent>();
+  let deviceHistory=$state<{status:DeviceEvent;reason:string;at:string}[]>([]);
+  let interruptedCount=$state(0),failureCount=$state(0);
+  let initializationError=$state('');
+  const modeKey='schreger.live.audio.mode';
+  function initialMode():AudioMode {
     try {
-      const createdEngine = await AudioEngine.create();
-
-      if (destroyed) {
-        createdEngine.dispose();
-
-        return;
-      }
-
-      engine = createdEngine;
-      await restoreLibrary();
-
-      if (destroyed)
-        return;
-
-      refreshLibrary();
-      engine.setMaster(project.masterVolume);
-
-      ready = true;
-    } catch (cause) {
-      error = message(cause);
-    } finally {
-      loading = false;
+      const mode=localStorage.getItem(modeKey);
+      if(mode==='compatibility'||mode==='full')return mode;
+    } catch { /* Private storage is optional. */ }
+    return 'automatic';
+  }
+  let audioMode=$state<AudioMode>(initialMode());
+  function selectAudioMode(mode:AudioMode){
+    audioMode=mode;
+    if(engine)engine.budget.mode=mode;
+    try{localStorage.setItem(modeKey,mode);}catch{ /* Keep the in-memory setting. */ }
+  }
+  function showHealth(){
+    closeMobileSettings();
+    healthOpen=true;
+  }
+  function rememberStatus(status:DeviceEvent,reason:string){
+    deviceStatus=status;
+    if(status==='failed')failureCount++;else interruptedCount++;
+    deviceHistory=[...deviceHistory.slice(-11),{at:new Date().toISOString(),status,reason}];
+  }
+  function deviceStopped(active:AudioEngine,status:DeviceEvent,reason:string){
+    if(destroyed || engine!==active)return;
+    if(playing && active.live){
+      positionTick=playheadTick(tempo,active.elapsed,totalTicks);
+      captureSourceCursor();
     }
+    finish();
+    recorderOpen=false;
+    ready=false;
+    if(status==='failed')engine=undefined;
+    rememberStatus(status,reason);
+    error=reason;
+  }
+  async function initialize() {
+    if (ready || loading || catalogLoading || libraryBusy)return;
+    loading=true;
+    error=initializationError='';
+    try {
+      const existing=engine;
+      const active=existing ?? await AudioEngine.create(project);
+      if(destroyed){active.dispose();return;}
+      engine=active;
+      active.budget.mode=audioMode;
+      active.onDeviceEvent=(status,reason)=>deviceStopped(active,status,reason);
+      if(existing)await active.activate();
+      await restoreLibrary();
+      if(destroyed || engine!==active)return;
+      await active.activate();
+      if(destroyed || engine!==active)return;
+      refreshLibrary();
+      active.setMaster(project.masterVolume);
+      active.setEffects(project.mixEffects);
+      deviceStatus=undefined;
+      ready=true;
+      bundledBytes=undefined;
+    } catch (cause) {
+      engine?.dispose();
+      engine=undefined;
+      ready=false;
+      initializationError=message(cause);
+      error=initializationError+' Open View → Audio Health to test or retry.';
+      // Never include file names, URLs or browser exception details in reports.
+      const stage=/^([A-Za-z ,]+) (?:timed out|stopped[.])/.exec(initializationError)?.[1];
+      rememberStatus('failed',stage ? stage+' failed' : 'Audio activation failed');
+    } finally { loading=false; }
+  }
+  async function healthDevice(restart=false){
+    if(restart && !transportLocked){
+      if(playing)pause();
+      engine?.dispose();
+      engine=undefined;ready=false;
+    }
+    if(!ready)await initialize();
+    if(!engine || !ready)throw Error(initializationError || 'Audio is unavailable. Try enabling audio again.');
+    return engine;
   }
 
   // The audio engine schedules against AudioContext.currentTime independently.
@@ -1507,7 +1659,8 @@
     if (!playing || !engine)
       return;
 
-    if (!document.hidden && shouldRefreshPlayhead(lastFrameRefresh, timestamp)) {
+    if (!document.hidden && shouldRefreshPlayhead(lastFrameRefresh, timestamp) &&
+      (!engine.budget.reduced || timestamp-lastFrameRefresh>=100)) {
       lastFrameRefresh = timestamp;
       const current = playheadTick(tempo, engine.elapsed, totalTicks);
       if (current !== positionTick)
@@ -1991,7 +2144,8 @@
     try {
       const report = (progress: number) => exportProgress = progress;
       const blob = offline
-        ? await engine.renderWav(snapshot, controller.signal, report, voiceTake)
+        ? await engine.renderWav(snapshot, controller.signal, report, voiceTake,
+          undefined,undefined,0,alignedWav?'matched':undefined)
         : await engine.recordWav(snapshot, controller.signal, report, voiceTake);
 
       if (!destroyed && !controller.signal.aborted)
@@ -2021,7 +2175,8 @@
       // draft in that case. Existing selections reuse the editor's decisions.
       let decision = note && autoDecisions?.get(note.id);
       if (note && autoDecisions) {
-        const index=selected.notes.findIndex(n=>n.id===note.id);
+        const draftId=note.id;
+        const index=selected.notes.findIndex(n=>n.id===draftId);
         const written=selected.notes[index];
         if (!written || written.velocity!==velocity || written.key!==key || written.start!==note.start ||
             written.duration!==note.duration || written.fingering?.string!==note.fingering?.string) {
@@ -2031,7 +2186,17 @@
           decision=interpreter.interpret({...selected,notes},project).get(note.id);
         }
       }
-      engine.preview(selected, key, velocity, decision?.articulation ?? articulation,
+      const digest=engine.generalDigest,rate=engine.voiceContext.sampleRate;
+      let voice=selected;
+      if(sound==='tuned' && phraseAvailable(project,selected)){
+        voice=automaticVoice(selected,digest,rate);
+        if(note && key===note.key){
+          const draft=velocity===note.velocity?note:{...note,velocity};
+          note=applyPhraseDecision(draft,immediateDecision(project,selected,draft,digest,rate));
+          articulation=note.articulation??articulation;
+        }
+      }
+      engine.preview(voice, key, velocity, decision?.articulation ?? articulation,
         decision?.fingering?.string ?? stringIndex, false, decision?.actions ?? actions, project, note, sound!=='tuned',sound==='bare');
     } catch (cause) {
       error = message(cause);
@@ -2059,7 +2224,7 @@
       candidate.bankLSB === 0
     ) ?? presets[0] ?? gm(0, 'Grand Piano');
 
-    const track = makeTrack(preset);
+    const track = newPart(makeTrack(preset));
 
     commit({ ...project, tracks: [...project.tracks, track] });
 
@@ -2142,7 +2307,7 @@
 
     engine?.stopPreview();
     changeTrack(selected.id, track => {
-      const next = changeFamily(track, track.modelling?.override, copyPatch(preset));
+      const next = newInstrument(changeFamily(track, track.modelling?.override, copyPatch(preset)));
       const destination = fingeringPatch(next);
       return {
         ...next,
@@ -2317,7 +2482,12 @@
   }
 
   async function commitScoreImport(placement: ScorePlacement, replaceProject: boolean): Promise<boolean> {
-    const committed = replaceProject ? await replace(placement.project) : commit(placement.project);
+    // Embedded restores take the separate onRestore path. Only freshly imported
+    // parts opt in. Inserting a phrase never changes an existing track policy.
+    const existing=new Set(project.tracks.map(t=>t.id));
+    const score={...placement.project,tracks:placement.project.tracks.map(t=>
+      replaceProject||!existing.has(t.id)?newPart(t):t)};
+    const committed = replaceProject ? await replace(score) : commit(score);
 
     if (!committed) {
       if (error)
@@ -2770,7 +2940,7 @@
 
 {#snippet projectFiles()}
   <button
-    onclick={() => void replace(createProject())}
+    onclick={() => void replace(newComposition(createProject()))}
     disabled={busy}
   >
     New
@@ -2786,7 +2956,7 @@
 
 {#snippet applicationSettings()}
   <ViewSettings preferences={{ ...preferences, zoom: gridZoom, scoreZoom }} onChange={applyViewPreferences}
-    {metronome} onMetronome={compact ? undefined : (value) => metronome = value} metronomeDisabled={busy} onAbout={showAbout} onPanic={panic} panicDisabled={!ready || applyingUpdate} />
+    {metronome} onMetronome={compact ? undefined : (value) => metronome = value} metronomeDisabled={busy} onAbout={showAbout} onHealth={showHealth} onPanic={panic} panicDisabled={!ready || applyingUpdate} />
   <RecoveryPanel {backups} disabled={busy} busy={recoveryBusy} canBackup={loaded}
     onRefresh={refreshBackups} onBackup={() => void checkpoint(project, true)} onRestore={restoreCheckpoint} />
   <OfflinePanel />
@@ -2795,7 +2965,7 @@
 {#snippet importExport()}
   <button disabled={busy || catalogLoading} onclick={openScoreImport}>Import</button>
   <details class="export-menu" name="toolbar-menu" ontoggle={event => {
-    if (!event.currentTarget.open) includeProject = bakePerformance = false;
+    if (!event.currentTarget.open) { includeProject = bakePerformance = false; alignExport=undefined; }
   }}>
     <summary>Export</summary>
     <div class="export-options">
@@ -2817,6 +2987,9 @@
       <button disabled={transportLocked} onclick={() => exportFile('midi')}>MIDI</button>
       <button disabled={transportLocked} onclick={() => exportFile('musicxml')}>MusicXML</button>
       <label class="embed-option"><input type="checkbox" bind:checked={highQuality} disabled={transportLocked} /> High model quality for offline WAV</label>
+      <label class="embed-option" title="Use a common sample clock for preset attacks, controls and models across different takes.">
+        <input type="checkbox" checked={alignedWav} onchange={event=>alignExport=event.currentTarget.checked} disabled={transportLocked}/> Align attacks for offline WAV
+      </label>
       <button disabled={!ready || busy} onclick={() => exportAudio(true)}>WAV (offline)</button>
       <button disabled={!ready || busy} onclick={() => exportAudio()}>WAV (real time)</button>
     </div>
@@ -3003,9 +3176,17 @@
 {/snippet}
 
 {#snippet autoPanel()}
+  {#key viewKey}
+    <InterpretationPanel {project} track={selected} {selection} digest={engine?.generalDigest??(catalogDigest||undefined)} rate={engine?.voiceContext.sampleRate??48000}
+      status={analysisMessage} disabled={busy || catalogLoading} {ready} onInitialize={initialize}
+      onRetry={()=>{unavailable=new Set();}}
+      onChange={next=>{engine?.stopPreview();changeTrack(selected.id,()=>next);}}
+      onAll={mode=>{engine?.stopPreview();commit({...project,tracks:project.tracks.map(t=>withInterpretation(t,mode))});}}
+      onHear={n=>preview(n.key,n.velocity,n.articulation,n.fingering?.string,n.actions,n,'tuned')}/>
+  {/key}
   {#if !selected.instrument.isDrum}
     {#key viewKey}
-      <EnhancementPanel {engine} {project} track={selected} bank={banks.find(b=>b.id===(selected.instrument.bankId??'generaluser'))}
+      <EnhancementPanel {engine} {project} onActivity={value=>enhancing=value} track={selected} bank={banks.find(b=>b.id===(selected.instrument.bankId??'generaluser'))}
         digest={selected.instrument.bankId??engine?.generalDigest??''} {ready}
         disabled={busy || catalogLoading || !!profileController} {initialize} source={analysisSource}
         onChange={(next,keepPreview)=>{if(!keepPreview)engine?.stopPreview();return changeTrack(selected.id,()=>next);}}
@@ -3054,7 +3235,7 @@
   <div class="studio-toolbar">
     {#if !compact}
     <header class="topbar">
-      <div class="brand" title="Schreger · v1.0.0-rc.63">Schreger</div>
+      <div class="brand" title="Schreger · v1.0.0-rc.63.2">Schreger</div>
 
       <input
         class="project-name"
@@ -3116,7 +3297,7 @@
           disabled={loading || catalogLoading || libraryBusy}
           onclick={initialize}
         >
-          {loading ? 'Initializing audio…' : 'Enable audio'}
+          {loading ? 'Initializing audio…' : engine ? 'Resume audio' : 'Enable audio'}
         </button>
       {:else}
         <button class="primary transport-play" class:transport-running={playing} disabled={transportLocked} onclick={togglePlayback} aria-label={showPause ? 'Pause' : 'Play'}>
@@ -3161,7 +3342,7 @@
     {:else}
       <div class="mobile-header">
         <div class="mobile-brand-row">
-          <div class="brand" title="Schreger · v1.0.0-rc.63">Schreger</div>
+          <div class="brand" title="Schreger · v1.0.0-rc.63.2">Schreger</div>
           <div class="mobile-button-group segmented-controls mobile-history" role="group" aria-label="Studio shortcuts">
             <button class="mobile-icon" aria-label="Undo" title="Undo" disabled={busy || !past.length} onclick={undo}>
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -3261,6 +3442,14 @@
       {/if}
     {/if}
   </div>
+
+  {#if deviceStatus && !loading}
+    <div class="update-notice" role="status">
+      <span>{deviceStatus==='failed'?'Audio stopped':'Audio '+deviceStatus}. Your project is still open.</span>
+      <button onclick={showHealth}>Audio Health</button>
+      <button class="primary" disabled={catalogLoading || libraryBusy} onclick={initialize}>{engine?'Resume audio':'Retry audio'}</button>
+    </div>
+  {/if}
 
   {#if offlineUpdate?.ready || offlineUpdate?.reloadRequired || applyingUpdate || updateError}
     <div class="update-notice" role="status">
@@ -3582,6 +3771,12 @@
   </div>
 {/if}
 
+ {#if healthOpen}
+  <AudioHealth {engine} {loading} {ready} {playing} status={deviceStatus} history={deviceHistory}
+    interruptions={interruptedCount} failures={failureCount} {initializationError}
+    locked={transportLocked || catalogLoading} mode={audioMode} selectMode={selectAudioMode}
+    device={healthDevice} onClose={()=>healthOpen=false} />
+{/if}
 {#if recorderOpen}
   <VoiceRecorder {engine} {project} position={positionTick} take={voiceTake}
     enable={initialize} {loading} audioError={error} onAdd={addVoice} onTake={take => voiceTake = take}
@@ -3752,6 +3947,7 @@
           onCancel={cancelProfiles} onClearProfiles={clearPresetCache} disabled={busy || catalogLoading} onImport={importBank} onRemove={removeBank} onAddMuseScore={addMuseScoreGeneral} />
     {:else if mobileCategory === 'sound'}
       <button onclick={openSoundboard}>Open Soundboard</button>
+      <button onclick={showHealth}>Audio Health</button>
       <button disabled={busy} onclick={() => audioInput.click()}>Import audio</button>
       <button disabled={busy || catalogLoading} onclick={openVoice}>Voice recorder</button>
     {:else if mobileCategory === 'application'}

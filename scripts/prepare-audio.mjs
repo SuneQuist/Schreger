@@ -2,6 +2,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
+import { prepareDiagnostics } from './prepare-diagnostics.mjs';
+
+await prepareDiagnostics();
 
 const source = fileURLToPath(new URL('../src/audio/instrument-processor.ts', import.meta.url));
 const destination = fileURLToPath(new URL('../public/audio/spessasynth_processor.min.js', import.meta.url));

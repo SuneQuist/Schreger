@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schreger · Audio compatibility check</title>
+<style>
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#191b1d;color:#e8e8e8}
+main{max-width:740px;margin:32px auto;padding:0 12px}
+h1{line-height:1.15;font-size:1.65rem}p,small,footer{color:#c3c5c6}
+button,select{font:inherit;background:#303638;color:#fff;border:1px solid #6d8584;border-radius:6px;padding:10px}
+button:disabled{opacity:.5}button:enabled:hover{background:#366763}
+label{display:block;margin:10px 0}input{width:18px;height:18px;vertical-align:middle}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr));gap:8px}
+.grid button{text-align:left}
+.tools{position:sticky;bottom:0;padding:10px 0;background:#191b1d;display:flex;flex-flow:row wrap;gap:8px}
+#stop{border-color:#e4a59e}
+#status{color:#fff;margin:12px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101314;padding:14px;border:1px solid #45494a;max-height:300px;overflow:auto}
+footer{font-size:.875rem}
+</style>
+<script type="module" src="./apple-audio-check.js"></script>
+</head><body>
+<main><h1>Schreger audio compatibility check</h1>
+<p>Turn your device volume down. Each check plays one quiet note. Start with the device sample rate, then try the same check with the playback session switched off.</p>
+<label><input id="session" type="checkbox" checked> Request playback audio session if supported</label>
+<label>Sample rate <select id="rate"><option value="">Device default</option><option>44100</option><option>48000</option><option>96000</option></select></label>
+<div class="grid">
+  <button data-test="native">1 · Native tone</button>
+  <button data-test="worklet">2 · Minimal worklet</button>
+  <button data-test="synth2">3 · Violin, 2 returns</button>
+  <button data-test="synth67">4 · Violin, 67 returns</button>
+  <button data-test="natural">5 · Natural violin, 67 returns</button>
+  <button data-test="expressive">6 · Expressive violin, 67 returns</button>
+  <button data-test="master">7 · Violin + master worklet</button>
+</div>
+<p id="status" role="status">Loading checks…</p>
+<div class="tools"><button id="stop" disabled>Stop</button> <button id="copy">Copy report</button> <button id="save">Download report</button></div>
+<label>What did you hear? <select id="heard" disabled><option value="">Choose after each test</option><option>Clear</option><option>Distorted</option><option>Breaking up</option><option>Silent</option></select></label>
+<pre id="report" tabindex="0" aria-label="Local report"></pre>
+<footer>The meter measures the internal signal before the listening gain. Only you can confirm what reached your speakers. Device details, measurements and your selections stay in this page until you copy or download the report.</footer>
+</main></body></html>

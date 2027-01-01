@@ -1,3 +1,4 @@
+import { readIntelligence, type InstrumentIntelligence } from './intelligence';
 import { readDecisions, readStringTiming, type StringTiming, type StringDecision } from './string-timing';
 import { readPianoTrim, type PianoTrim } from './piano-trim';
 import { readEnhancement, type Enhancement } from './enhancement';
@@ -123,6 +124,7 @@ export interface Variation {
 export const DEFAULT_DRUM_CLARITY = 65;
 
 export interface Track {
+  intelligence?: InstrumentIntelligence;
   stringTiming?: StringTiming;
   stringTimings?: StringDecision[];
   gestureTones?: GestureTones;
@@ -451,8 +453,19 @@ export function duplicateTrack(source: Track): Track {
   copy.muted = false;
   copy.solo = false;
 
-  for (const note of copy.notes)
-    note.id = uid();
+  const newIds = new Map<string,string>();
+  for (const note of copy.notes) {
+    const id = uid();
+    newIds.set(note.id,id);
+    note.id = id;
+  }
+  if(copy.intelligence?.decisions)copy.intelligence.decisions=copy.intelligence.decisions.flatMap<import('./phrase-decisions').StoredDecision>(d=>{
+    const id=newIds.get(d.id);
+    if(!id)return [];
+    if(d.choice==='written')return [{...d,id}];
+    const from=d.decision.from && newIds.get(d.decision.from);
+    return [{...d,id,decision:{...d.decision,id,...(from && {from})}}];
+  });
 
   for (const section of copy.sections ?? [])
     section.id = uid();
@@ -837,6 +850,8 @@ export function parseProject(text: string): Project {
     if (trackData.modelling !== undefined) track.modelling = readModelling(trackData.modelling, readStringProfile);
     if (trackData.excitation !== undefined) track.excitation=readExcitation(trackData.excitation);
     if (trackData.fingerprint !== undefined) track.fingerprint=readFingerprint(trackData.fingerprint);
+    const intelligence=readIntelligence(trackData.intelligence);
+    if(intelligence)track.intelligence=intelligence;
     if (trackData.stringTiming !== undefined) {
       const timing=readStringTiming(trackData.stringTiming);
       if(timing){

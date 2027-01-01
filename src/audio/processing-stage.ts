@@ -1,3 +1,4 @@
+import { watchProcessor, retireProcessor } from './audio-readiness';
 import type { MeterReading, ProcessingSettings } from '../core/processing';
 
 export type FlushRequest = { type:'flush'; port:MessagePort };
@@ -18,6 +19,7 @@ export function flushWorklet(node:AudioWorkletNode) {
 
 export type ProcessingMessage =
   | { type: 'settings'; value?: ProcessingSettings }
+  | { type: 'relaxed'; value:boolean }
   | { type: 'monitor'; value: boolean }
   | { type: 'compare'; value: boolean }
   | { type: 'start'; frame: number }
@@ -65,6 +67,7 @@ export class ProcessingStage {
       numberOfInputs: 2, numberOfOutputs: 1, outputChannelCount: [2],
       channelCountMode: 'explicit', channelCount: 2
     });
+    watchProcessor(node,this.safety?'Master processing':this.monitor?'Monitor processing':'Instrument processing');
     this.node = node;
     node.port.onmessage = ({ data }: MessageEvent<MeterReading>) => { this.reading = data; };
     this.send({ type: 'monitor', value:this.monitor });
@@ -77,6 +80,13 @@ export class ProcessingStage {
       this.raw.connect(this.dryDelay).connect(node, 0, 1);
     } else this.raw.connect(node, 0, 1);
     node.connect(this.destination);
+  }
+
+  private relaxed=false;
+  relaxReporting(value:boolean) {
+    if(this.relaxed===value || !this.monitor)return;
+    this.relaxed=value;
+    this.send({type:'relaxed',value});
   }
 
   set(settings?: ProcessingSettings) {
@@ -97,6 +107,7 @@ export class ProcessingStage {
   close() {
     this.send({type:'close'});
     if (this.node) {
+      retireProcessor(this.node);
       this.node.port.onmessage = null;
       this.raw.disconnect(this.dryDelay ?? this.node);
       this.node.disconnect();

@@ -1,3 +1,4 @@
+import { watchProcessor, retireProcessor } from './audio-readiness';
 import { ProcessingStage, flushWorklet } from './processing-stage';
 import { cleanMix, hasStudioFX, type MixEffects } from '../core/mix';
 
@@ -72,6 +73,7 @@ export class MasterEffects {
   }
 
   private disconnectStudio() {
+    if(this.studio)retireProcessor(this.studio);
     this.studio?.port.postMessage({ close: true });
     this.studio?.disconnect();
     this.studio = undefined;
@@ -90,6 +92,7 @@ export class MasterEffects {
       this.studio = new AudioWorkletNode(this.context, 'schreger-studio-bus', {
         outputChannelCount: [2], channelCountMode: 'explicit', channelCount: 2
       });
+      watchProcessor(this.studio,'Studio effects');
       this.sum.disconnect();
       this.sum.connect(this.studio).connect(this.output);
       if (this.transport) this.studio.port.postMessage({ transport: this.transport });
